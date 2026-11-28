@@ -22,6 +22,7 @@ data class ImportedProjectResult(
     val suggestedName: String,
     val entryHtml: String,
     val assets: List<ProjectAsset>,
+    val detectedMetadata: SiteIdentityMetadata = HtmlToolkit.extractSiteMetadata(entryHtml, suggestedName, assets),
 )
 
 object ZipArchiveManager {
@@ -39,11 +40,17 @@ object ZipArchiveManager {
         if (!isZip) {
             val htmlText = rawBytes.toString(Charsets.UTF_8)
             val baseName = fileName.substringBeforeLast('.').ifBlank { "Web Project" }
-            val title = HtmlToolkit.extractTitle(htmlText) ?: baseName
+            val meta = HtmlToolkit.extractSiteMetadata(
+                html = htmlText,
+                fallbackName = baseName,
+                assets = emptyList(),
+                fileName = fileName,
+            )
             return ImportedProjectResult(
-                suggestedName = title,
+                suggestedName = meta.detectedName,
                 entryHtml = htmlText,
                 assets = emptyList(),
+                detectedMetadata = meta,
             )
         }
 
@@ -97,13 +104,19 @@ object ZipArchiveManager {
             normalizedFiles
         }
 
-        val suggestedName = HtmlToolkit.extractTitle(entryHtml)
-            ?: fileName.substringBeforeLast('.').ifBlank { "Imported Site" }
+        val fallbackBaseName = fileName.substringBeforeLast('.').ifBlank { "Imported Site" }
+        val meta = HtmlToolkit.extractSiteMetadata(
+            html = entryHtml,
+            fallbackName = fallbackBaseName,
+            assets = remainingAssets,
+            fileName = fileName,
+        )
 
         return ImportedProjectResult(
-            suggestedName = suggestedName,
+            suggestedName = meta.detectedName,
             entryHtml = entryHtml,
             assets = remainingAssets,
+            detectedMetadata = meta,
         )
     }
 
@@ -142,13 +155,25 @@ object ZipArchiveManager {
     ): LinkedHashMap<String, ByteArray> {
         val files = linkedMapOf<String, ByteArray>()
         val iconSource = resolveIconPngBytes(context, config.customIconBase64)
+        val slug = config.siteSlug.trim().ifBlank { HtmlToolkit.slugify(projectName) }
         val domainBase = config.customDomain.trim()
             .takeIf { it.isNotEmpty() }
             ?.let { if (it.startsWith("http")) it.trimEnd('/') else "https://${it.trimEnd('/')}" }
-            ?: "https://${HtmlToolkit.slugify(projectName)}.web.app"
+            ?: "https://$slug.web.app"
 
-        var finalHtml = HtmlToolkit.injectViewportSeoAndIcon(
+        val normalizedHtml = HtmlToolkit.applyFullWebsiteSettingsToHtml(
             rawHtml = html,
+            title = config.appName.ifBlank { projectName },
+            siteUrlOrDomain = domainBase,
+            description = config.seoDescription,
+            shareImageUrl = config.shareImageUrl,
+            lang = config.siteLang,
+            dir = config.siteDir,
+            faviconHref = config.faviconUrl.ifBlank { "favicon.png" },
+            themeColorHex = config.themeColorHex,
+        )
+        var finalHtml = HtmlToolkit.injectViewportSeoAndIcon(
+            rawHtml = normalizedHtml,
             title = config.appName.ifBlank { projectName },
             description = config.seoDescription,
             themeColorHex = config.themeColorHex,

@@ -1,31 +1,41 @@
 package com.example.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
@@ -38,6 +48,7 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,6 +68,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -71,11 +84,14 @@ import com.example.data.model.ProjectSummary
 import com.example.data.model.ThemeMode
 import com.example.ui.WebForgeUiState
 import com.example.ui.components.AdminControlPanelDialog
+import com.example.ui.components.ColorPickerDialog
 import com.example.ui.components.GlowingFrameCard
 import com.example.ui.components.GradientButton
 import com.example.ui.components.OutlinedGlowButton
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
+import com.example.ui.theme.WebForgeAccentPresets
+import com.example.ui.theme.accessibleOnColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -86,6 +102,9 @@ fun ProjectsSettingsScreen(
     state: WebForgeUiState,
     savedProjects: List<ProjectSummary>,
     historySnapshots: List<ProjectSnapshot>,
+    pendingOfflineCount: Int,
+    cachedOfflineCount: Int,
+    onOpenOfflineHistory: (tabIndex: Int) -> Unit,
     onSaveProjectNow: () -> Unit,
     onSaveSnapshot: () -> Unit,
     onReopenProject: (Long) -> Unit,
@@ -97,6 +116,10 @@ fun ProjectsSettingsScreen(
     onImportBackup: () -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onAccentPresetChange: (Int) -> Unit,
+    onCustomAccentChange: (Long?) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
+    onAppFontScaleChange: (Float) -> Unit,
     onEditorFontSizeChange: (Int) -> Unit,
     onEditorThemeChange: (EditorTheme) -> Unit,
     onAutoSaveChange: (Boolean) -> Unit,
@@ -117,6 +140,7 @@ fun ProjectsSettingsScreen(
     var sortBy by remember { mutableStateOf(ProjectSort.RECENT) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showAdminPanel by remember { mutableStateOf(false) }
+    var showColorPicker by remember { mutableStateOf(false) }
 
     val displayedProjects = remember(savedProjects, searchQuery, sortBy) {
         val filtered = savedProjects.filter {
@@ -125,7 +149,9 @@ fun ProjectsSettingsScreen(
         when (sortBy) {
             ProjectSort.RECENT -> filtered.sortedByDescending { it.updatedAt }
             ProjectSort.NAME -> filtered.sortedBy { it.name.lowercase() }
-            ProjectSort.FAVORITES -> filtered.sortedWith(compareByDescending<ProjectSummary> { it.isFavorite }.thenByDescending { it.updatedAt })
+            ProjectSort.FAVORITES -> filtered.sortedWith(
+                compareByDescending<ProjectSummary> { it.isFavorite }.thenByDescending { it.updatedAt },
+            )
         }
     }
 
@@ -178,99 +204,133 @@ fun ProjectsSettingsScreen(
             Text(strings.savedProjectsTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Project Search & Sort
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text(strings.searchPlaceholder) },
+                label = { Text(strings.searchProjectsHint) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().testTag("projects_search_input"),
             )
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(sortBy == ProjectSort.RECENT, { sortBy = ProjectSort.RECENT }, { Text("Recent") })
-                FilterChip(sortBy == ProjectSort.NAME, { sortBy = ProjectSort.NAME }, { Text("Name") })
-                FilterChip(sortBy == ProjectSort.FAVORITES, { sortBy = ProjectSort.FAVORITES }, { Text("Favorites ★") })
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(sortBy == ProjectSort.RECENT, { sortBy = ProjectSort.RECENT }, { Text(strings.sortRecent) })
+                FilterChip(sortBy == ProjectSort.NAME, { sortBy = ProjectSort.NAME }, { Text(strings.sortName) })
+                FilterChip(sortBy == ProjectSort.FAVORITES, { sortBy = ProjectSort.FAVORITES }, { Text("${strings.sortFavorites} ★") })
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            if (displayedProjects.isEmpty()) {
-                GlowingFrameCard(modifier = Modifier.fillMaxWidth(), glowing = false) {
-                    Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Rounded.FolderOpen, null, tint = ext.accent, modifier = Modifier.size(34.dp))
-                        Spacer(Modifier.height(8.dp))
-                        Text(strings.noSavedProjects, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when {
+                state.isProjectsLoading && savedProjects.isEmpty() -> {
+                    GlowingFrameCard(modifier = Modifier.fillMaxWidth(), glowing = false) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = ext.accent, strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(strings.loadingProjectsMsg, style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
-            } else {
-                displayedProjects.forEach { project ->
-                    val isActive = project.id == state.activeProjectId
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(if (isActive) 1.5.dp else 1.dp, if (isActive) ext.glowBorder else ext.cardBorder),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = project.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (isActive) {
-                                            Spacer(Modifier.width(8.dp))
-                                            Surface(color = ext.success.copy(alpha = 0.2f), shape = RoundedCornerShape(50.dp)) {
-                                                Text(
-                                                    text = strings.activeProjectBadge,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = ext.success,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                )
+                displayedProjects.isEmpty() -> {
+                    GlowingFrameCard(modifier = Modifier.fillMaxWidth(), glowing = false) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, null, tint = ext.accent, modifier = Modifier.size(34.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = strings.noSavedProjects,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    displayedProjects.forEach { project ->
+                        val isActive = project.id == state.activeProjectId
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(if (isActive) 1.5.dp else 1.dp, if (isActive) ext.glowBorder else ext.cardBorder),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = project.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (isActive) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Surface(color = ext.success.copy(alpha = 0.2f), shape = RoundedCornerShape(50.dp)) {
+                                                    Text(
+                                                        text = strings.activeProjectBadge,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ext.success,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    )
+                                                }
                                             }
                                         }
-                                    }
-                                    Text(
-                                        text = "${formatter.format(Date(project.updatedAt))} • ${project.assetCount + 1} ${strings.assetsCountLabel}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Row {
-                                    IconButton(onClick = { onToggleFavorite(project.id, project.isFavorite) }) {
-                                        Icon(
-                                            imageVector = if (project.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                            contentDescription = "Favorite",
-                                            tint = if (project.isFavorite) ext.warning else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp),
+                                        Text(
+                                            text = "${formatter.format(Date(project.updatedAt))} • ${project.assetCount + 1} ${strings.assetsCountLabel}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    IconButton(onClick = { onDuplicateProject(project.id) }) {
-                                        Icon(Icons.Rounded.ContentCopy, strings.duplicateProject, tint = ext.accent, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { onDeleteProject(project.id) }) {
-                                        Icon(Icons.Rounded.DeleteOutline, strings.deleteProject, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                                    Row {
+                                        IconButton(
+                                            onClick = { onToggleFavorite(project.id, project.isFavorite) },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (project.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                                contentDescription = strings.sortFavorites,
+                                                tint = if (project.isFavorite) ext.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDuplicateProject(project.id) },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, strings.duplicateProject, tint = ext.accent, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteProject(project.id) },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, strings.deleteProject, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                                        }
                                     }
                                 }
-                            }
-                            if (!isActive) {
-                                TextButton(
-                                    onClick = { onReopenProject(project.id) },
-                                    modifier = Modifier.testTag("reopen_project_${project.id}"),
-                                ) {
-                                    Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp), tint = ext.accent)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(strings.reopenProject, color = ext.accent)
+                                if (!isActive) {
+                                    TextButton(
+                                        onClick = { onReopenProject(project.id) },
+                                        modifier = Modifier.testTag("reopen_project_${project.id}"),
+                                    ) {
+                                        Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp), tint = ext.accent)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(strings.reopenProject, color = ext.accent)
+                                    }
                                 }
                             }
                         }
@@ -322,37 +382,42 @@ fun ProjectsSettingsScreen(
 
             GlowingFrameCard(modifier = Modifier.fillMaxWidth(), glowing = false) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    // Admin-Managed Gemini AI Proxy Status & Protected Control Panel Entry
+                    // Admin-Managed Gemini AI Proxy & Offline AI Cache Entry
                     val aiEnabled = GeminiConfig.isAiEnabled(context)
                     val activeProxy = GeminiConfig.resolveProxyUrl(context)
-                    val isCustomProxy = GeminiConfig.getCustomProxyUrl(context).isNotBlank()
+                    val activeModel = GeminiConfig.resolveModel(context)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.AdminPanelSettings, null, tint = ext.accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("الذكاء الاصطناعي وإدارة التطبيق", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(strings.adminPanelTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = when {
-                            !aiEnabled -> "خدمة الذكاء الاصطناعي متوقفة مؤقتاً من لوحة تحكم المشرف."
-                            isCustomProxy -> "الذكاء الاصطناعي مفعّل للجميع عبر خادم المشرف المخصص ✓ (بدون تسجيل دخول أو مفتاح)"
-                            else -> "الذكاء الاصطناعي مفعّل وجاهز تلقائياً للجميع ✓ (${activeProxy.removePrefix("https://")})"
-                        },
+                        text = "$activeModel • ${activeProxy.removePrefix("https://")}",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (aiEnabled) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedGlowButton(
-                        text = "لوحة تحكم المشرف (حساب Google + كلمة سر)",
+                        text = strings.adminPanelTitle,
                         icon = Icons.Rounded.Shield,
                         onClick = { showAdminPanel = true },
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "open_admin_panel_button",
                     )
 
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedGlowButton(
+                        text = "${strings.openOfflineCacheBtn} ($pendingOfflineCount / $cachedOfflineCount)",
+                        icon = Icons.Rounded.History,
+                        onClick = { onOpenOfflineHistory(if (pendingOfflineCount > 0) 0 else 1) },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "open_offline_cache_button",
+                    )
+
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = ext.cardBorder)
 
-                    // 4 Languages
+                    // All 13 Languages
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Language, null, tint = ext.accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -375,18 +440,121 @@ fun ProjectsSettingsScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = ext.cardBorder)
 
-                    // App Theme Mode
+                    // App Theme Mode (Light / Dark / AMOLED Black / System)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Palette, null, tint = ext.softViolet, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(strings.themeSetting, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         FilterChip(state.settings.themeMode == ThemeMode.DARK, { onThemeModeChange(ThemeMode.DARK) }, { Text(strings.darkTheme) }, modifier = Modifier.testTag("theme_dark_chip"))
+                        FilterChip(state.settings.themeMode == ThemeMode.AMOLED, { onThemeModeChange(ThemeMode.AMOLED) }, { Text(strings.amoledTheme) }, modifier = Modifier.testTag("theme_amoled_chip"))
                         FilterChip(state.settings.themeMode == ThemeMode.LIGHT, { onThemeModeChange(ThemeMode.LIGHT) }, { Text(strings.lightTheme) }, modifier = Modifier.testTag("theme_light_chip"))
-                        FilterChip(state.settings.themeMode == ThemeMode.SYSTEM, { onThemeModeChange(ThemeMode.SYSTEM) }, { Text(strings.systemTheme) })
+                        FilterChip(state.settings.themeMode == ThemeMode.SYSTEM, { onThemeModeChange(ThemeMode.SYSTEM) }, { Text(strings.systemTheme) }, modifier = Modifier.testTag("theme_system_chip"))
                     }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    // Accent Presets (8 Colors + Custom Color Picker)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.ColorLens, null, tint = ext.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.accentColorSetting, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WebForgeAccentPresets.forEach { preset ->
+                            val isSelected = !state.settings.useDynamicColor &&
+                                state.settings.customAccentArgb == null &&
+                                state.settings.accentPresetIndex == preset.id
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(preset.primary)
+                                    .border(
+                                        width = if (isSelected) 3.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onSurface else ext.cardBorder,
+                                        shape = CircleShape,
+                                    )
+                                    .clickable {
+                                        if (state.settings.useDynamicColor) onDynamicColorChange(false)
+                                        onAccentPresetChange(preset.id)
+                                    }
+                                    .testTag("accent_preset_${preset.id}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = strings.accentColorSetting,
+                                        tint = accessibleOnColor(preset.primary),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        FilterChip(
+                            selected = !state.settings.useDynamicColor && state.settings.customAccentArgb != null,
+                            onClick = { showColorPicker = true },
+                            leadingIcon = { Icon(Icons.Rounded.ColorLens, null, Modifier.size(16.dp)) },
+                            label = { Text(strings.customColorBtn) },
+                            modifier = Modifier.testTag("open_color_picker_btn"),
+                        )
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(strings.dynamicColorSetting, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(strings.dynamicColorSubtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = state.settings.useDynamicColor,
+                                onCheckedChange = onDynamicColorChange,
+                                colors = SwitchDefaults.colors(checkedTrackColor = ext.accent),
+                                modifier = Modifier.testTag("dynamic_color_switch"),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = ext.cardBorder)
+
+                    // App Typography Scale (85%..200%)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.FormatSize, null, tint = ext.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${strings.fontScaleSetting} (${(state.settings.appFontScale * 100).roundToInt()}%)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        text = strings.fontScaleSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Slider(
+                        value = state.settings.appFontScale,
+                        onValueChange = { onAppFontScaleChange((it * 20).roundToInt() / 20f) },
+                        valueRange = 0.85f..2.0f,
+                        modifier = Modifier.testTag("app_font_scale_slider"),
+                    )
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = ext.cardBorder)
 
@@ -394,7 +562,7 @@ fun ProjectsSettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.TextFields, null, tint = ext.accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Editor Font (${state.settings.editorFontSize}sp) & Theme", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("${strings.navEditor} (${state.settings.editorFontSize}sp)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Slider(
                         value = state.settings.editorFontSize.toFloat(),
@@ -460,7 +628,6 @@ fun ProjectsSettingsScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = ext.cardBorder)
 
-                    // Clear Tokens, Clear All Data & Reopen Onboarding
                     TextButton(onClick = onClearTokens) {
                         Text(strings.clearTokens, color = ext.warning)
                     }
@@ -472,7 +639,7 @@ fun ProjectsSettingsScreen(
                     TextButton(onClick = onReopenOnboarding) {
                         Icon(Icons.Rounded.Info, null, tint = ext.accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("WebForge v2.0 • Onboarding", color = ext.accent)
+                        Text("${strings.appName} v2.0", color = ext.accent)
                     }
                 }
             }
@@ -485,42 +652,37 @@ fun ProjectsSettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Info, null, tint = ext.accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("الحقوق والتواصل والاشتراك", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(strings.subscribeChannelsLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        text = "جميع الحقوق محفوظة لصالح قناة تطبيقاتي | Apk Plus على تليجرام",
+                        text = strings.attributionRightsText,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = ext.accent,
                     )
                     GradientButton(
-                        text = "تواصل مع المطور (تليجرام)",
+                        text = strings.contactDeveloperLabel,
                         icon = Icons.AutoMirrored.Rounded.Send,
                         onClick = { onOpenUrl("https://t.me/Hamodi9005") },
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "developer_telegram_contact_button",
                     )
-                    Text(
-                        text = "اشترك في قنواتنا على تليجرام:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     OutlinedGlowButton(
-                        text = "قناة تطبيقاتي | Apk Plus (@qweqwe2019bot2bot)",
+                        text = "Apk Plus (@qweqwe2019bot2bot)",
                         icon = Icons.AutoMirrored.Rounded.Send,
                         onClick = { onOpenUrl("https://t.me/qweqwe2019bot2bot") },
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "channel_apk_plus_button",
                     )
                     OutlinedGlowButton(
-                        text = "قناة @Abu2Saleh",
+                        text = "@Abu2Saleh",
                         icon = Icons.AutoMirrored.Rounded.Send,
                         onClick = { onOpenUrl("https://t.me/Abu2Saleh") },
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "channel_abu2saleh_button",
                     )
                     OutlinedGlowButton(
-                        text = "قناة @pixels_x_mods_apk",
+                        text = "@pixels_x_mods_apk",
                         icon = Icons.AutoMirrored.Rounded.Send,
                         onClick = { onOpenUrl("https://t.me/pixels_x_mods_apk") },
                         modifier = Modifier.fillMaxWidth(),
@@ -533,6 +695,20 @@ fun ProjectsSettingsScreen(
         }
     }
 
+    if (showColorPicker) {
+        val currentColor = state.settings.customAccentArgb?.let { Color(it.toInt()) }
+            ?: WebForgeAccentPresets.getOrElse(state.settings.accentPresetIndex) { WebForgeAccentPresets.first() }.primary
+        ColorPickerDialog(
+            initialColor = currentColor,
+            onDismiss = { showColorPicker = false },
+            onColorSelected = { argb ->
+                onDynamicColorChange(false)
+                onCustomAccentChange(argb)
+                showColorPicker = false
+            },
+        )
+    }
+
     if (showAdminPanel) {
         AdminControlPanelDialog(
             onDismiss = { showAdminPanel = false },
@@ -543,8 +719,9 @@ fun ProjectsSettingsScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
+            modifier = Modifier.imePadding(),
             title = { Text(strings.clearAllData) },
-            text = { Text("This permanently deletes all local saved projects, snapshots, and tokens.") },
+            text = { Text(strings.clearAllData) },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false

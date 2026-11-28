@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -9,16 +10,29 @@ import android.net.Uri
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiIconRenderer
 import com.example.ai.AiQuickAction
 import com.example.ai.GeminiConfig
 import com.example.ai.GeminiStudioAssistant
+import com.example.data.local.AiChatRepository
+import com.example.data.local.AiOfflineActionType
+import com.example.data.local.CachedAiResponseEntity
+import com.example.data.local.PendingAiRequestEntity
 import com.example.data.local.SettingsRepository
 import com.example.data.local.UserSettings
 import com.example.data.local.WebForgeDatabase
+import com.example.data.model.AiAssistantSettings
+import com.example.data.model.AiChatConversation
 import com.example.data.model.AiChatMessage
+import com.example.data.model.AiChatMode
+import com.example.data.model.AiCodeReviewResult
+import com.example.data.model.AiFilePatch
+import com.example.data.model.AiIconStyle
+import com.example.data.model.AiIdentitySuggestion
 import com.example.data.model.AiTaskState
 import com.example.data.model.AppExportConfig
 import com.example.data.model.AppLanguage
+import com.example.data.model.AttachedDocumentPayload
 import com.example.data.model.AuditReport
 import com.example.data.model.CodeIssue
 import com.example.data.model.ConsoleEntry
@@ -26,24 +40,35 @@ import com.example.data.model.DeployState
 import com.example.data.model.DeviceFrame
 import com.example.data.model.EditorTheme
 import com.example.data.model.HostingProvider
+import com.example.data.model.IdentityNameItem
+import com.example.data.model.PendingVisionAttachment
 import com.example.data.model.ProjectAsset
 import com.example.data.model.ProjectSnapshot
 import com.example.data.model.ProjectSummary
+import com.example.data.model.SubdomainCheckResult
 import com.example.data.model.TemplateItem
 import com.example.data.model.ThemeMode
+import com.example.data.repository.AiOfflineRepository
 import com.example.data.repository.ProjectRepository
 import com.example.domain.AssetAndStoreGenerator
 import com.example.domain.CodeLinterAndAudit
 import com.example.domain.HostingDeployer
 import com.example.domain.HtmlToolkit
 import com.example.domain.QrCodeGenerator
+import com.example.domain.SiteIdentityMetadata
 import com.example.domain.WebImporter
 import com.example.domain.WebPConversionResult
 import com.example.domain.ZipArchiveManager
 import com.example.domain.apk.OnDeviceApkBuilder
 import com.example.ui.i18n.stringsFor
+import com.example.work.AiOfflineSyncWorker
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,8 +84,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.Locale
+import org.json.JSONObject
 
 data class WebForgeUiState(
     val activeProjectId: Long = 0L,
@@ -89,6 +113,23 @@ data class WebForgeUiState(
     val lastWebPResult: WebPConversionResult? = null,
     val isGeneratingStorePack: Boolean = false,
     val isBuildingApk: Boolean = false,
+    val pendingVisionAttachment: PendingVisionAttachment? = null,
+    val pendingDocumentAttachment: AttachedDocumentPayload? = null,
+    val aiIdentitySuggestion: AiIdentitySuggestion? = null,
+    val isGeneratingIdentity: Boolean = false,
+    val isGeneratingAiIcon: Boolean = false,
+    val aiGeneratedIconPreviewBase64: String? = null,
+    val aiIconOptions: List<String> = emptyList(),
+    val selectedAiIconIndex: Int = 0,
+    val aiIconAdaptivePreviewBytes: ByteArray? = null,
+    val canUndoWebsiteCustomize: Boolean = false,
+    val subdomainChecks: Map<String, SubdomainCheckResult> = emptyMap(),
+    val isCheckingSubdomains: Boolean = false,
+    val aiCodeReviewResult: AiCodeReviewResult? = null,
+    val isRunningAiReview: Boolean = false,
+    val generatedMarketingCopy: String? = null,
+    val generatedLegalHtml: String? = null,
+    val isProjectsLoading: Boolean = true,
 ) {
     val isEffectiveOffline: Boolean
         get() = settings.offlineMode || !isDeviceOnline
@@ -142,6 +183,8 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     private val settingsRepo = SettingsRepository(context)
     private val database = WebForgeDatabase.getInstance(context)
     private val projectRepo = ProjectRepository(database.projectDao())
+    private val offlineAiRepo = AiOfflineRepository(database.aiOfflineDao())
+    private val aiChatRepo = AiChatRepository(database.aiChatDao())
     private val deployer = HostingDeployer()
     private val geminiAssistant = GeminiStudioAssistant()
 
@@ -154,6 +197,18 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     val savedProjects: StateFlow<List<ProjectSummary>> = projectRepo.allProjects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val cachedAiResponses: StateFlow<List<CachedAiResponseEntity>> = offlineAiRepo.cachedResponses
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val pendingAiRequests: StateFlow<List<PendingAiRequestEntity>> = offlineAiRepo.pendingRequests
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val aiConversations: StateFlow<List<AiChatConversation>> = aiChatRepo.conversations
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeConversationId = MutableStateFlow(0L)
+    val activeConversationId: StateFlow<Long> = _activeConversationId.asStateFlow()
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val activeHistory: StateFlow<List<ProjectSnapshot>> = _uiState
         .flatMapLatest { state ->
@@ -164,6 +219,9 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     private val undoStack = ArrayDeque<String>()
     private val redoStack = ArrayDeque<String>()
+    private var websiteCustomizeUndoHtml: String? = null
+    private var activeAiJob: Job? = null
+    private var activeStreamingText: String = ""
     private var autoSaveJob: Job? = null
     private var lintJob: Job? = null
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
@@ -171,7 +229,13 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     private sealed interface LastAiRequest {
         data class GenerateSite(val prompt: String, val mobileAppMode: Boolean) : LastAiRequest
         data class QuickAction(val action: AiQuickAction) : LastAiRequest
-        data class Chat(val message: String) : LastAiRequest
+        data class Chat(
+            val message: String,
+            val mode: AiChatMode,
+            val attachment: PendingVisionAttachment?,
+            val doc: AttachedDocumentPayload?,
+        ) : LastAiRequest
+        data class CustomizeSite(val siteName: String, val domain: String, val colorHex: String, val notes: String) : LastAiRequest
     }
     private var lastAiRequest: LastAiRequest? = null
 
@@ -182,6 +246,25 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             settingsRepo.settingsFlow.collect { settings ->
                 _uiState.update { it.copy(settings = settings) }
             }
+        }
+        viewModelScope.launch {
+            projectRepo.allProjects.first()
+            _uiState.update { it.copy(isProjectsLoading = false) }
+        }
+        viewModelScope.launch {
+            val initialRtl = settingsRepo.settingsFlow.first().language.isRtl
+            val defaultId = aiChatRepo.getOrCreateDefaultConversation(
+                if (initialRtl) "المحادثة الرئيسية" else "Main Chat",
+            )
+            _activeConversationId.value = defaultId
+            @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+            _activeConversationId
+                .flatMapLatest { convId ->
+                    if (convId > 0L) aiChatRepo.observeMessages(convId) else flowOf(emptyList())
+                }
+                .collect { messages ->
+                    _uiState.update { it.copy(aiChatHistory = messages) }
+                }
         }
         viewModelScope.launch {
             val initialSettings = settingsRepo.settingsFlow.first()
@@ -225,10 +308,16 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         val activeCap = cm.getNetworkCapabilities(cm.activeNetwork)
         val initialOnline = activeCap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         _uiState.update { it.copy(isDeviceOnline = initialOnline) }
+        if (initialOnline) {
+            AiOfflineSyncWorker.enqueueSync(context)
+        }
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 _uiState.update { it.copy(isDeviceOnline = true) }
+                if (!_uiState.value.settings.offlineMode) {
+                    AiOfflineSyncWorker.enqueueSync(context)
+                }
             }
 
             override fun onLost(network: Network) {
@@ -247,7 +336,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         connectivityCallback?.let { runCatching { cm?.unregisterNetworkCallback(it) } }
     }
 
-    private fun strings() = stringsFor(_uiState.value.settings.language)
+    private fun strings() = stringsFor(context, _uiState.value.settings.language)
 
     fun completeOnboarding() {
         viewModelScope.launch { settingsRepo.setOnboardingDone(true) }
@@ -280,10 +369,34 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
         val selected = state.selectedAssetPath
         if (selected == null) {
-            _uiState.update {
-                it.copy(
+            val shouldAutoIdentify = isDefaultPlaceholderName(state.projectName) &&
+                newCode != HtmlToolkit.defaultStarterHtml(true) &&
+                newCode != HtmlToolkit.defaultStarterHtml(false) &&
+                newCode.length > 40
+            val detected = if (shouldAutoIdentify) {
+                HtmlToolkit.extractSiteMetadata(newCode, state.projectName, state.assets)
+            } else null
+            val applyDetectedName = detected != null && !isDefaultPlaceholderName(detected.detectedName)
+            _uiState.update { st ->
+                val nextName = if (applyDetectedName) detected!!.detectedName else st.projectName
+                val nextConfig = if (applyDetectedName) {
+                    st.appConfig.copy(
+                        appName = detected!!.detectedName,
+                        packageName = detected.existingPackageName ?: detected.suggestedPackageName,
+                        splashTitle = st.appConfig.splashTitle.ifBlank { detected.detectedName },
+                        seoDescription = detected.description,
+                        themeColorHex = detected.themeColorHex,
+                        siteSlug = detected.suggestedDomainSlug,
+                        siteLang = detected.lang.ifBlank { st.appConfig.siteLang },
+                        siteDir = detected.dir.ifBlank { st.appConfig.siteDir },
+                        faviconUrl = detected.iconHref.ifBlank { st.appConfig.faviconUrl },
+                    )
+                } else st.appConfig
+                st.copy(
+                    projectName = nextName,
+                    appConfig = nextConfig,
                     htmlContent = newCode,
-                    previewRevision = it.previewRevision + 1,
+                    previewRevision = st.previewRevision + 1,
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty(),
                 )
@@ -404,12 +517,12 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun updateProjectName(name: String) {
         _uiState.update { state ->
-            val slug = HtmlToolkit.toSafePackageSegment(name)
             state.copy(
                 projectName = name,
                 appConfig = state.appConfig.copy(
                     appName = name.ifBlank { state.appConfig.appName },
-                    packageName = "com.webforge.$slug",
+                    packageName = HtmlToolkit.generateAutoPackageName(name, "webforge", false),
+                    siteSlug = HtmlToolkit.slugify(name),
                 ),
             )
         }
@@ -421,18 +534,24 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             emitMessage(strings().clipboardEmptyMsg)
             return
         }
-        val title = HtmlToolkit.extractTitle(text)
+        val meta = HtmlToolkit.extractSiteMetadata(text, _uiState.value.projectName, _uiState.value.assets)
+        val hasRealTitle = !isDefaultPlaceholderName(meta.detectedName)
         _uiState.update { state ->
-            val updatedConfig = if (title != null) {
-                state.appConfig.copy(
-                    appName = title,
-                    splashTitle = state.appConfig.splashTitle.ifBlank { title },
-                )
-            } else state.appConfig
+            val updatedConfig = state.appConfig.copy(
+                appName = if (hasRealTitle) meta.detectedName else state.appConfig.appName,
+                packageName = meta.existingPackageName ?: if (hasRealTitle) meta.suggestedPackageName else state.appConfig.packageName,
+                splashTitle = if (hasRealTitle) state.appConfig.splashTitle.ifBlank { meta.detectedName } else state.appConfig.splashTitle,
+                seoDescription = meta.description.ifBlank { state.appConfig.seoDescription },
+                themeColorHex = meta.themeColorHex.ifBlank { state.appConfig.themeColorHex },
+                siteSlug = meta.suggestedDomainSlug.ifBlank { state.appConfig.siteSlug },
+                siteLang = meta.lang.ifBlank { state.appConfig.siteLang },
+                siteDir = meta.dir.ifBlank { state.appConfig.siteDir },
+                faviconUrl = meta.iconHref.ifBlank { state.appConfig.faviconUrl },
+            )
             state.copy(
                 selectedAssetPath = null,
                 htmlContent = text,
-                projectName = title ?: state.projectName,
+                projectName = if (hasRealTitle) meta.detectedName else state.projectName,
                 appConfig = updatedConfig,
                 previewRevision = state.previewRevision + 1,
             )
@@ -445,7 +564,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     fun applyTemplate(template: TemplateItem) {
         val isAr = _uiState.value.settings.language.isRtl
         val name = if (isAr) template.titleAr else template.titleEn
-        val slug = HtmlToolkit.toSafePackageSegment(template.id)
+        val pkg = HtmlToolkit.generateAutoPackageName(template.id, "webforge", false)
         _uiState.update {
             it.copy(
                 activeProjectId = 0L,
@@ -454,7 +573,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 assets = emptyList(),
                 selectedAssetPath = null,
                 publishedUrl = null,
-                appConfig = AppExportConfig(appName = name, packageName = "com.webforge.$slug"),
+                appConfig = AppExportConfig(appName = name, packageName = pkg, siteSlug = HtmlToolkit.slugify(name)),
                 previewRevision = it.previewRevision + 1,
             )
         }
@@ -490,7 +609,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 withContext(Dispatchers.IO) { ZipArchiveManager.importFromUri(context, uri) }
             }.onSuccess { imported ->
-                val slug = HtmlToolkit.toSafePackageSegment(imported.suggestedName)
+                val meta = imported.detectedMetadata
                 _uiState.update {
                     it.copy(
                         isImporting = false,
@@ -500,7 +619,20 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                         assets = imported.assets,
                         selectedAssetPath = null,
                         publishedUrl = null,
-                        appConfig = it.appConfig.copy(appName = imported.suggestedName, packageName = "com.webforge.$slug"),
+                        appConfig = it.appConfig.copy(
+                            appName = imported.suggestedName,
+                            packageName = meta.existingPackageName ?: meta.suggestedPackageName,
+                            splashTitle = imported.suggestedName,
+                            seoDescription = meta.description.ifBlank { it.appConfig.seoDescription },
+                            themeColorHex = meta.themeColorHex.ifBlank { it.appConfig.themeColorHex },
+                            siteSlug = meta.suggestedDomainSlug.ifBlank { it.appConfig.siteSlug },
+                            siteLang = meta.lang.ifBlank { it.appConfig.siteLang },
+                            siteDir = meta.dir.ifBlank { it.appConfig.siteDir },
+                            faviconUrl = meta.iconHref.ifBlank { it.appConfig.faviconUrl },
+                            customDomain = meta.canonicalUrl
+                                .removePrefix("https://").removePrefix("http://").substringBefore('/')
+                                .ifBlank { it.appConfig.customDomain },
+                        ),
                         previewRevision = it.previewRevision + 1,
                     )
                 }
@@ -1018,44 +1150,81 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     fun resetDeployState() = _uiState.update { it.copy(deployState = DeployState.Idle) }
 
     // Gemini AI Studio Assistant
+    fun stopAiGeneration() {
+        activeAiJob?.cancel()
+        activeAiJob = null
+        val partial = activeStreamingText.trim()
+        activeStreamingText = ""
+        val convId = _activeConversationId.value
+        val wasChatStreaming = _uiState.value.aiTaskState is AiTaskState.Streaming
+        if (wasChatStreaming && partial.isNotEmpty() && convId > 0L) {
+            viewModelScope.launch {
+                aiChatRepo.appendMessage(
+                    conversationId = convId,
+                    msg = AiChatMessage(isUser = false, text = "$partial\n\n⏹"),
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                aiTaskState = AiTaskState.Idle,
+                isGeneratingIdentity = false,
+                isGeneratingAiIcon = false,
+                isRunningAiReview = false,
+            )
+        }
+    }
+
     fun generateSiteFromPrompt(prompt: String, mobileAppMode: Boolean = false) {
         if (prompt.isBlank()) return
         lastAiRequest = LastAiRequest.GenerateSite(prompt, mobileAppMode)
         if (_uiState.value.isEffectiveOffline) {
-            _uiState.update { it.copy(aiTaskState = AiTaskState.Error(strings().offlineDeployBlocked)) }
+            queueOfflineAiRequest(
+                actionType = AiOfflineActionType.GENERATE_SITE,
+                prompt = prompt,
+                mobileAppMode = mobileAppMode,
+            )
             return
         }
         val preferAr = _uiState.value.settings.language.isRtl
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeStreamingText = ""
+        activeAiJob = viewModelScope.launch {
             _uiState.update { it.copy(aiTaskState = AiTaskState.Loading) }
             try {
                 var lastChunk = ""
                 geminiAssistant.streamGenerateWebsite(prompt, preferAr, mobileAppMode).collect { partial ->
                     lastChunk = partial
+                    activeStreamingText = partial
                     _uiState.update { it.copy(aiTaskState = AiTaskState.Streaming(partial)) }
                 }
+                activeStreamingText = ""
                 val clean = lastChunk.trim()
                     .removePrefix("```html").removePrefix("```").removeSuffix("```").trim()
                 if (clean.isNotEmpty()) {
+                    val msgText = if (preferAr) {
+                        if (mobileAppMode) "تم بناء تطبيق HTML5 بنجاح! اختر المعاينة الحية أو بناء APK مباشرة."
+                        else "تم توليد الموقع بنجاح! اختر المعاينة الحية أو تطبيق الكود."
+                    } else {
+                        if (mobileAppMode) "HTML5 app built! Tap Apply & Preview or Build APK."
+                        else "Website generated! Tap Apply to use or preview it."
+                    }
+                    offlineAiRepo.cacheResponse(
+                        requestType = AiOfflineActionType.GENERATE_SITE,
+                        promptSummary = prompt,
+                        responseText = msgText,
+                        proposedCode = clean,
+                    )
                     _uiState.update {
-                        it.copy(
-                            aiTaskState = AiTaskState.Success(
-                                text = if (preferAr) {
-                                    if (mobileAppMode) "تم بناء تطبيق HTML5 بنجاح! اختر المعاينة الحية أو بناء APK مباشرة."
-                                    else "تم توليد الموقع بنجاح! اختر المعاينة الحية أو تطبيق الكود."
-                                } else {
-                                    if (mobileAppMode) "HTML5 app built! Tap Apply & Preview or Build APK."
-                                    else "Website generated! Tap Apply to use or preview it."
-                                },
-                                proposedCode = clean,
-                            ),
-                        )
+                        it.copy(aiTaskState = AiTaskState.Success(text = msgText, proposedCode = clean))
                     }
                 } else {
-                    _uiState.update { it.copy(aiTaskState = AiTaskState.Error("لم يُرجع الذكاء الاصطناعي أي كود. يرجى إعادة المحاولة.")) }
+                    _uiState.update { it.copy(aiTaskState = AiTaskState.Error(strings().retryAction)) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(aiTaskState = AiTaskState.Error(e.localizedMessage ?: "فشل إنشاء المشروع بالذكاء الاصطناعي. يرجى إعادة المحاولة.")) }
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Error(e.localizedMessage ?: strings().retryAction)) }
             }
         }
     }
@@ -1064,73 +1233,1159 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         val st = _uiState.value
         lastAiRequest = LastAiRequest.QuickAction(action)
         if (st.isEffectiveOffline) {
-            _uiState.update { it.copy(aiTaskState = AiTaskState.Error(strings().offlineDeployBlocked)) }
+            queueOfflineAiRequest(
+                actionType = AiOfflineActionType.QUICK_ACTION,
+                prompt = action.name,
+                extraParam = action.name,
+                currentCode = st.currentEditorCode,
+            )
             return
         }
         val preferAr = st.settings.language.isRtl
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             _uiState.update { it.copy(aiTaskState = AiTaskState.Loading) }
             runCatching {
                 geminiAssistant.runQuickTransform(action, st.currentEditorCode, preferAr)
             }.onSuccess { (summary, proposed) ->
+                offlineAiRepo.cacheResponse(
+                    requestType = "${AiOfflineActionType.QUICK_ACTION}:${action.name}",
+                    promptSummary = action.name,
+                    responseText = summary,
+                    proposedCode = proposed,
+                )
                 _uiState.update { it.copy(aiTaskState = AiTaskState.Success(summary, proposed)) }
             }.onFailure { err ->
-                _uiState.update { it.copy(aiTaskState = AiTaskState.Error(err.localizedMessage ?: "فشل تنفيذ الأمر الذكي. يرجى إعادة المحاولة.")) }
+                if (err is CancellationException) throw err
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Error(err.localizedMessage ?: strings().retryAction)) }
             }
         }
     }
 
-    fun sendAiChatMessage(message: String, appendUserMessage: Boolean = true) {
-        if (message.isBlank()) return
+    private fun isDefaultPlaceholderName(name: String): Boolean {
+        val trimmed = name.trim()
+        return trimmed.isBlank() ||
+            trimmed.equals("مشروع جديد", true) ||
+            trimmed.equals("موقعي الجديد", true) ||
+            trimmed.equals("موقعي التفاعلي", true) ||
+            trimmed.equals("New Project", true) ||
+            trimmed.equals("My Interactive Site", true) ||
+            trimmed.equals("My Web App", true) ||
+            trimmed.equals("WebForge", true) ||
+            trimmed.equals("WebForge App", true)
+    }
+
+    fun autoDetectIdentityFromCode(silent: Boolean = false): SiteIdentityMetadata {
         val st = _uiState.value
-        lastAiRequest = LastAiRequest.Chat(message)
+        val meta = HtmlToolkit.extractSiteMetadata(
+            html = st.effectiveEntryHtml,
+            fallbackName = st.projectName,
+            assets = st.assets,
+        )
+        val isAr = st.settings.language.isRtl
+        _uiState.update { cur ->
+            cur.copy(
+                projectName = meta.detectedName,
+                appConfig = cur.appConfig.copy(
+                    appName = meta.detectedName,
+                    packageName = meta.existingPackageName ?: meta.suggestedPackageName,
+                    splashTitle = meta.detectedName,
+                    seoDescription = meta.description,
+                    themeColorHex = meta.themeColorHex,
+                    siteSlug = meta.suggestedDomainSlug,
+                    siteLang = meta.lang.ifBlank { cur.appConfig.siteLang },
+                    siteDir = meta.dir.ifBlank { cur.appConfig.siteDir },
+                    faviconUrl = meta.iconHref.ifBlank { cur.appConfig.faviconUrl },
+                    customDomain = cur.appConfig.customDomain.ifBlank { meta.freeDomains.firstOrNull().orEmpty() },
+                ),
+            )
+        }
+        scheduleAutoSave()
+        if (!silent) {
+            emitMessage(
+                if (isAr) "تم التعرّف تلقائياً: ${meta.detectedName} (${meta.existingPackageName ?: meta.suggestedPackageName})"
+                else "Auto-detected: ${meta.detectedName} (${meta.existingPackageName ?: meta.suggestedPackageName})",
+            )
+        }
+        return meta
+    }
+
+    fun attachVisionImageFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val attached = withContext(Dispatchers.IO) {
+                AiIconRenderer.encodeVisionImageFromUri(context, uri)
+            }
+            if (attached != null) {
+                _uiState.update { it.copy(pendingVisionAttachment = attached) }
+            } else {
+                emitMessage(
+                    if (_uiState.value.settings.language.isRtl) "تعذر قراءة الصورة المحددة."
+                    else "Unable to load selected image.",
+                )
+            }
+        }
+    }
+
+    fun attachPreviewBitmap(bitmap: Bitmap) {
+        viewModelScope.launch {
+            val attached = withContext(Dispatchers.Default) {
+                AiIconRenderer.encodeBitmapForVision(bitmap, "preview://capture")
+            }
+            if (attached != null) {
+                _uiState.update { it.copy(pendingVisionAttachment = attached) }
+                emitMessage(
+                    if (_uiState.value.settings.language.isRtl) "تم التقاط لقطة من المعاينة وإرفاقها ✓"
+                    else "Preview screenshot attached ✓",
+                )
+            }
+        }
+    }
+
+    fun attachDocumentFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                AiIconRenderer.extractDocumentAttachment(context, uri)
+            }
+            if (payload != null) {
+                _uiState.update { it.copy(pendingDocumentAttachment = payload) }
+                emitMessage("${payload.fileName} ✓")
+            } else {
+                emitMessage(
+                    if (_uiState.value.settings.language.isRtl) "تعذر قراءة الملف المحدد."
+                    else "Unable to read selected file.",
+                )
+            }
+        }
+    }
+
+    fun clearAttachedVisionImage() {
+        _uiState.update { it.copy(pendingVisionAttachment = null) }
+    }
+
+    fun clearAllChatAttachments() {
+        _uiState.update { it.copy(pendingVisionAttachment = null, pendingDocumentAttachment = null) }
+    }
+
+    fun createNewConversation() {
+        viewModelScope.launch {
+            val isAr = _uiState.value.settings.language.isRtl
+            val num = aiConversations.value.size + 1
+            val title = if (isAr) "محادثة $num" else "Chat $num"
+            val id = aiChatRepo.createConversation(title)
+            _activeConversationId.value = id
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Idle) }
+        }
+    }
+
+    fun switchConversation(conversationId: Long) {
+        _activeConversationId.value = conversationId
+        _uiState.update { it.copy(aiTaskState = AiTaskState.Idle) }
+    }
+
+    fun renameConversation(conversationId: Long, newTitle: String) {
+        viewModelScope.launch { aiChatRepo.renameConversation(conversationId, newTitle) }
+    }
+
+    fun deleteConversation(conversationId: Long) {
+        viewModelScope.launch {
+            aiChatRepo.deleteConversation(conversationId)
+            if (_activeConversationId.value == conversationId) {
+                val isAr = _uiState.value.settings.language.isRtl
+                val fallback = aiChatRepo.getOrCreateDefaultConversation(
+                    if (isAr) "المحادثة الرئيسية" else "Main Chat",
+                )
+                _activeConversationId.value = fallback
+            }
+        }
+    }
+
+    fun clearAllConversations() {
+        viewModelScope.launch {
+            aiChatRepo.clearAll()
+            val isAr = _uiState.value.settings.language.isRtl
+            val id = aiChatRepo.getOrCreateDefaultConversation(if (isAr) "المحادثة الرئيسية" else "Main Chat")
+            _activeConversationId.value = id
+            _uiState.update {
+                it.copy(aiTaskState = AiTaskState.Idle, pendingVisionAttachment = null, pendingDocumentAttachment = null)
+            }
+        }
+    }
+
+    fun clearAiChatHistory() {
+        val convId = _activeConversationId.value
+        viewModelScope.launch {
+            if (convId > 0L) aiChatRepo.clearMessages(convId)
+            _uiState.update {
+                it.copy(
+                    aiChatHistory = emptyList(),
+                    aiTaskState = AiTaskState.Idle,
+                    pendingVisionAttachment = null,
+                    pendingDocumentAttachment = null,
+                )
+            }
+        }
+    }
+
+    fun regenerateLastAiMessage() {
+        val msgs = _uiState.value.aiChatHistory
+        val lastUser = msgs.lastOrNull { it.isUser } ?: return
+        val convId = _activeConversationId.value
+        viewModelScope.launch {
+            if (convId > 0L && lastUser.id > 0L) {
+                aiChatRepo.truncateAfter(convId, lastUser.id)
+            }
+            sendAiChatMessage(
+                message = lastUser.text,
+                mode = (lastAiRequest as? LastAiRequest.Chat)?.mode ?: AiChatMode.AUTO_SMART,
+                appendUserMessage = false,
+            )
+        }
+    }
+
+    fun editAndResendChatMessage(messageId: Long, newText: String) {
+        val clean = newText.trim()
+        if (clean.isBlank()) return
+        val convId = _activeConversationId.value
+        viewModelScope.launch {
+            if (convId > 0L && messageId > 0L) {
+                aiChatRepo.updateMessageText(messageId, clean)
+                aiChatRepo.truncateAfter(convId, messageId)
+            }
+            sendAiChatMessage(
+                message = clean,
+                mode = (lastAiRequest as? LastAiRequest.Chat)?.mode ?: AiChatMode.AUTO_SMART,
+                appendUserMessage = false,
+            )
+        }
+    }
+
+    fun sendAiChatMessage(
+        message: String,
+        mode: AiChatMode = AiChatMode.AUTO_SMART,
+        appendUserMessage: Boolean = true,
+    ) {
+        val st = _uiState.value
+        val activeAttachment = st.pendingVisionAttachment
+        val activeDoc = st.pendingDocumentAttachment
+        if (message.isBlank() && activeAttachment == null && activeDoc == null) return
+
+        lastAiRequest = LastAiRequest.Chat(message, mode, activeAttachment, activeDoc)
         if (st.isEffectiveOffline) {
-            _uiState.update { it.copy(aiTaskState = AiTaskState.Error(strings().offlineDeployBlocked)) }
+            queueOfflineAiRequest(
+                actionType = AiOfflineActionType.CHAT,
+                prompt = message.trim().ifBlank { activeDoc?.fileName ?: "Vision Inspection" },
+                extraParam = mode.name,
+                currentCode = st.currentEditorCode,
+            )
             return
         }
         val preferAr = st.settings.language.isRtl
+        val effectiveUserText = message.trim().ifBlank {
+            when {
+                activeAttachment != null -> if (preferAr) "فحص هذه الصورة وتشخيص المشكلة وإصلاحها" else "Analyze this screenshot and fix the problem"
+                activeDoc != null -> if (preferAr) "تحليل الملف المرفق (${activeDoc.fileName})" else "Analyze attached file (${activeDoc.fileName})"
+                else -> ""
+            }
+        }
+        val historySnapshot = st.aiChatHistory
+
         _uiState.update {
             it.copy(
-                aiChatHistory = if (appendUserMessage) it.aiChatHistory + AiChatMessage(isUser = true, text = message) else it.aiChatHistory,
+                pendingVisionAttachment = null,
+                pendingDocumentAttachment = null,
                 aiTaskState = AiTaskState.Loading,
             )
         }
-        viewModelScope.launch {
+
+        activeAiJob?.cancel()
+        activeStreamingText = ""
+        activeAiJob = viewModelScope.launch {
+            val convId = _activeConversationId.value.takeIf { it > 0L }
+                ?: aiChatRepo.getOrCreateDefaultConversation(if (preferAr) "المحادثة الرئيسية" else "Main Chat")
+                    .also { _activeConversationId.value = it }
+
+            if (appendUserMessage) {
+                val autoTitle = if (historySnapshot.isEmpty()) effectiveUserText else null
+                aiChatRepo.appendMessage(
+                    conversationId = convId,
+                    msg = AiChatMessage(
+                        isUser = true,
+                        text = effectiveUserText,
+                        hasImageAttachment = activeAttachment != null || activeDoc?.imageBase64 != null,
+                        attachedImagePreviewBase64 = activeAttachment?.base64 ?: activeDoc?.imageBase64,
+                        attachedFileName = activeDoc?.fileName,
+                    ),
+                    autoTitleFromFirstPrompt = autoTitle,
+                )
+            }
+
             runCatching {
-                geminiAssistant.chatEditProject(message, st.currentEditorCode, preferAr)
-            }.onSuccess { (reply, proposedCode) ->
+                geminiAssistant.chatWithGeminiFull(
+                    userMessage = effectiveUserText,
+                    chatHistory = historySnapshot,
+                    currentCode = st.currentEditorCode,
+                    mode = mode,
+                    attachment = activeAttachment,
+                    attachedDocument = activeDoc,
+                    projectAssets = st.assets,
+                    assistantSettings = st.settings.aiAssistantSettings,
+                    preferArabic = preferAr,
+                    onStreamingText = { partial ->
+                        val previewText = partial
+                            .substringBefore("<<<CODE>>>")
+                            .substringBefore("<<<FILE:")
+                            .trim()
+                            .ifBlank { partial.takeLast(1200) }
+                        activeStreamingText = previewText
+                        _uiState.update { cur -> cur.copy(aiTaskState = AiTaskState.Streaming(previewText)) }
+                    },
+                )
+            }.onSuccess { (reply, proposedCode, filePatches) ->
+                activeStreamingText = ""
+                val effectiveCode = proposedCode ?: filePatches.firstOrNull {
+                    it.path.equals("index.html", true)
+                }?.content
+                offlineAiRepo.cacheResponse(
+                    requestType = AiOfflineActionType.CHAT,
+                    promptSummary = effectiveUserText,
+                    responseText = reply,
+                    proposedCode = effectiveCode,
+                )
+                aiChatRepo.appendMessage(
+                    conversationId = convId,
+                    msg = AiChatMessage(
+                        isUser = false,
+                        text = reply,
+                        proposedCode = effectiveCode,
+                        filePatches = filePatches,
+                    ),
+                )
                 _uiState.update {
                     it.copy(
-                        aiChatHistory = it.aiChatHistory + AiChatMessage(
-                            isUser = false,
-                            text = reply,
-                            proposedCode = proposedCode,
-                        ),
-                        aiTaskState = AiTaskState.Success(reply, proposedCode),
+                        aiTaskState = if (effectiveCode != null || filePatches.isNotEmpty()) {
+                            AiTaskState.Success(reply, effectiveCode, filePatches)
+                        } else {
+                            AiTaskState.Idle
+                        },
                     )
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _uiState.update {
-                    it.copy(aiTaskState = AiTaskState.Error(err.localizedMessage ?: "تعذر إكمال المحادثة الذكية. يرجى إعادة المحاولة."))
+                    it.copy(
+                        pendingVisionAttachment = activeAttachment,
+                        pendingDocumentAttachment = activeDoc,
+                        aiTaskState = AiTaskState.Error(err.localizedMessage ?: strings().retryAction),
+                    )
                 }
             }
         }
+    }
+
+    fun applyFilePatches(patches: List<AiFilePatch>) {
+        if (patches.isEmpty()) return
+        saveCurrentProject(withSnapshot = true)
+        var appliedCount = 0
+        patches.forEach { patch ->
+            val cleanPath = patch.path.trim().removePrefix("./").trimStart('/')
+            if (cleanPath.equals("index.html", ignoreCase = true) || cleanPath.isBlank()) {
+                if (_uiState.value.selectedAssetPath != null) selectAssetTab(null)
+                updateCode(patch.content)
+                appliedCount++
+            } else {
+                val ext = cleanPath.substringAfterLast('.', "").lowercase(Locale.US)
+                val mime = when (ext) {
+                    "css" -> "text/css"
+                    "js" -> "application/javascript"
+                    "html", "htm" -> "text/html"
+                    "json", "webmanifest" -> "application/json"
+                    "svg" -> "image/svg+xml"
+                    else -> "text/plain"
+                }
+                val bytesLen = patch.content.toByteArray(Charsets.UTF_8).size
+                _uiState.update { st ->
+                    val exists = st.assets.any { it.path.equals(cleanPath, ignoreCase = true) }
+                    val updatedAssets = if (exists) {
+                        st.assets.map { a ->
+                            if (a.path.equals(cleanPath, ignoreCase = true)) {
+                                a.copy(textContent = patch.content, sizeBytes = bytesLen)
+                            } else a
+                        }
+                    } else {
+                        st.assets + ProjectAsset(path = cleanPath, mimeType = mime, textContent = patch.content, sizeBytes = bytesLen)
+                    }
+                    st.copy(assets = updatedAssets, previewRevision = st.previewRevision + 1)
+                }
+                appliedCount++
+            }
+        }
+        val convId = _activeConversationId.value
+        val firstCode = patches.firstOrNull { it.path.equals("index.html", true) }?.content.orEmpty()
+        viewModelScope.launch {
+            if (convId > 0L) aiChatRepo.markApplied(convId, firstCode)
+        }
+        _uiState.update { it.copy(aiTaskState = AiTaskState.Idle) }
+        scheduleAutoSave()
+        emitMessage(
+            if (_uiState.value.settings.language.isRtl) "تم تطبيق تعديل $appliedCount ملف بنجاح ✓"
+            else "Applied $appliedCount file patch(es) ✓",
+        )
+    }
+
+    fun fixConsoleErrorsWithAi(screenshotBitmap: Bitmap? = null) {
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        val errors = st.consoleLogs.filter { it.level.equals("ERROR", ignoreCase = true) || it.level.equals("WARN", ignoreCase = true) }
+        val logBlock = if (errors.isEmpty()) {
+            st.consoleLogs.takeLast(12).joinToString("\n") { "[${it.level}] ${it.message}" }
+        } else {
+            errors.takeLast(12).joinToString("\n") { "[${it.level}] ${it.message}" }
+        }
+        viewModelScope.launch {
+            if (screenshotBitmap != null) {
+                val attached = withContext(Dispatchers.Default) {
+                    AiIconRenderer.encodeBitmapForVision(screenshotBitmap, "preview://console-fix")
+                }
+                if (attached != null) {
+                    _uiState.update { it.copy(pendingVisionAttachment = attached) }
+                }
+            }
+            val prompt = if (preferAr) {
+                "أصلح أخطاء المعاينة وConsole التالية في المشروع:\n$logBlock"
+            } else {
+                "Diagnose and fix these preview & JavaScript console errors in the project:\n$logBlock"
+            }
+            sendAiChatMessage(prompt, AiChatMode.VISION_FIX, appendUserMessage = true)
+        }
+    }
+
+    fun pinIdentityItem(index: Int) {
+        val current = _uiState.value.aiIdentitySuggestion ?: return
+        val updatedItems = current.items.mapIndexed { idx, item ->
+            if (idx == index) item.copy(isPinned = !item.isPinned) else item
+        }
+        _uiState.update { it.copy(aiIdentitySuggestion = current.copy(items = updatedItems)) }
+    }
+
+    fun suggestIdentityWithAi(hint: String = "", autoApplyFirst: Boolean = false) {
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            queueOfflineAiRequest(
+                actionType = AiOfflineActionType.SUGGEST_IDENTITY,
+                prompt = hint.ifBlank { st.projectName },
+                currentCode = st.effectiveEntryHtml,
+            )
+            return
+        }
+        if (st.isGeneratingIdentity) return
+        val pinned = st.aiIdentitySuggestion?.items?.filter { it.isPinned }.orEmpty()
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(isGeneratingIdentity = true) }
+            runCatching {
+                geminiAssistant.suggestIdentityWithAi(
+                    currentCode = st.effectiveEntryHtml,
+                    userHint = hint.ifBlank { st.projectName },
+                    preferArabic = preferAr,
+                    pinnedItems = pinned,
+                )
+            }.onSuccess { suggestion ->
+                offlineAiRepo.cacheResponse(
+                    requestType = AiOfflineActionType.SUGGEST_IDENTITY,
+                    promptSummary = hint.ifBlank { st.projectName },
+                    responseText = "${suggestion.appNames.joinToString(" • ")}\n${suggestion.suggestedPackageName}\n${suggestion.freeDomains.joinToString("\n")}",
+                    proposedCode = null,
+                )
+                _uiState.update { it.copy(isGeneratingIdentity = false, aiIdentitySuggestion = suggestion) }
+                if (autoApplyFirst) {
+                    applyIdentitySuggestion(
+                        name = suggestion.appNames.firstOrNull().orEmpty(),
+                        packageName = suggestion.suggestedPackageName,
+                        domain = suggestion.freeDomains.firstOrNull().orEmpty(),
+                        themeColorHex = suggestion.themeColorHex,
+                        alsoUpdateHtml = false,
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update { it.copy(isGeneratingIdentity = false) }
+                emitMessage(err.localizedMessage ?: strings().retryAction)
+            }
+        }
+    }
+
+    fun generateAutoPackageWithSuffix(developer: String = "webforge", addRandomSuffix: Boolean = true) {
+        val st = _uiState.value
+        val appName = st.appConfig.appName.ifBlank { st.projectName }
+        val pkg = HtmlToolkit.generateAutoPackageName(appName, developer, addRandomSuffix)
+        updateAppConfig { it.copy(packageName = pkg) }
+    }
+
+    fun applyIdentitySuggestion(
+        name: String,
+        packageName: String,
+        domain: String,
+        themeColorHex: String? = null,
+        alsoUpdateHtml: Boolean = true,
+    ) {
+        val st = _uiState.value
+        val cleanName = name.trim().ifBlank { st.appConfig.appName.ifBlank { st.projectName } }
+        val cleanPkg = HtmlToolkit.normalizePackageName(
+            packageName.trim().ifBlank { HtmlToolkit.generateAutoPackageName(cleanName) },
+        )
+        val cleanDom = domain.trim()
+        val cleanColor = themeColorHex?.trim()?.takeIf { Regex("""^#[0-9a-fA-F]{6}$""").matches(it) }
+            ?: st.appConfig.themeColorHex
+
+        val nextHtml = if (alsoUpdateHtml && st.selectedAssetPath == null) {
+            HtmlToolkit.applySiteIdentityToHtml(
+                rawHtml = st.htmlContent,
+                siteTitle = cleanName,
+                siteUrlOrDomain = cleanDom,
+                themeColorHex = cleanColor,
+            )
+        } else {
+            st.htmlContent
+        }
+
+        _uiState.update { cur ->
+            cur.copy(
+                projectName = cleanName,
+                htmlContent = nextHtml,
+                previewRevision = cur.previewRevision + 1,
+                appConfig = cur.appConfig.copy(
+                    appName = cleanName,
+                    packageName = cleanPkg,
+                    customDomain = cleanDom,
+                    siteSlug = HtmlToolkit.slugify(cleanName),
+                    themeColorHex = cleanColor,
+                    splashTitle = cleanName,
+                ),
+            )
+        }
+        scheduleAutoSave()
+        emitMessage(
+            if (st.settings.language.isRtl) "تم تطبيق الهوية: $cleanName ✓"
+            else "Identity applied: $cleanName ✓",
+        )
+    }
+
+    fun generateFourAiIcons(
+        style: AiIconStyle = AiIconStyle.GRADIENT,
+        primaryColorHex: String? = null,
+        stylePrompt: String = "",
+        autoApplyFirst: Boolean = false,
+    ) {
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        val appName = st.appConfig.appName.ifBlank { st.projectName }
+        if (st.isGeneratingAiIcon) return
+
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(isGeneratingAiIcon = true) }
+            runCatching {
+                if (st.isEffectiveOffline) {
+                    withContext(Dispatchers.Default) {
+                        AiIconRenderer.generateOfflineFallbackIcons(
+                            appName = appName,
+                            style = style,
+                            primaryColorHex = primaryColorHex ?: st.appConfig.themeColorHex,
+                            count = 4,
+                        )
+                    }
+                } else {
+                    geminiAssistant.generateFourAiIcons(
+                        appName = appName,
+                        htmlSnippet = st.effectiveEntryHtml,
+                        style = style,
+                        primaryColorHex = primaryColorHex,
+                        stylePrompt = stylePrompt,
+                        preferArabic = preferAr,
+                    )
+                }
+            }.onSuccess { options ->
+                val chosen = options.firstOrNull()
+                val adaptiveBytes = chosen?.let {
+                    withContext(Dispatchers.Default) { AiIconRenderer.renderAdaptiveForegroundPngBytes(it, 512) }
+                }
+                if (chosen != null) {
+                    offlineAiRepo.cacheResponse(
+                        requestType = AiOfflineActionType.GENERATE_ICON,
+                        promptSummary = "${style.labelEn} • $appName",
+                        responseText = "Generated ${options.size} PNG icons (1024x1024)",
+                        proposedCode = null,
+                    )
+                }
+                _uiState.update { cur ->
+                    cur.copy(
+                        isGeneratingAiIcon = false,
+                        aiIconOptions = options,
+                        selectedAiIconIndex = 0,
+                        aiGeneratedIconPreviewBase64 = chosen,
+                        aiIconAdaptivePreviewBytes = adaptiveBytes,
+                        appConfig = if (autoApplyFirst && chosen != null) {
+                            cur.appConfig.copy(customIconBase64 = chosen)
+                        } else cur.appConfig,
+                    )
+                }
+                if (autoApplyFirst && chosen != null) {
+                    scheduleAutoSave()
+                    emitMessage(strings().savedSuccess)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val fallback = withContext(Dispatchers.Default) {
+                    AiIconRenderer.generateOfflineFallbackIcons(appName, style, primaryColorHex, 4)
+                }
+                val chosen = fallback.firstOrNull()
+                _uiState.update {
+                    it.copy(
+                        isGeneratingAiIcon = false,
+                        aiIconOptions = fallback,
+                        selectedAiIconIndex = 0,
+                        aiGeneratedIconPreviewBase64 = chosen,
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectAiIconOption(index: Int, applyNow: Boolean = false) {
+        val opts = _uiState.value.aiIconOptions
+        val b64 = opts.getOrNull(index) ?: return
+        viewModelScope.launch {
+            val adaptive = withContext(Dispatchers.Default) {
+                AiIconRenderer.renderAdaptiveForegroundPngBytes(b64, 512)
+            }
+            _uiState.update { st ->
+                st.copy(
+                    selectedAiIconIndex = index,
+                    aiGeneratedIconPreviewBase64 = b64,
+                    aiIconAdaptivePreviewBytes = adaptive,
+                    appConfig = if (applyNow) st.appConfig.copy(customIconBase64 = b64) else st.appConfig,
+                )
+            }
+            if (applyNow) {
+                scheduleAutoSave()
+                emitMessage(strings().savedSuccess)
+            }
+        }
+    }
+
+    fun generateAiAppIcon(stylePrompt: String = "", autoApply: Boolean = false) {
+        generateFourAiIcons(
+            style = AiIconStyle.GRADIENT,
+            primaryColorHex = _uiState.value.appConfig.themeColorHex,
+            stylePrompt = stylePrompt,
+            autoApplyFirst = autoApply,
+        )
+    }
+
+    fun applyGeneratedAiIcon() {
+        val b64 = _uiState.value.aiGeneratedIconPreviewBase64 ?: return
+        updateAppConfig { it.copy(customIconBase64 = b64) }
+        emitMessage(strings().savedSuccess)
+    }
+
+    fun autoPickEverythingWithAi() {
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        if (st.isGeneratingIdentity || st.isGeneratingAiIcon) return
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(isGeneratingIdentity = true, isGeneratingAiIcon = true) }
+            runCatching {
+                if (st.isEffectiveOffline) {
+                    val meta = HtmlToolkit.extractSiteMetadata(st.effectiveEntryHtml, st.projectName, st.assets)
+                    val icons = withContext(Dispatchers.Default) {
+                        AiIconRenderer.generateOfflineFallbackIcons(meta.detectedName, AiIconStyle.GRADIENT, meta.themeColorHex, 4)
+                    }
+                    val item = IdentityNameItem(meta.detectedName, meta.description.take(36), meta.description)
+                    Triple(
+                        AiIdentitySuggestion(
+                            items = listOf(item),
+                            suggestedPackageName = meta.existingPackageName ?: meta.suggestedPackageName,
+                            suggestedDomainSlug = meta.suggestedDomainSlug,
+                            freeDomains = meta.freeDomains,
+                            tagline = meta.description,
+                            themeColorHex = meta.themeColorHex,
+                        ),
+                        icons,
+                        meta.themeColorHex,
+                    )
+                } else {
+                    val res = geminiAssistant.pickEverythingWithAi(
+                        currentCode = st.effectiveEntryHtml,
+                        userHint = st.projectName,
+                        preferArabic = preferAr,
+                    )
+                    Triple(res.identity, res.iconOptions, res.primaryColorHex)
+                }
+            }.onSuccess { (suggestion, icons, colorHex) ->
+                val chosenName = suggestion.appNames.firstOrNull().orEmpty().ifBlank { st.projectName }
+                val chosenDomain = suggestion.freeDomains.firstOrNull().orEmpty()
+                val chosenIcon = icons.firstOrNull()
+                val adaptive = chosenIcon?.let {
+                    withContext(Dispatchers.Default) { AiIconRenderer.renderAdaptiveForegroundPngBytes(it, 512) }
+                }
+                _uiState.update { cur ->
+                    cur.copy(
+                        isGeneratingIdentity = false,
+                        isGeneratingAiIcon = false,
+                        projectName = chosenName,
+                        aiIdentitySuggestion = suggestion,
+                        aiIconOptions = icons,
+                        selectedAiIconIndex = 0,
+                        aiGeneratedIconPreviewBase64 = chosenIcon,
+                        aiIconAdaptivePreviewBytes = adaptive,
+                        appConfig = cur.appConfig.copy(
+                            appName = chosenName,
+                            packageName = suggestion.suggestedPackageName,
+                            customDomain = chosenDomain,
+                            siteSlug = suggestion.suggestedDomainSlug,
+                            seoDescription = suggestion.tagline.ifBlank { cur.appConfig.seoDescription },
+                            themeColorHex = colorHex,
+                            splashTitle = chosenName,
+                            customIconBase64 = chosenIcon ?: cur.appConfig.customIconBase64,
+                        ),
+                    )
+                }
+                scheduleAutoSave()
+                emitMessage(
+                    if (preferAr) "تم اختيار الاسم والوصف والـ Package والأيقونة والألوان تلقائياً ✓"
+                    else "Auto-picked name, package, colors, and icon ✓",
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update { it.copy(isGeneratingIdentity = false, isGeneratingAiIcon = false) }
+                emitMessage(err.localizedMessage ?: strings().retryAction)
+            }
+        }
+    }
+
+    fun applyFullWebsiteProperties(
+        siteName: String,
+        slug: String,
+        title: String,
+        description: String,
+        shareImageUrl: String,
+        lang: String,
+        dir: String,
+        faviconUrl: String,
+        domain: String,
+        themeColorHex: String,
+    ) {
+        val st = _uiState.value
+        val cleanName = siteName.trim().ifBlank { st.projectName }
+        val cleanSlug = HtmlToolkit.slugify(slug.ifBlank { cleanName })
+        val cleanTitle = title.trim().ifBlank { cleanName }
+        val cleanColor = AiIconRenderer.normalizeHexColor(themeColorHex, st.appConfig.themeColorHex)
+        websiteCustomizeUndoHtml = st.htmlContent
+        val nextHtml = if (st.selectedAssetPath == null) {
+            HtmlToolkit.applyFullWebsiteSettingsToHtml(
+                rawHtml = st.htmlContent,
+                title = cleanTitle,
+                description = description,
+                shareImageUrl = shareImageUrl,
+                lang = lang,
+                dir = dir,
+                faviconHref = faviconUrl,
+                siteUrlOrDomain = domain,
+                themeColorHex = cleanColor,
+            )
+        } else st.htmlContent
+
+        _uiState.update { cur ->
+            cur.copy(
+                projectName = cleanName,
+                htmlContent = nextHtml,
+                canUndoWebsiteCustomize = true,
+                previewRevision = cur.previewRevision + 1,
+                appConfig = cur.appConfig.copy(
+                    appName = cleanName,
+                    siteSlug = cleanSlug,
+                    seoDescription = description.trim(),
+                    shareImageUrl = shareImageUrl.trim(),
+                    siteLang = lang.trim().ifBlank { "ar" },
+                    siteDir = dir.trim().ifBlank { "rtl" },
+                    faviconUrl = faviconUrl.trim(),
+                    customDomain = domain.trim(),
+                    themeColorHex = cleanColor,
+                ),
+            )
+        }
+        scheduleAutoSave()
+        emitMessage(strings().savedSuccess)
+    }
+
+    fun undoWebsiteHtmlChange() {
+        val prev = websiteCustomizeUndoHtml ?: return
+        websiteCustomizeUndoHtml = null
+        updateCode(prev, recordUndo = false)
+        _uiState.update { it.copy(canUndoWebsiteCustomize = false) }
+        emitMessage(
+            if (_uiState.value.settings.language.isRtl) "تم التراجع عن تعديل الصفحة ✓"
+            else "Website edit reverted ✓",
+        )
+    }
+
+    fun checkAllTenSubdomains(domains: List<String>) {
+        if (_uiState.value.isEffectiveOffline) {
+            emitMessage(strings().offlineDeployBlocked)
+            return
+        }
+        if (domains.isEmpty()) return
+        val tokens = _uiState.value.settings.savedTokens
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingSubdomains = true) }
+            val results = kotlinx.coroutines.coroutineScope {
+                domains.take(10).map { host ->
+                    async(Dispatchers.IO) {
+                        val provider = when {
+                            host.endsWith(".github.io", true) -> HostingProvider.GITHUB_PAGES
+                            host.endsWith(".netlify.app", true) -> HostingProvider.NETLIFY
+                            host.endsWith(".vercel.app", true) -> HostingProvider.VERCEL
+                            host.endsWith(".pages.dev", true) -> HostingProvider.CLOUDFLARE_PAGES
+                            host.endsWith(".web.app", true) -> HostingProvider.FIREBASE_HOSTING
+                            else -> HostingProvider.GITHUB_PAGES
+                        }
+                        val (tok, extra) = when (provider) {
+                            HostingProvider.GITHUB_PAGES -> tokens.githubToken to tokens.githubOwner
+                            HostingProvider.NETLIFY -> tokens.netlifyToken to ""
+                            HostingProvider.VERCEL -> tokens.vercelToken to ""
+                            HostingProvider.CLOUDFLARE_PAGES -> tokens.cloudflareToken to tokens.cloudflareAccountId
+                            HostingProvider.FIREBASE_HOSTING -> tokens.firebaseToken to tokens.firebaseSiteId
+                            HostingProvider.FREE_INSTANT -> "" to ""
+                        }
+                        host to deployer.checkSubdomainAvailability(provider, tok, extra, host)
+                    }
+                }.awaitAll()
+            }
+            _uiState.update { cur ->
+                cur.copy(
+                    isCheckingSubdomains = false,
+                    subdomainChecks = cur.subdomainChecks + results.toMap(),
+                )
+            }
+        }
+    }
+
+    fun customizeWebsiteWithAi(
+        newSiteName: String,
+        domainOrUrl: String,
+        primaryColorHex: String,
+        customNotes: String,
+    ) {
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        lastAiRequest = LastAiRequest.CustomizeSite(newSiteName, domainOrUrl, primaryColorHex, customNotes)
+        if (st.isEffectiveOffline) {
+            val extra = JSONObject()
+                .put("siteName", newSiteName)
+                .put("domain", domainOrUrl)
+                .put("color", primaryColorHex)
+                .toString()
+            queueOfflineAiRequest(
+                actionType = AiOfflineActionType.CUSTOMIZE_SITE,
+                prompt = customNotes.ifBlank { newSiteName },
+                extraParam = extra,
+                currentCode = st.currentEditorCode,
+            )
+            return
+        }
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Loading) }
+            runCatching {
+                geminiAssistant.customizeWebsiteWithAi(
+                    currentCode = st.currentEditorCode,
+                    newSiteName = newSiteName,
+                    domainOrUrl = domainOrUrl,
+                    primaryColorHex = primaryColorHex,
+                    customNotes = customNotes,
+                    preferArabic = preferAr,
+                )
+            }.onSuccess { updatedHtml ->
+                websiteCustomizeUndoHtml = st.htmlContent
+                val okText = if (preferAr) "تم تخصيص الموقع والهوية بالكامل! راجع الفروقات وطبّقه."
+                else "Website & branding customized! Review diff and apply."
+                offlineAiRepo.cacheResponse(
+                    requestType = AiOfflineActionType.CUSTOMIZE_SITE,
+                    promptSummary = newSiteName.ifBlank { customNotes },
+                    responseText = okText,
+                    proposedCode = updatedHtml,
+                )
+                applyIdentitySuggestion(
+                    name = newSiteName.ifBlank { st.projectName },
+                    packageName = st.appConfig.packageName,
+                    domain = domainOrUrl.ifBlank { st.appConfig.customDomain },
+                    themeColorHex = primaryColorHex,
+                    alsoUpdateHtml = false,
+                )
+                _uiState.update {
+                    it.copy(
+                        canUndoWebsiteCustomize = true,
+                        aiTaskState = AiTaskState.Success(
+                            text = okText,
+                            proposedCode = updatedHtml,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update {
+                    it.copy(aiTaskState = AiTaskState.Error(err.localizedMessage ?: strings().retryAction))
+                }
+            }
+        }
+    }
+
+    // Group 9 Pro AI Features
+    fun runAiDeepReview(includeAutoFix: Boolean = false) {
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            emitMessage(strings().offlineAiDisabledMsg)
+            return
+        }
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(isRunningAiReview = true) }
+            runCatching {
+                geminiAssistant.runAiCodeAudit(
+                    currentCode = st.effectiveEntryHtml,
+                    preferArabic = preferAr,
+                    includeFixedCode = includeAutoFix,
+                )
+            }.onSuccess { res ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        isRunningAiReview = false,
+                        aiCodeReviewResult = res,
+                        aiTaskState = if (res.proposedFixedHtml != null) {
+                            AiTaskState.Success(
+                                text = if (preferAr) "تم تجهيز إصلاح الكود من المراجعة (${res.score}/100)" else "Audit fix ready (${res.score}/100)",
+                                proposedCode = res.proposedFixedHtml,
+                            )
+                        } else cur.aiTaskState,
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update { it.copy(isRunningAiReview = false) }
+                emitMessage(err.localizedMessage ?: strings().retryAction)
+            }
+        }
+    }
+
+    fun generatePageWithAi(description: String) {
+        if (description.isBlank()) return
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            queueOfflineAiRequest(AiOfflineActionType.GENERATE_SITE, description, mobileAppMode = false)
+            return
+        }
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Loading) }
+            runCatching {
+                geminiAssistant.generatePageFromDescription(description, st.appConfig.themeColorHex, preferAr)
+            }.onSuccess { html ->
+                _uiState.update {
+                    it.copy(
+                        aiTaskState = AiTaskState.Success(
+                            text = if (preferAr) "تم إنشاء الصفحة من الوصف بنجاح ✓" else "Page generated from description ✓",
+                            proposedCode = html,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Error(err.localizedMessage ?: strings().retryAction)) }
+            }
+        }
+    }
+
+    fun screenshotToHtmlWithAi(uri: Uri, notes: String = "") {
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            emitMessage(strings().offlineAiDisabledMsg)
+            return
+        }
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Loading) }
+            val attachment = withContext(Dispatchers.IO) { AiIconRenderer.encodeVisionImageFromUri(context, uri) }
+            if (attachment == null) {
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Error(if (preferAr) "تعذر قراءة الصورة." else "Cannot read image.")) }
+                return@launch
+            }
+            runCatching {
+                geminiAssistant.screenshotToHtml(attachment, notes, preferAr)
+            }.onSuccess { html ->
+                _uiState.update {
+                    it.copy(
+                        aiTaskState = AiTaskState.Success(
+                            text = if (preferAr) "تم تحويل الصورة إلى صفحة HTML تفاعلية ✓" else "Screenshot converted to HTML ✓",
+                            proposedCode = html,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Error(err.localizedMessage ?: strings().retryAction)) }
+            }
+        }
+    }
+
+    fun generateMarketingCopyWithAi(extraNotes: String = "") {
+        val st = _uiState.value
+        val preferAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            emitMessage(strings().offlineAiDisabledMsg)
+            return
+        }
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Loading) }
+            runCatching {
+                geminiAssistant.generateMarketingAndAdsCopy(
+                    appName = st.appConfig.appName.ifBlank { st.projectName },
+                    description = extraNotes.ifBlank { st.appConfig.seoDescription },
+                    htmlSnippet = st.effectiveEntryHtml,
+                    preferArabic = preferAr,
+                )
+            }.onSuccess { copy ->
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Idle, generatedMarketingCopy = copy) }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Error(err.localizedMessage ?: strings().retryAction)) }
+            }
+        }
+    }
+
+    fun generateMultiLangLegalDocs(
+        docType: String,
+        targetLangCode: String,
+        contactEmail: String,
+        customNotes: String = "",
+    ) {
+        val st = _uiState.value
+        val appName = st.appConfig.appName.ifBlank { st.projectName }
+        viewModelScope.launch {
+            if (customNotes.isNotBlank() && !st.isEffectiveOffline) {
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Loading) }
+            }
+            val html = runCatching {
+                geminiAssistant.generateLegalPolicyMultiLang(
+                    appName = appName,
+                    docType = docType,
+                    targetLangCode = targetLangCode,
+                    contactEmail = contactEmail.ifBlank { "support@${HtmlToolkit.slugify(appName)}.com" },
+                    customNotes = if (st.isEffectiveOffline) "" else customNotes,
+                )
+            }.getOrElse {
+                if (docType == "terms") AssetAndStoreGenerator.buildTermsHtml(appName, targetLangCode, contactEmail)
+                else AssetAndStoreGenerator.buildPrivacyPolicyHtml(appName, targetLangCode, contactEmail)
+            }
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Idle, generatedLegalHtml = html) }
+        }
+    }
+
+    fun addGeneratedLegalPageToAssets(fileName: String, html: String) {
+        val cleanName = fileName.trim().ifBlank { "privacy.html" }
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        _uiState.update { st ->
+            val filtered = st.assets.filterNot { it.path.equals(cleanName, ignoreCase = true) }
+            st.copy(
+                assets = filtered + ProjectAsset(cleanName, "text/html", textContent = html, sizeBytes = bytes.size),
+                previewRevision = st.previewRevision + 1,
+            )
+        }
+        scheduleAutoSave()
+        emitMessage("$cleanName ✓")
+    }
+
+    fun queueOfflineAiRequest(
+        actionType: String,
+        prompt: String,
+        extraParam: String = "",
+        mobileAppMode: Boolean = false,
+        currentCode: String = _uiState.value.currentEditorCode,
+    ) {
+        val preferAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            offlineAiRepo.enqueueRequest(
+                actionType = actionType,
+                prompt = prompt,
+                extraParam = extraParam,
+                mobileAppMode = mobileAppMode,
+                preferArabic = preferAr,
+                currentCode = currentCode,
+            )
+            if (!_uiState.value.settings.offlineMode) {
+                AiOfflineSyncWorker.enqueueSync(context)
+            }
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Error(strings().requestQueuedMsg)) }
+            emitMessage(strings().requestQueuedMsg)
+        }
+    }
+
+    fun syncPendingAiRequestsNow() {
+        if (_uiState.value.isEffectiveOffline) {
+            emitMessage(strings().offlineAiDisabledMsg)
+            return
+        }
+        AiOfflineSyncWorker.enqueueSync(context)
+        emitMessage(strings().syncNowBtn)
+    }
+
+    fun deletePendingAiRequest(id: Long) {
+        viewModelScope.launch { offlineAiRepo.deletePendingRequest(id) }
+    }
+
+    fun clearCachedAiResponses() {
+        viewModelScope.launch { offlineAiRepo.clearCachedResponses() }
+    }
+
+    fun applyCachedAiResponse(item: CachedAiResponseEntity) {
+        val code = item.proposedCode?.takeIf { it.isNotBlank() } ?: return
+        applyAiProposedCode(code)
     }
 
     fun retryLastAiAction() {
         when (val req = lastAiRequest) {
             is LastAiRequest.GenerateSite -> generateSiteFromPrompt(req.prompt, req.mobileAppMode)
             is LastAiRequest.QuickAction -> runAiQuickAction(req.action)
-            is LastAiRequest.Chat -> sendAiChatMessage(req.message, appendUserMessage = false)
+            is LastAiRequest.Chat -> {
+                if (req.attachment != null) _uiState.update { it.copy(pendingVisionAttachment = req.attachment) }
+                if (req.doc != null) _uiState.update { it.copy(pendingDocumentAttachment = req.doc) }
+                sendAiChatMessage(req.message, req.mode, appendUserMessage = false)
+            }
+            is LastAiRequest.CustomizeSite -> customizeWebsiteWithAi(req.siteName, req.domain, req.colorHex, req.notes)
             null -> _uiState.update { it.copy(aiTaskState = AiTaskState.Idle) }
         }
     }
 
     fun applyAiProposedCode(proposedCode: String) {
         saveCurrentProject(withSnapshot = true)
+        websiteCustomizeUndoHtml = _uiState.value.htmlContent
         updateCode(proposedCode)
+        val curName = _uiState.value.projectName
+        if (isDefaultPlaceholderName(curName)) {
+            autoDetectIdentityFromCode(silent = true)
+        }
+        val convId = _activeConversationId.value
+        viewModelScope.launch {
+            if (convId > 0L) aiChatRepo.markApplied(convId, proposedCode)
+        }
         _uiState.update { st ->
             st.copy(
+                canUndoWebsiteCustomize = true,
                 aiChatHistory = st.aiChatHistory.map { msg ->
                     if (msg.proposedCode == proposedCode) msg.copy(isApplied = true) else msg
                 },
@@ -1269,10 +2524,24 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     // Settings
     fun setLanguage(language: AppLanguage) { viewModelScope.launch { settingsRepo.setLanguage(language) } }
     fun setThemeMode(mode: ThemeMode) { viewModelScope.launch { settingsRepo.setThemeMode(mode) } }
+    fun setAccentPresetIndex(index: Int) { viewModelScope.launch { settingsRepo.setAccentPresetIndex(index) } }
+    fun setCustomAccentArgb(argb: Long?) { viewModelScope.launch { settingsRepo.setCustomAccentArgb(argb) } }
+    fun setUseDynamicColor(enabled: Boolean) { viewModelScope.launch { settingsRepo.setUseDynamicColor(enabled) } }
+    fun setAppFontScale(scale: Float) { viewModelScope.launch { settingsRepo.setAppFontScale(scale) } }
     fun setAutoSave(enabled: Boolean) { viewModelScope.launch { settingsRepo.setAutoSave(enabled) } }
-    fun setOfflineMode(enabled: Boolean) { viewModelScope.launch { settingsRepo.setOfflineMode(enabled) } }
+    fun setOfflineMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setOfflineMode(enabled)
+            if (!enabled) {
+                AiOfflineSyncWorker.enqueueSync(context)
+            }
+        }
+    }
     fun setEditorFontSize(size: Int) { viewModelScope.launch { settingsRepo.setEditorFontSize(size) } }
     fun setEditorTheme(theme: EditorTheme) { viewModelScope.launch { settingsRepo.setEditorTheme(theme) } }
+    fun updateAiAssistantSettings(aiSettings: AiAssistantSettings) {
+        viewModelScope.launch { settingsRepo.setAiAssistantSettings(aiSettings) }
+    }
     fun clearSavedTokens() {
         viewModelScope.launch {
             settingsRepo.clearSavedTokens()

@@ -1,20 +1,49 @@
 package com.example.data.model
 
+import java.util.Locale
+
 enum class AppLanguage(val code: String, val isRtl: Boolean, val displayLabel: String) {
     AR("ar", true, "العربية (RTL)"),
-    EN("en", false, "English (LTR)"),
+    EN("en", false, "English"),
     FR("fr", false, "Français"),
-    ES("es", false, "Español");
+    ES("es", false, "Español"),
+    TR("tr", false, "Türkçe"),
+    UR("ur", true, "اردو (RTL)"),
+    FA("fa", true, "فارسی (RTL)"),
+    HI("hi", false, "हिन्दी"),
+    ID("id", false, "Bahasa Indonesia"),
+    RU("ru", false, "Русский"),
+    DE("de", false, "Deutsch"),
+    PT("pt", false, "Português"),
+    ZH("zh", false, "中文");
+
+    fun toJavaLocale(): Locale = when (this) {
+        ID -> Locale("in")
+        ZH -> Locale.SIMPLIFIED_CHINESE
+        else -> Locale(code)
+    }
 
     companion object {
+        fun fromCodeOrNull(code: String?): AppLanguage? {
+            val clean = code?.trim()?.lowercase(Locale.ROOT) ?: return null
+            if (clean == "in") return ID
+            return entries.firstOrNull { it.code == clean }
+        }
+
+        fun fromSystemLocale(): AppLanguage {
+            val sysLang = Locale.getDefault().language.lowercase(Locale.ROOT)
+            return fromCodeOrNull(sysLang) ?: EN
+        }
+
         fun fromCode(code: String?): AppLanguage =
-            entries.firstOrNull { it.code == code } ?: AR
+            fromCodeOrNull(code) ?: fromSystemLocale()
     }
 }
 
 enum class ThemeMode(val key: String) {
     DARK("dark"),
     LIGHT("light"),
+    AMOLED("amoled"),
     SYSTEM("system");
 
     companion object {
@@ -156,6 +185,12 @@ data class AppExportConfig(
     val exitDialogEnabled: Boolean = false,
     val deepLinkScheme: String = "",
     val aboutAppText: String = "",
+    // Full Website & Identity Properties
+    val siteSlug: String = "",
+    val shareImageUrl: String = "",
+    val siteLang: String = "",
+    val siteDir: String = "",
+    val faviconUrl: String = "",
 )
 
 data class ConsoleEntry(
@@ -234,18 +269,140 @@ enum class DiffType {
     REMOVED,
 }
 
+enum class AiChatMode {
+    AUTO_SMART,
+    FREE_GEMINI,
+    VISION_FIX,
+}
+
+enum class AiIconStyle(val key: String, val labelAr: String, val labelEn: String) {
+    GRADIENT("gradient", "تدرج لوني", "Gradient"),
+    THREE_D("3d", "ثلاثي الأبعاد", "3D"),
+    MINIMAL("minimal", "بسيط Minimal", "Minimal"),
+    FLAT("flat", "مسطح Flat", "Flat"),
+    NEON("neon", "نيون متوهج", "Neon"),
+    GLASS("glass", "زجاجي Glass", "Glass"),
+}
+
+enum class AiResponseLength(val key: String, val maxTokens: Int, val labelAr: String, val labelEn: String) {
+    SHORT("short", 1400, "مختصر", "Short"),
+    MEDIUM("medium", 4096, "متوازن", "Medium"),
+    DETAILED("detailed", 8192, "مفصّل", "Detailed");
+
+    companion object {
+        fun fromKey(key: String?): AiResponseLength =
+            entries.firstOrNull { it.key == key } ?: MEDIUM
+    }
+}
+
+data class AiAssistantSettings(
+    val model: String = "gemini-3.7-flash",
+    val temperature: Float = 0.7f,
+    val responseLength: AiResponseLength = AiResponseLength.MEDIUM,
+    val replyLanguage: String = "auto", // "auto" | "ar" | "en"
+)
+
+data class PendingVisionAttachment(
+    val uriString: String,
+    val base64: String,
+    val mimeType: String,
+)
+
+data class AttachedDocumentPayload(
+    val fileName: String,
+    val mimeType: String,
+    val textSnippet: String?,
+    val imageBase64: String? = null,
+    val imageMimeType: String? = null,
+)
+
+data class IdentityNameItem(
+    val name: String,
+    val tagline: String = "",
+    val oneLineDesc: String = "",
+    val isPinned: Boolean = false,
+)
+
+data class AiIdentitySuggestion(
+    val items: List<IdentityNameItem>,
+    val suggestedPackageName: String,
+    val suggestedDomainSlug: String,
+    val freeDomains: List<String>,
+    val tagline: String,
+    val themeColorHex: String,
+) {
+    val appNames: List<String>
+        get() = items.map { it.name }
+
+    companion object {
+        fun fromNames(
+            appNames: List<String>,
+            suggestedPackageName: String,
+            suggestedDomainSlug: String,
+            freeDomains: List<String>,
+            tagline: String,
+            themeColorHex: String,
+        ): AiIdentitySuggestion = AiIdentitySuggestion(
+            items = appNames.map { IdentityNameItem(name = it, tagline = tagline, oneLineDesc = tagline) },
+            suggestedPackageName = suggestedPackageName,
+            suggestedDomainSlug = suggestedDomainSlug,
+            freeDomains = freeDomains,
+            tagline = tagline,
+            themeColorHex = themeColorHex,
+        )
+    }
+}
+
+data class AiFilePatch(
+    val path: String,
+    val content: String,
+)
+
+data class AiChatConversation(
+    val id: Long,
+    val title: String,
+    val updatedAt: Long,
+    val messageCount: Int = 0,
+)
+
 data class AiChatMessage(
+    val id: Long = 0L,
     val isUser: Boolean,
     val text: String,
     val proposedCode: String? = null,
     val isApplied: Boolean = false,
+    val hasImageAttachment: Boolean = false,
+    val attachedImagePreviewBase64: String? = null,
+    val attachedFileName: String? = null,
+    val filePatches: List<AiFilePatch> = emptyList(),
+)
+
+data class SubdomainCheckResult(
+    val domain: String,
+    val provider: HostingProvider,
+    val isAvailable: Boolean?, // true = available, false = taken, null = needs token / unverified
+    val statusMessage: String,
+)
+
+data class AiCodeReviewResult(
+    val score: Int,
+    val securitySummary: String,
+    val performanceSummary: String,
+    val seoSummary: String,
+    val accessibilitySummary: String,
+    val recommendations: List<String>,
+    val proposedFixedHtml: String? = null,
 )
 
 sealed interface AiTaskState {
     data object Idle : AiTaskState
     data object Loading : AiTaskState
     data class Streaming(val text: String) : AiTaskState
-    data class Success(val text: String, val proposedCode: String? = null) : AiTaskState
+    data class Success(
+        val text: String,
+        val proposedCode: String? = null,
+        val filePatches: List<AiFilePatch> = emptyList(),
+    ) : AiTaskState
     data class Error(val message: String) : AiTaskState
 }
 

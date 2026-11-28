@@ -1,6 +1,8 @@
 package com.example.domain
 
 import android.util.Base64
+import com.example.data.model.HostingProvider
+import com.example.data.model.SubdomainCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -425,6 +427,185 @@ class HostingDeployer {
         }
 
         "https://$site.web.app"
+    }
+
+    suspend fun checkSubdomainAvailability(
+        provider: HostingProvider,
+        token: String,
+        primaryParam: String,
+        subdomainOrUrl: String,
+    ): SubdomainCheckResult = withContext(Dispatchers.IO) {
+        val cleanHost = subdomainOrUrl.trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .lowercase()
+        val slug = cleanHost.substringBefore('.').ifBlank { "webforge-site" }
+        val resolvedProvider = when {
+            cleanHost.endsWith(".github.io") -> HostingProvider.GITHUB_PAGES
+            cleanHost.endsWith(".netlify.app") -> HostingProvider.NETLIFY
+            cleanHost.endsWith(".vercel.app") -> HostingProvider.VERCEL
+            cleanHost.endsWith(".pages.dev") -> HostingProvider.CLOUDFLARE_PAGES
+            cleanHost.endsWith(".web.app") -> HostingProvider.FIREBASE_HOSTING
+            else -> provider
+        }
+
+        val cleanToken = token.trim()
+        val cleanParam = primaryParam.trim()
+
+        return@withContext runCatching {
+            when (resolvedProvider) {
+                HostingProvider.GITHUB_PAGES -> {
+                    val owner = cleanParam.ifBlank { cleanHost.substringBefore(".github.io").substringBefore('-') }.ifBlank { "webforge" }
+                    val req = Request.Builder()
+                        .url("https://api.github.com/repos/$owner/$slug")
+                        .apply { if (cleanToken.isNotEmpty()) header("Authorization", "Bearer $cleanToken") }
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "WebForge-Android/2.0")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        when (resp.code) {
+                            404 -> SubdomainCheckResult(cleanHost, resolvedProvider, true, "متاح عبر GitHub API ✓")
+                            200 -> SubdomainCheckResult(cleanHost, resolvedProvider, false, "مستخدم مسبقاً (200)")
+                            401, 403 -> SubdomainCheckResult(cleanHost, resolvedProvider, null, "يتطلب GitHub Token للتحقق (${resp.code})")
+                            else -> SubdomainCheckResult(cleanHost, resolvedProvider, null, "حالة غير مؤكدة (${resp.code})")
+                        }
+                    }
+                }
+
+                HostingProvider.NETLIFY -> {
+                    if (cleanToken.isEmpty()) {
+                        SubdomainCheckResult(cleanHost, resolvedProvider, null, "أدخل Netlify Token للفحص")
+                    } else {
+                        val req = Request.Builder()
+                            .url("https://api.netlify.com/api/v1/sites/$slug.netlify.app")
+                            .header("Authorization", "Bearer $cleanToken")
+                            .get()
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            when (resp.code) {
+                                404 -> SubdomainCheckResult(cleanHost, resolvedProvider, true, "متاح عبر Netlify API ✓")
+                                200 -> SubdomainCheckResult(cleanHost, resolvedProvider, false, "محجوز على Netlify (200)")
+                                else -> SubdomainCheckResult(cleanHost, resolvedProvider, null, "يتطلب صلاحية Netlify (${resp.code})")
+                            }
+                        }
+                    }
+                }
+
+                HostingProvider.VERCEL -> {
+                    if (cleanToken.isEmpty()) {
+                        SubdomainCheckResult(cleanHost, resolvedProvider, null, "أدخل Vercel Token للفحص")
+                    } else {
+                        val req = Request.Builder()
+                            .url("https://api.vercel.com/v9/projects/$slug")
+                            .header("Authorization", "Bearer $cleanToken")
+                            .get()
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            when (resp.code) {
+                                404 -> SubdomainCheckResult(cleanHost, resolvedProvider, true, "متاح عبر Vercel API ✓")
+                                200 -> SubdomainCheckResult(cleanHost, resolvedProvider, false, "مستخدم على Vercel (200)")
+                                else -> SubdomainCheckResult(cleanHost, resolvedProvider, null, "حالة Vercel (${resp.code})")
+                            }
+                        }
+                    }
+                }
+
+                HostingProvider.CLOUDFLARE_PAGES -> {
+                    if (cleanToken.isEmpty() || cleanParam.isEmpty()) {
+                        SubdomainCheckResult(cleanHost, resolvedProvider, null, "أدخل Cloudflare Token و Account ID للفحص")
+                    } else {
+                        val req = Request.Builder()
+                            .url("https://api.cloudflare.com/client/v4/accounts/$cleanParam/pages/projects/$slug")
+                            .header("Authorization", "Bearer $cleanToken")
+                            .get()
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            when (resp.code) {
+                                404 -> SubdomainCheckResult(cleanHost, resolvedProvider, true, "متاح عبر Cloudflare API ✓")
+                                200 -> SubdomainCheckResult(cleanHost, resolvedProvider, false, "موجود في حسابك (${resp.code})")
+                                else -> SubdomainCheckResult(cleanHost, resolvedProvider, null, "حالة Cloudflare (${resp.code})")
+                            }
+                        }
+                    }
+                }
+
+                HostingProvider.FIREBASE_HOSTING -> {
+                    if (cleanToken.isEmpty()) {
+                        SubdomainCheckResult(cleanHost, resolvedProvider, null, "أدخل Firebase OAuth Token للفحص")
+                    } else {
+                        val req = Request.Builder()
+                            .url("https://firebasehosting.googleapis.com/v1beta1/sites/$slug")
+                            .header("Authorization", "Bearer $cleanToken")
+                            .get()
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            when (resp.code) {
+                                404 -> SubdomainCheckResult(cleanHost, resolvedProvider, true, "متاح عبر Firebase API ✓")
+                                200 -> SubdomainCheckResult(cleanHost, resolvedProvider, false, "محجوز على Firebase (200)")
+                                else -> SubdomainCheckResult(cleanHost, resolvedProvider, null, "حالة Firebase (${resp.code})")
+                            }
+                        }
+                    }
+                }
+
+                HostingProvider.FREE_INSTANT -> {
+                    SubdomainCheckResult(cleanHost, resolvedProvider, null, "نشر فوري بدون تسجيل")
+                }
+            }
+        }.getOrElse { err ->
+            SubdomainCheckResult(
+                domain = cleanHost,
+                provider = resolvedProvider,
+                isAvailable = null,
+                statusMessage = err.localizedMessage ?: "تعذر الاتصال بواجهة الفحص",
+            )
+        }
+    }
+
+    fun generateCnameContent(domain: String): String =
+        domain.trim().removePrefix("https://").removePrefix("http://").substringBefore('/')
+
+    fun buildDnsGuide(domain: String, provider: HostingProvider, isRtl: Boolean): String {
+        val host = generateCnameContent(domain).ifBlank { "www.example.com" }
+        val isRootApex = host.count { it == '.' } <= 1 && !host.startsWith("www.")
+        val recordName = if (isRootApex) "@" else host.substringBefore('.')
+        val targetHint = when (provider) {
+            HostingProvider.GITHUB_PAGES -> "<username>.github.io"
+            HostingProvider.NETLIFY -> "<your-site>.netlify.app"
+            HostingProvider.VERCEL -> "cname.vercel-dns.com"
+            HostingProvider.CLOUDFLARE_PAGES -> "<project>.pages.dev"
+            HostingProvider.FIREBASE_HOSTING -> "<site-id>.web.app"
+            HostingProvider.FREE_INSTANT -> "<deployed-host>"
+        }
+        return if (isRtl) {
+            buildString {
+                appendLine("دليل ربط الدومين المخصّص ($host):")
+                appendLine("1) افتح لوحة DNS عند مزوّد الدومين (Cloudflare / Namecheap / GoDaddy).")
+                appendLine("2) أضف سجل CNAME:")
+                appendLine("   • Name / Host: $recordName")
+                appendLine("   • Target / Value: $targetHint")
+                appendLine("   • TTL: Auto")
+                if (provider == HostingProvider.GITHUB_PAGES) {
+                    appendLine("3) ملف CNAME محتواه: $host (يُضاف تلقائياً داخل الحزمة).")
+                }
+                appendLine("4) بعد الحفظ بـ 5-15 دقيقة فعّل HTTPS من لوحة الاستضافة.")
+            }.trim()
+        } else {
+            buildString {
+                appendLine("Custom Domain DNS Setup ($host):")
+                appendLine("1) Open your domain registrar DNS settings.")
+                appendLine("2) Add a CNAME record:")
+                appendLine("   • Name / Host: $recordName")
+                appendLine("   • Target / Value: $targetHint")
+                appendLine("   • TTL: Auto")
+                if (provider == HostingProvider.GITHUB_PAGES) {
+                    appendLine("3) A CNAME file containing \"$host\" is bundled automatically.")
+                }
+                appendLine("4) Enable Enforced HTTPS after DNS propagation (5-15 mins).")
+            }.trim()
+        }
     }
 
     private fun gzip(data: ByteArray): ByteArray {

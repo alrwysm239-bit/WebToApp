@@ -30,11 +30,11 @@ class ExampleUnitTest {
       GeminiConfig.validateProxyUrl("  https://custom.example.workers.dev/  ").getOrNull(),
     )
     assertEquals(
-      "https://late-feather-3c04webforge-ai.alrwysm239.workers.dev/v1beta/models/gemini-2.5-flash:generateContent",
+      "https://late-feather-3c04webforge-ai.alrwysm239.workers.dev/v1beta/models/gemini-3.7-flash:generateContent",
       GeminiRest.buildEndpointUrl(GeminiConfig.DEFAULT_PROXY_URL, GeminiConfig.MODEL, stream = false),
     )
     assertEquals(
-      "https://late-feather-3c04webforge-ai.alrwysm239.workers.dev/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+      "https://late-feather-3c04webforge-ai.alrwysm239.workers.dev/v1beta/models/gemini-3.7-flash:streamGenerateContent?alt=sse",
       GeminiRest.buildEndpointUrl(GeminiConfig.DEFAULT_PROXY_URL, GeminiConfig.MODEL, stream = true),
     )
   }

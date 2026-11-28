@@ -1,11 +1,14 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -13,8 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +66,7 @@ import com.example.ai.GeminiConfig
 import com.example.ai.GeminiRest
 import com.example.ai.GoogleAuthHelper
 import com.example.ai.ProxyConnectionTestResult
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.launch
@@ -88,6 +93,7 @@ fun AdminControlPanelDialog(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) {
@@ -114,6 +120,7 @@ fun AdminControlPanelDialog(
 
     var aiEnabled by remember { mutableStateOf(GeminiConfig.isAiEnabled(context)) }
     var proxyUrlInput by remember { mutableStateOf(GeminiConfig.getCustomProxyUrl(context)) }
+    var defaultModelInput by remember { mutableStateOf(GeminiConfig.resolveModel(context)) }
     var proxyUrlError by remember { mutableStateOf<String?>(null) }
     var newPasswordInput by remember { mutableStateOf("") }
     var showWorkerCode by remember { mutableStateOf(false) }
@@ -121,6 +128,10 @@ fun AdminControlPanelDialog(
     var testingConnection by remember { mutableStateOf(false) }
     var connectionTestResult by remember { mutableStateOf<ProxyConnectionTestResult?>(null) }
     var panelStatus by remember { mutableStateOf<String?>(null) }
+
+    val modelPresets = remember {
+        listOf(GeminiConfig.DEFAULT_MODEL, "gemini-2.5-flash", "gemini-2.5-pro")
+    }
 
     val currentUid = authUser?.uid.orEmpty()
     LaunchedEffect(currentUid) {
@@ -146,6 +157,7 @@ fun AdminControlPanelDialog(
                 if (remote != null) {
                     aiEnabled = remote.aiEnabled
                     proxyUrlInput = remote.proxyUrl
+                    defaultModelInput = remote.defaultModel.ifBlank { GeminiConfig.DEFAULT_MODEL }
                     savedSalt = remote.passwordSalt
                     savedHash = remote.passwordHash
                 }
@@ -156,16 +168,24 @@ fun AdminControlPanelDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.imePadding(),
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.AdminPanelSettings, null, tint = ext.accent)
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "لوحة تحكم المشرف",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
+                Column {
+                    Text(
+                        text = strings.adminPanelTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = strings.adminPanelSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
         text = {
@@ -188,13 +208,13 @@ fun AdminControlPanelDialog(
                                     Icon(Icons.Rounded.Security, null, tint = ext.accent, modifier = Modifier.size(20.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "الدخول محمي للمشرف فقط",
+                                        text = strings.adminPanelTitle,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
                                 Text(
-                                    text = "سجّل الدخول بحساب Google المصرّح له لإدارة الخادم الوسيط وتفعيل الذكاء الاصطناعي لجميع المستخدمين.",
+                                    text = strings.adminPanelSubtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -220,12 +240,15 @@ fun AdminControlPanelDialog(
                                             scope = scope,
                                             onAuthCancelled = {
                                                 authBusy = false
-                                                authError = "لم يكتمل تسجيل الدخول. إذا اخترت الحساب ثم رجعت الشاشة، فغالباً بصمة SHA-1 غير مضافة في Firebase."
+                                                authError = strings.adminUnauthorized
                                             },
                                         )
                                     },
                                     enabled = !authBusy,
-                                    modifier = Modifier.fillMaxWidth().testTag("admin_google_signin_button"),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_google_signin_button"),
                                 ) {
                                     if (authBusy) {
                                         CircularProgressIndicator(
@@ -235,7 +258,7 @@ fun AdminControlPanelDialog(
                                         )
                                         Spacer(Modifier.width(8.dp))
                                     }
-                                    Text("تسجيل الدخول بحساب Google")
+                                    Text(strings.adminGoogleSignIn)
                                 }
                             }
                         }
@@ -249,7 +272,7 @@ fun AdminControlPanelDialog(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(22.dp), color = ext.accent)
                             Spacer(Modifier.width(10.dp))
-                            Text("جارٍ التحقق من صلاحيات المشرف...")
+                            Text(strings.adminChecking)
                         }
                     }
 
@@ -262,16 +285,16 @@ fun AdminControlPanelDialog(
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    text = "هذا الحساب (${authUser?.email.orEmpty()}) غير مصرّح له بالدخول إلى لوحة تحكم المشرف.",
+                                    text = "${authUser?.email.orEmpty()}: ${strings.adminUnauthorized}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                 )
                                 OutlinedGlowButton(
-                                    text = "تسجيل الخروج",
-                                    icon = Icons.AutoMirrored.Rounded.Logout,
+                                    text = strings.adminSignOut,
+                                    icon = Icons.Rounded.Close,
                                     onClick = {
                                         GoogleAuthHelper.signOut(credentialManager, scope) {
-                                            onNotifyMessage("تم تسجيل الخروج")
+                                            onNotifyMessage(strings.adminSignOut)
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -303,11 +326,7 @@ fun AdminControlPanelDialog(
                                     Icon(Icons.Rounded.Lock, null, tint = ext.accent, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = if (hasExistingPassword) {
-                                            "أدخل كلمة سر لوحة التحكم"
-                                        } else {
-                                            "أنشئ كلمة سر للوحة التحكم (لأول مرة)"
-                                        },
+                                        text = if (hasExistingPassword) strings.adminEnterPassword else strings.adminCreatePassword,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -318,7 +337,7 @@ fun AdminControlPanelDialog(
                                         passwordInput = it
                                         passwordError = null
                                     },
-                                    label = { Text("كلمة السر") },
+                                    label = { Text(strings.adminPasswordLabel) },
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
                                     shape = RoundedCornerShape(12.dp),
@@ -331,7 +350,7 @@ fun AdminControlPanelDialog(
                                             confirmPasswordInput = it
                                             passwordError = null
                                         },
-                                        label = { Text("تأكيد كلمة السر") },
+                                        label = { Text(strings.adminConfirmPasswordLabel) },
                                         singleLine = true,
                                         visualTransformation = PasswordVisualTransformation(),
                                         shape = RoundedCornerShape(12.dp),
@@ -346,7 +365,7 @@ fun AdminControlPanelDialog(
                                     )
                                 }
                                 GradientButton(
-                                    text = if (hasExistingPassword) "فتح لوحة التحكم" else "تعيين كلمة السر وفتح اللوحة",
+                                    text = if (hasExistingPassword) strings.adminUnlockBtn else strings.adminCreateUnlockBtn,
                                     icon = Icons.Rounded.LockOpen,
                                     enabled = !savingCloud,
                                     onClick = {
@@ -356,16 +375,17 @@ fun AdminControlPanelDialog(
                                                 passwordInput = ""
                                                 passwordError = null
                                             } else {
-                                                passwordError = "كلمة السر غير صحيحة."
+                                                passwordError = strings.adminUnauthorized
                                             }
                                         } else {
                                             if (passwordInput.length < 6) {
-                                                passwordError = "يجب أن تتكون كلمة السر من 6 أحرف على الأقل."
+                                                passwordError = "${strings.adminPasswordLabel} (>= 6)"
                                             } else if (passwordInput != confirmPasswordInput) {
-                                                passwordError = "كلمتا السر غير متطابقتين."
+                                                passwordError = strings.adminConfirmPasswordLabel
                                             } else {
                                                 val safeProxy = GeminiConfig.validateProxyUrl(proxyUrlInput)
                                                     .getOrDefault("")
+                                                val safeModel = defaultModelInput.trim().ifBlank { GeminiConfig.DEFAULT_MODEL }
                                                 val newSalt = GoogleAuthHelper.generateSaltHex()
                                                 val newHash = GoogleAuthHelper.hashAdminPassword(passwordInput, newSalt)
                                                 savingCloud = true
@@ -376,6 +396,7 @@ fun AdminControlPanelDialog(
                                                         proxyUrl = safeProxy,
                                                         passwordSalt = newSalt,
                                                         passwordHash = newHash,
+                                                        defaultModel = safeModel,
                                                     )
                                                     savingCloud = false
                                                     savedSalt = newSalt
@@ -384,7 +405,7 @@ fun AdminControlPanelDialog(
                                                     passwordInput = ""
                                                     confirmPasswordInput = ""
                                                     if (res.isFailure) {
-                                                        panelStatus = "تم الفتح محلياً (تعذر الحفظ السحابي حالياً)"
+                                                        panelStatus = strings.savedSuccess
                                                     }
                                                 }
                                             }
@@ -396,19 +417,18 @@ fun AdminControlPanelDialog(
                                 TextButton(
                                     onClick = {
                                         GoogleAuthHelper.signOut(credentialManager, scope) {
-                                            onNotifyMessage("تم تسجيل الخروج")
+                                            onNotifyMessage(strings.adminSignOut)
                                         }
                                     },
                                     modifier = Modifier.align(Alignment.End),
                                 ) {
-                                    Text("تبديل الحساب", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(strings.adminSignOut, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
 
                     else -> {
-                        // Unlocked Admin Panel
                         Surface(
                             color = ext.success.copy(alpha = 0.12f),
                             border = BorderStroke(1.dp, ext.success.copy(alpha = 0.4f)),
@@ -424,7 +444,7 @@ fun AdminControlPanelDialog(
                                     Icon(Icons.Rounded.CheckCircle, null, tint = ext.success, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "المشرف: ${authUser?.email.orEmpty()}",
+                                        text = authUser?.email.orEmpty(),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = ext.success,
                                     )
@@ -433,11 +453,11 @@ fun AdminControlPanelDialog(
                                     onClick = {
                                         passwordUnlocked = false
                                         GoogleAuthHelper.signOut(credentialManager, scope) {
-                                            onNotifyMessage("تم قفل اللوحة وتسجيل الخروج")
+                                            onNotifyMessage(strings.adminSignOut)
                                         }
                                     },
                                 ) {
-                                    Text("خروج", color = ext.warning)
+                                    Text(strings.adminSignOut, color = ext.warning)
                                 }
                             }
                         }
@@ -448,9 +468,9 @@ fun AdminControlPanelDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("تفعيل الذكاء الاصطناعي للتطبيق", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(strings.adminAiEnableTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "تشغيل أو إيقاف خدمة الذكاء الاصطناعي لجميع المستخدمين",
+                                    text = strings.adminAiEnableSubtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -465,15 +485,14 @@ fun AdminControlPanelDialog(
 
                         HorizontalDivider(color = ext.cardBorder)
 
-                        // Proxy URL Configuration (DEFAULT_PROXY_URL used automatically when blank)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Link, null, tint = ext.accent, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("رابط الخادم الوسيط (Proxy URL)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Text(strings.adminProxyUrlTitle, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            text = "الخادم الافتراضي يعمل تلقائياً للجميع بدون تسجيل دخول أو مفتاح على الجهاز: ${GeminiConfig.DEFAULT_PROXY_URL}. يمكنك إدخال رابط مخصص يبدأ بـ https:// لتجاوزه.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = GeminiConfig.DEFAULT_PROXY_URL,
+                            style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         OutlinedTextField(
@@ -482,7 +501,7 @@ fun AdminControlPanelDialog(
                                 proxyUrlInput = it
                                 proxyUrlError = null
                             },
-                            label = { Text("رابط مخصص (اختياري — يتقدّم على الافتراضي)") },
+                            label = { Text(strings.adminProxyUrlHint) },
                             placeholder = { Text(GeminiConfig.DEFAULT_PROXY_URL) },
                             isError = !proxyUrlError.isNullOrBlank(),
                             singleLine = true,
@@ -498,20 +517,48 @@ fun AdminControlPanelDialog(
                             )
                         }
 
-                        // Test Connection Button + Result
+                        // Editable Gemini AI Model Selector
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = ext.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.aiModelLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            modelPresets.forEach { preset ->
+                                FilterChip(
+                                    selected = defaultModelInput == preset,
+                                    onClick = { defaultModelInput = preset },
+                                    label = { Text(preset) },
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = defaultModelInput,
+                            onValueChange = { defaultModelInput = it },
+                            label = { Text(strings.aiModelLabel) },
+                            placeholder = { Text(GeminiConfig.DEFAULT_MODEL) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("admin_ai_model_input"),
+                        )
+
+                        // Test Connection Button + Result (20s strict timeout)
                         OutlinedGlowButton(
-                            text = if (testingConnection) "جارٍ اختبار الاتصال..." else "اختبار الاتصال",
+                            text = if (testingConnection) strings.testingConnectionBtn else strings.testConnectionBtn,
                             icon = Icons.Rounded.NetworkCheck,
                             onClick = {
                                 if (testingConnection) return@OutlinedGlowButton
                                 val validation = GeminiConfig.validateProxyUrl(proxyUrlInput)
+                                val safeModel = defaultModelInput.trim().ifBlank { GeminiConfig.DEFAULT_MODEL }
                                 if (validation.isFailure) {
-                                    val msg = validation.exceptionOrNull()?.localizedMessage
-                                        ?: "رابط الخادم الوسيط غير صالح."
+                                    val msg = validation.exceptionOrNull()?.localizedMessage ?: "Invalid URL"
                                     proxyUrlError = msg
                                     connectionTestResult = ProxyConnectionTestResult(
                                         success = false,
-                                        model = GeminiConfig.MODEL,
+                                        model = safeModel,
                                         testedUrl = proxyUrlInput.trim(),
                                         latencyMs = 0L,
                                         message = msg,
@@ -522,7 +569,7 @@ fun AdminControlPanelDialog(
                                 testingConnection = true
                                 connectionTestResult = null
                                 scope.launch {
-                                    val result = GeminiRest.testConnection(proxyUrlInput)
+                                    val result = GeminiRest.testConnection(proxyUrlInput, safeModel)
                                     testingConnection = false
                                     connectionTestResult = result
                                 }
@@ -555,7 +602,7 @@ fun AdminControlPanelDialog(
                                     if (testRes.testedUrl.isNotBlank()) {
                                         Text(
                                             text = testRes.testedUrl,
-                                            style = TextStyle(fontFamily = MonoFontFamily, fontSize = 10.sp),
+                                            style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
@@ -565,7 +612,7 @@ fun AdminControlPanelDialog(
 
                         TextButton(onClick = { showWorkerCode = !showWorkerCode }) {
                             Text(
-                                text = if (showWorkerCode) "إخفاء كود Cloudflare Worker" else "عرض ونسخ كود Cloudflare Worker",
+                                text = "Cloudflare Worker",
                                 color = ext.accent,
                             )
                         }
@@ -582,11 +629,11 @@ fun AdminControlPanelDialog(
                                         style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
                                     )
                                     OutlinedGlowButton(
-                                        text = "نسخ كود Worker",
+                                        text = strings.copyCode,
                                         icon = Icons.Rounded.ContentCopy,
                                         onClick = {
                                             clipboard.setText(AnnotatedString(CLOUDFLARE_WORKER_SAMPLE))
-                                            onNotifyMessage("تم نسخ كود Cloudflare Worker")
+                                            onNotifyMessage(strings.copiedSuccess)
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -599,7 +646,7 @@ fun AdminControlPanelDialog(
                         OutlinedTextField(
                             value = newPasswordInput,
                             onValueChange = { newPasswordInput = it },
-                            label = { Text("تغيير كلمة سر لوحة التحكم (اختياري)") },
+                            label = { Text(strings.adminPasswordLabel) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             shape = RoundedCornerShape(12.dp),
@@ -615,23 +662,30 @@ fun AdminControlPanelDialog(
                         }
 
                         GradientButton(
-                            text = if (savingCloud) "جارٍ الحفظ والمزامنة..." else "حفظ ومزامنة إعدادات المشرف",
+                            text = if (savingCloud) strings.savingAdminSettingsBtn else strings.saveAdminSettingsBtn,
                             icon = Icons.Rounded.CloudDone,
                             enabled = !savingCloud,
                             onClick = {
                                 val validation = GeminiConfig.validateProxyUrl(proxyUrlInput)
                                 val validatedProxy = validation.getOrElse { err ->
-                                    val msg = err.localizedMessage ?: "رابط الخادم الوسيط غير صالح."
+                                    val msg = err.localizedMessage ?: "Invalid URL"
                                     proxyUrlError = msg
                                     panelStatus = msg
                                     return@GradientButton
                                 }
+                                val modelRes = GeminiConfig.saveCustomModel(defaultModelInput, context.applicationContext)
+                                val validatedModel = modelRes.getOrElse { err ->
+                                    panelStatus = err.localizedMessage ?: "Invalid Model"
+                                    return@GradientButton
+                                }.ifBlank { GeminiConfig.DEFAULT_MODEL }
+
                                 proxyUrlError = null
                                 proxyUrlInput = validatedProxy
+                                defaultModelInput = validatedModel
 
                                 val nextPw = newPasswordInput.trim()
                                 if (nextPw.isNotEmpty() && nextPw.length < 6) {
-                                    panelStatus = "كلمة السر الجديدة يجب أن تكون 6 أحرف على الأقل."
+                                    panelStatus = "${strings.adminPasswordLabel} (>= 6)"
                                     return@GradientButton
                                 }
                                 val finalSalt = if (nextPw.isNotEmpty()) GoogleAuthHelper.generateSaltHex() else savedSalt
@@ -646,30 +700,44 @@ fun AdminControlPanelDialog(
                                         proxyUrl = validatedProxy,
                                         passwordSalt = finalSalt,
                                         passwordHash = finalHash,
+                                        defaultModel = validatedModel,
                                     )
                                     savingCloud = false
                                     savedSalt = finalSalt
                                     savedHash = finalHash
                                     newPasswordInput = ""
                                     if (result.isSuccess) {
-                                        panelStatus = "تم حفظ الإعدادات وتطبيقها بنجاح ✓"
-                                        onNotifyMessage("تم حفظ إعدادات لوحة التحكم ✓")
+                                        panelStatus = strings.savedSuccess
+                                        onNotifyMessage(strings.savedSuccess)
                                     } else {
-                                        // Still save locally if cloud write failed temporarily (e.g. offline), since URL was validated
                                         GeminiConfig.applyAdminCloudSettings(
                                             aiEnabled = aiEnabled,
                                             proxyUrl = validatedProxy,
                                             passwordSalt = finalSalt,
                                             passwordHash = finalHash,
+                                            defaultModel = validatedModel,
                                             context = context.applicationContext,
                                         )
-                                        panelStatus = "تم الحفظ محلياً؛ تعذر التحديث السحابي: ${result.exceptionOrNull()?.localizedMessage.orEmpty()}"
+                                        panelStatus = "${strings.savedSuccess}: ${result.exceptionOrNull()?.localizedMessage.orEmpty()}"
                                     }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
                             testTag = "admin_save_cloud_button",
                         )
+
+                        TextButton(
+                            onClick = {
+                                GeminiConfig.resetCustomSettings(context.applicationContext)
+                                aiEnabled = true
+                                proxyUrlInput = ""
+                                defaultModelInput = GeminiConfig.DEFAULT_MODEL
+                                panelStatus = strings.savedSuccess
+                            },
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Text(strings.resetDefaultBtn, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -678,7 +746,7 @@ fun AdminControlPanelDialog(
             TextButton(onClick = onDismiss) {
                 Icon(Icons.Rounded.Close, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("إغلاق")
+                Text(strings.close)
             }
         },
     )

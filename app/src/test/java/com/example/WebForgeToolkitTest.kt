@@ -173,4 +173,90 @@ class WebForgeToolkitTest {
         )
         assertEquals(customEntry, stateWithCustom.effectiveEntryHtml)
     }
+
+    @Test
+    fun `extractNameByPriority respects manifest application-name og-site-name title h1 filename`() {
+        val htmlFull = """
+            <html><head>
+              <meta name="application-name" content="AppMetaName">
+              <meta property="og:site_name" content="OgSiteName">
+              <title>PageTitleName</title>
+            </head><body><h1>HeadingName</h1></body></html>
+        """.trimIndent()
+        val manifestAsset = ProjectAsset(
+            path = "manifest.json",
+            mimeType = "application/json",
+            textContent = """{"short_name":"ShortManifest","name":"ManifestWinner"}""",
+            sizeBytes = 50,
+        )
+        assertEquals("ManifestWinner", HtmlToolkit.extractNameByPriority(htmlFull, listOf(manifestAsset), "file_fallback.html"))
+        assertEquals("AppMetaName", HtmlToolkit.extractNameByPriority(htmlFull, emptyList(), "file_fallback.html"))
+
+        val noAppMeta = htmlFull.replace("""<meta name="application-name" content="AppMetaName">""", "")
+        assertEquals("OgSiteName", HtmlToolkit.extractNameByPriority(noAppMeta, emptyList(), "file_fallback.html"))
+
+        val noOg = noAppMeta.replace("""<meta property="og:site_name" content="OgSiteName">""", "")
+        assertEquals("PageTitleName", HtmlToolkit.extractNameByPriority(noOg, emptyList(), "file_fallback.html"))
+
+        val noTitle = noOg.replace("""<title>PageTitleName</title>""", "")
+        assertEquals("HeadingName", HtmlToolkit.extractNameByPriority(noTitle, emptyList(), "file_fallback.html"))
+
+        val noH1 = noTitle.replace("""<h1>HeadingName</h1>""", "")
+        assertEquals("file fallback", HtmlToolkit.extractNameByPriority(noH1, emptyList(), "file_fallback.html"))
+    }
+
+    @Test
+    fun `extractExistingPackageName reads AndroidManifest buildGradle and capacitorConfig`() {
+        val manifest = ProjectAsset("AndroidManifest.xml", "text/xml", textContent = """<manifest package="com.studio.existingapp">""")
+        assertEquals("com.studio.existingapp", HtmlToolkit.extractExistingPackageName(listOf(manifest)))
+
+        val gradle = ProjectAsset("app/build.gradle.kts", "text/plain", textContent = """defaultConfig { applicationId = "com.dev.shopapp" }""")
+        assertEquals("com.dev.shopapp", HtmlToolkit.extractExistingPackageName(listOf(gradle)))
+
+        val cap = ProjectAsset("capacitor.config.json", "application/json", textContent = """{"appId":"io.ionic.starter","appName":"CapApp"}""")
+        assertEquals("io.ionic.starter", HtmlToolkit.extractExistingPackageName(listOf(cap)))
+    }
+
+    @Test
+    fun `generateAutoPackageName handles Arabic transliteration and validatePackageName rejects reserved words`() {
+        val pkg = HtmlToolkit.generateAutoPackageName("متجر الأمل", developerSegment = "class", addRandomSuffix = true)
+        assertEquals(null, HtmlToolkit.validatePackageName(pkg, isRtl = false))
+        assertTrue(pkg.startsWith("com."))
+        assertTrue(!pkg.split('.').any { it == "class" })
+
+        assertTrue(HtmlToolkit.validatePackageName("com.mydev.new", isRtl = true) != null)
+        assertTrue(HtmlToolkit.validatePackageName("com.MyDev.app", isRtl = false) != null)
+        assertTrue(HtmlToolkit.validatePackageName("single", isRtl = false) != null)
+        assertEquals(null, HtmlToolkit.validatePackageName("com.webforge.valid_app2", isRtl = false))
+    }
+
+    @Test
+    fun `buildTenFreeDomains spans 5 platforms and applyFullWebsiteSettingsToHtml injects all metadata`() {
+        val domains = HtmlToolkit.buildTenFreeDomains("wahg-tv")
+        assertEquals(10, domains.size)
+        assertTrue(domains.any { it.endsWith(".pages.dev") })
+        assertTrue(domains.any { it.endsWith(".netlify.app") })
+        assertTrue(domains.any { it.endsWith(".vercel.app") })
+        assertTrue(domains.any { it.endsWith(".web.app") })
+        assertTrue(domains.any { it.endsWith(".github.io") })
+
+        val updated = HtmlToolkit.applyFullWebsiteSettingsToHtml(
+            rawHtml = "<html><head></head><body>Hi</body></html>",
+            title = "وهج",
+            siteUrlOrDomain = "wahg.pages.dev",
+            description = "بث مباشر",
+            shareImageUrl = "https://wahg.pages.dev/og.png",
+            lang = "ar",
+            dir = "rtl",
+            faviconHref = "favicon.png",
+            themeColorHex = "#34E0A1",
+        )
+        assertTrue(updated.contains("""lang="ar""""))
+        assertTrue(updated.contains("""dir="rtl""""))
+        assertTrue(updated.contains("<title>وهج</title>"))
+        assertTrue(updated.contains("""name="description" content="بث مباشر""""))
+        assertTrue(updated.contains("""property="og:image" content="https://wahg.pages.dev/og.png""""))
+        assertTrue(updated.contains("""href="favicon.png""""))
+        assertTrue(updated.contains("""content="#34E0A1""""))
+    }
 }

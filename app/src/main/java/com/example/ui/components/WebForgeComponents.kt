@@ -47,6 +47,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -151,6 +154,71 @@ fun WebForgeTopBar(
 }
 
 @Composable
+fun OfflineModeBanner(
+    pendingCount: Int,
+    cachedCount: Int,
+    onOpenOfflineCache: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalStrings.current
+    val ext = LocalWebForgeColors.current
+    Surface(
+        color = ext.warning.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("offline_mode_banner"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CloudOff,
+                contentDescription = strings.offlineBannerTitle,
+                tint = ext.warning,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = strings.offlineBannerTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = ext.warning,
+                )
+                Text(
+                    text = strings.offlineBannerSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
+                onClick = onOpenOfflineCache,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("offline_banner_cache_btn"),
+            ) {
+                Icon(Icons.Rounded.History, contentDescription = null, tint = ext.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "${strings.openOfflineCacheBtn} ($pendingCount/$cachedCount)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.accent,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun GlowingFrameCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(24.dp),
@@ -239,7 +307,8 @@ fun GradientButton(
                 style = MaterialTheme.typography.labelLarge,
                 color = contentColor,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -253,13 +322,14 @@ fun OutlinedGlowButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     testTag: String = "",
+    enabled: Boolean = true,
     height: Dp = 50.dp,
 ) {
     val ext = LocalWebForgeColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
+        targetValue = if (pressed && enabled) 0.97f else 1f,
         animationSpec = spring(stiffness = 600f),
         label = "outBtnScale",
     )
@@ -270,9 +340,16 @@ fun OutlinedGlowButton(
             .scale(scale)
             .heightIn(min = height)
             .clip(shape)
-            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.7f))
-            .border(1.5.dp, ext.glowBorder, shape)
+            .background(
+                MaterialTheme.colorScheme.background.copy(alpha = if (enabled) 0.7f else 0.4f),
+            )
+            .border(
+                1.5.dp,
+                if (enabled) ext.glowBorder else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
+                shape,
+            )
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = ripple(color = ext.accent),
                 onClick = onClick,
@@ -299,7 +376,8 @@ fun OutlinedGlowButton(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onBackground,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

@@ -3,10 +3,13 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.AiAssistantSettings
+import com.example.data.model.AiResponseLength
 import com.example.data.model.AppLanguage
 import com.example.data.model.EditorTheme
 import com.example.data.model.HostingProvider
@@ -28,8 +31,12 @@ data class SavedTokens(
 )
 
 data class UserSettings(
-    val language: AppLanguage = AppLanguage.AR,
+    val language: AppLanguage = AppLanguage.fromSystemLocale(),
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val accentPresetIndex: Int = 0,
+    val customAccentArgb: Long? = null,
+    val useDynamicColor: Boolean = false,
+    val appFontScale: Float = 1.0f,
     val autoSave: Boolean = true,
     val offlineMode: Boolean = false,
     val hasCompletedOnboarding: Boolean = false,
@@ -37,12 +44,17 @@ data class UserSettings(
     val editorTheme: EditorTheme = EditorTheme.WEBFORGE_MIDNIGHT,
     val lastProjectId: Long = 0L,
     val savedTokens: SavedTokens = SavedTokens(),
+    val aiAssistantSettings: AiAssistantSettings = AiAssistantSettings(),
 )
 
 class SettingsRepository(private val context: Context) {
     private object Keys {
         val LANGUAGE = stringPreferencesKey("language")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_PRESET_INDEX = intPreferencesKey("accent_preset_index")
+        val CUSTOM_ACCENT_ARGB = longPreferencesKey("custom_accent_argb")
+        val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
+        val APP_FONT_SCALE = floatPreferencesKey("app_font_scale")
         val AUTO_SAVE = booleanPreferencesKey("auto_save")
         val OFFLINE_MODE = booleanPreferencesKey("offline_mode")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
@@ -58,12 +70,21 @@ class SettingsRepository(private val context: Context) {
         val CLOUDFLARE_ACCOUNT = stringPreferencesKey("tok_cf_acct")
         val FIREBASE_TOKEN = stringPreferencesKey("tok_fb")
         val FIREBASE_SITE = stringPreferencesKey("tok_fb_site")
+
+        val AI_ASSIST_MODEL = stringPreferencesKey("ai_assist_model")
+        val AI_ASSIST_TEMPERATURE = floatPreferencesKey("ai_assist_temperature")
+        val AI_ASSIST_LENGTH = stringPreferencesKey("ai_assist_length")
+        val AI_ASSIST_LANGUAGE = stringPreferencesKey("ai_assist_language")
     }
 
     val settingsFlow: Flow<UserSettings> = context.webForgeDataStore.data.map { prefs ->
         UserSettings(
-            language = AppLanguage.fromCode(prefs[Keys.LANGUAGE]),
+            language = AppLanguage.fromCodeOrNull(prefs[Keys.LANGUAGE]) ?: AppLanguage.fromSystemLocale(),
             themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
+            accentPresetIndex = (prefs[Keys.ACCENT_PRESET_INDEX] ?: 0).coerceIn(0, 7),
+            customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB],
+            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
+            appFontScale = (prefs[Keys.APP_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 2.0f),
             autoSave = prefs[Keys.AUTO_SAVE] ?: true,
             offlineMode = prefs[Keys.OFFLINE_MODE] ?: false,
             hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
@@ -80,6 +101,12 @@ class SettingsRepository(private val context: Context) {
                 firebaseToken = prefs[Keys.FIREBASE_TOKEN] ?: "",
                 firebaseSiteId = prefs[Keys.FIREBASE_SITE] ?: "",
             ),
+            aiAssistantSettings = AiAssistantSettings(
+                model = prefs[Keys.AI_ASSIST_MODEL] ?: "gemini-3.7-flash",
+                temperature = (prefs[Keys.AI_ASSIST_TEMPERATURE] ?: 0.7f).coerceIn(0f, 1.5f),
+                responseLength = AiResponseLength.fromKey(prefs[Keys.AI_ASSIST_LENGTH]),
+                replyLanguage = prefs[Keys.AI_ASSIST_LANGUAGE] ?: "auto",
+            ),
         )
     }
 
@@ -89,6 +116,31 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setThemeMode(themeMode: ThemeMode) {
         context.webForgeDataStore.edit { it[Keys.THEME_MODE] = themeMode.key }
+    }
+
+    suspend fun setAccentPresetIndex(index: Int) {
+        context.webForgeDataStore.edit { prefs ->
+            prefs[Keys.ACCENT_PRESET_INDEX] = index.coerceIn(0, 7)
+            prefs.remove(Keys.CUSTOM_ACCENT_ARGB)
+        }
+    }
+
+    suspend fun setCustomAccentArgb(argb: Long?) {
+        context.webForgeDataStore.edit { prefs ->
+            if (argb == null) {
+                prefs.remove(Keys.CUSTOM_ACCENT_ARGB)
+            } else {
+                prefs[Keys.CUSTOM_ACCENT_ARGB] = argb
+            }
+        }
+    }
+
+    suspend fun setUseDynamicColor(enabled: Boolean) {
+        context.webForgeDataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setAppFontScale(scale: Float) {
+        context.webForgeDataStore.edit { it[Keys.APP_FONT_SCALE] = scale.coerceIn(0.85f, 2.0f) }
     }
 
     suspend fun setAutoSave(enabled: Boolean) {
@@ -113,6 +165,15 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLastProjectId(projectId: Long) {
         context.webForgeDataStore.edit { it[Keys.LAST_PROJECT_ID] = projectId }
+    }
+
+    suspend fun setAiAssistantSettings(settings: AiAssistantSettings) {
+        context.webForgeDataStore.edit { prefs ->
+            prefs[Keys.AI_ASSIST_MODEL] = settings.model.ifBlank { "gemini-3.7-flash" }
+            prefs[Keys.AI_ASSIST_TEMPERATURE] = settings.temperature.coerceIn(0f, 1.5f)
+            prefs[Keys.AI_ASSIST_LENGTH] = settings.responseLength.key
+            prefs[Keys.AI_ASSIST_LANGUAGE] = settings.replyLanguage.ifBlank { "auto" }
+        }
     }
 
     suspend fun saveProviderCredentials(

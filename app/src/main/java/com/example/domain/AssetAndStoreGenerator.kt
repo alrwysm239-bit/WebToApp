@@ -57,7 +57,23 @@ object AssetAndStoreGenerator {
         config: AppExportConfig,
     ): ByteArray {
         val iconSource = ZipArchiveManager.resolveIconPngBytes(context, config.customIconBase64)
+        val iconB64 = android.util.Base64.encodeToString(iconSource, android.util.Base64.NO_WRAP)
         val files = linkedMapOf<String, ByteArray>()
+
+        val exported = com.example.ai.AiIconRenderer.exportAllIconSizes(iconB64)
+        exported["mdpi"]?.let { files["android/mipmap-mdpi/ic_launcher.png"] = it }
+        exported["hdpi"]?.let { files["android/mipmap-hdpi/ic_launcher.png"] = it }
+        exported["xhdpi"]?.let { files["android/mipmap-xhdpi/ic_launcher.png"] = it }
+        exported["xxhdpi"]?.let { files["android/mipmap-xxhdpi/ic_launcher.png"] = it }
+        exported["xxxhdpi"]?.let { files["android/mipmap-xxxhdpi/ic_launcher.png"] = it }
+        exported["adaptive_foreground_1024"]?.let { files["android/adaptive-foreground-1024.png"] = it }
+        exported["play_512"]?.let { files["play-store-512.png"] = it }
+        exported["pwa_192"]?.let { files["pwa/icon-192.png"] = it }
+        exported["pwa_512"]?.let { files["pwa/icon-512.png"] = it }
+        exported["favicon_32"]?.let { files["web/favicon-32.png"] = it }
+        exported["favicon_64"]?.let { files["web/favicon-64.png"] = it }
+        exported["master_1024"]?.let { files["icon-1024x1024.png"] = it }
+
         listOf(48, 72, 96, 128, 144, 152, 192, 384, 512).forEach { sz ->
             files["icons/icon-${sz}x${sz}.png"] = ZipArchiveManager.resizePng(iconSource, sz)
         }
@@ -483,29 +499,145 @@ object AssetAndStoreGenerator {
         return out.toByteArray()
     }
 
-    fun buildPrivacyPolicyHtml(appName: String): String = """
+    fun buildPrivacyPolicyHtml(
+        appName: String,
+        langCode: String = "ar",
+        contactEmail: String = "",
+    ): String {
+        val contactLine = if (contactEmail.isNotBlank()) " ($contactEmail)" else ""
+        val cleanLang = langCode.lowercase().ifBlank { "ar" }
+        val isRtl = cleanLang == "ar" || cleanLang == "ur" || cleanLang == "fa"
+        val (title, h1, bodyP, dataP) = when (cleanLang) {
+            "en" -> listOf(
+                "Privacy Policy - $appName",
+                "Privacy Policy — $appName",
+                "$appName respects your privacy. Content runs locally or in a secure web view without collecting sensitive personal information without consent.",
+                "If any preferences or data are stored, they remain on your device unless explicitly synced by you. Contact: ${appName}$contactLine.",
+            )
+            "fr" -> listOf(
+                "Politique de confidentialité - $appName",
+                "Politique de confidentialité — $appName",
+                "$appName respecte votre vie privée et ne vend ni ne partage aucune donnée personnelle avec des tiers non autorisés.",
+                "Vos paramètres locaux restent sur votre appareil. Contact : ${appName}$contactLine.",
+            )
+            "es" -> listOf(
+                "Política de Privacidad - $appName",
+                "Política de Privacidad — $appName",
+                "$appName respeta tu privacidad y no recopila ni vende información personal sin tu consentimiento.",
+                "Las preferencias se guardan localmente en tu dispositivo. Contacto: ${appName}$contactLine.",
+            )
+            "tr" -> listOf(
+                "Gizlilik Politikası - $appName",
+                "Gizlilik Politikası — $appName",
+                "$appName gizliliğinize saygı duyar ve izniniz olmadan kişisel verilerinizi üçüncü taraflarla paylaşmaz.",
+                "Tercihler cihazınızda güvenle saklanır. İletişim: ${appName}$contactLine.",
+            )
+            "de" -> listOf(
+                "Datenschutzerklärung - $appName",
+                "Datenschutzerklärung — $appName",
+                "$appName schützt Ihre Privatsphäre und gibt ohne Ihre Zustimmung keine personenbezogenen Daten an Dritte weiter.",
+                "Einstellungen werden lokal auf Ihrem Gerät gespeichert. Kontakt: ${appName}$contactLine.",
+            )
+            "id" -> listOf(
+                "Kebijakan Privasi - $appName",
+                "Kebijakan Privasi — $appName",
+                "$appName menghormati privasi Anda dan tidak menjual atau membagikan data pribadi tanpa izin Anda.",
+                "Preferensi disimpan secara lokal di perangkat Anda. Kontak: ${appName}$contactLine.",
+            )
+            "ur" -> listOf(
+                "رازداری کی پالیسی - $appName",
+                "رازداری کی پالیسی — $appName",
+                "$appName آپ کی رازداری کا مکمل احترام کرتا ہے اور آپ کی اجازت کے بغیر کوئی ذاتی معلومات جمع یا شیئر نہیں کرتا۔",
+                "ترجیحات آپ کے آلے پر مقامی طور پر محفوظ رہتی ہیں۔ رابطہ: ${appName}$contactLine۔",
+            )
+            else -> listOf(
+                "سياسة الخصوصية - $appName",
+                "سياسة الخصوصية — $appName",
+                "يحترم تطبيق $appName خصوصيتك بالكامل. يتم تشغيل المحتوى محلياً أو عبر متصفح آمن دون جمع أو بيع بيانات شخصية حساسة بدون موافقتك الصريحة.",
+                "تُحفظ تفضيلاتك على جهازك ولا تُشارك مع أطراف غير مخوّلة. للتواصل بخصوص الخصوصية: ${appName}$contactLine.",
+            )
+        }
+        return """
         <!DOCTYPE html>
-        <html lang="ar" dir="rtl">
-        <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>سياسة الخصوصية - $appName</title></head>
-        <body style="font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:20px;line-height:1.8;">
-          <h1>سياسة الخصوصية — $appName</h1>
-          <p>يحترم تطبيق $appName خصوصيتك بالكامل. يتم تشغيل المحتوى محلياً أو عبر متصفح آمن دون جمع بيانات شخصية حساسة بدون موافقتك الصريحة.</p>
-          <h2>Privacy Policy — $appName</h2>
-          <p>$appName respects your privacy and does not sell or share personal data with unauthorized third parties.</p>
+        <html lang="$cleanLang" dir="${if (isRtl) "rtl" else "ltr"}">
+        <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>$title</title></head>
+        <body style="font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:24px;line-height:1.85;background:#0F1123;color:#F3F5FF;border-radius:16px;">
+          <h1>$h1</h1>
+          <p>$bodyP</p>
+          <p>$dataP</p>
         </body>
         </html>
-    """.trimIndent()
+        """.trimIndent()
+    }
 
-    fun buildTermsHtml(appName: String): String = """
+    fun buildTermsHtml(
+        appName: String,
+        langCode: String = "ar",
+        contactEmail: String = "",
+    ): String {
+        val contactLine = if (contactEmail.isNotBlank()) " ($contactEmail)" else ""
+        val cleanLang = langCode.lowercase().ifBlank { "ar" }
+        val isRtl = cleanLang == "ar" || cleanLang == "ur" || cleanLang == "fa"
+        val (title, h1, bodyP, extraP) = when (cleanLang) {
+            "en" -> listOf(
+                "Terms of Use - $appName",
+                "Terms of Use — $appName",
+                "By using $appName, you agree to use it only for lawful purposes and respect applicable intellectual property rights.",
+                "The service is provided as-is without warranties. Support contact: ${appName}$contactLine.",
+            )
+            "fr" -> listOf(
+                "Conditions d'utilisation - $appName",
+                "Conditions d'utilisation — $appName",
+                "En utilisant $appName, vous acceptez de l'utiliser uniquement à des fins légales et de respecter les droits de propriété intellectuelle.",
+                "Contact support : ${appName}$contactLine.",
+            )
+            "es" -> listOf(
+                "Términos de Uso - $appName",
+                "Términos de Uso — $appName",
+                "Al usar $appName aceptas utilizarlo únicamente con fines legales y respetar los derechos de propiedad intelectual.",
+                "Contacto de soporte: ${appName}$contactLine.",
+            )
+            "tr" -> listOf(
+                "Kullanım Koşulları - $appName",
+                "Kullanım Koşulları — $appName",
+                "$appName uygulamasını kullanarak yalnızca yasal amaçlarla kullanmayı ve fikri mülkiyet haklarına uymayı kabul edersiniz.",
+                "Destek: ${appName}$contactLine.",
+            )
+            "de" -> listOf(
+                "Nutzungsbedingungen - $appName",
+                "Nutzungsbedingungen — $appName",
+                "Mit der Nutzung von $appName erklären Sie sich einverstanden, die App ausschließlich rechtmäßig zu verwenden.",
+                "Support-Kontakt: ${appName}$contactLine.",
+            )
+            "id" -> listOf(
+                "Ketentuan Penggunaan - $appName",
+                "Ketentuan Penggunaan — $appName",
+                "Dengan menggunakan $appName, Anda setuju untuk memakainya secara sah dan menghormati hak kekayaan intelektual.",
+                "Kontak dukungan: ${appName}$contactLine.",
+            )
+            "ur" -> listOf(
+                "استعمال کی شرائط - $appName",
+                "استعمال کی شرائط — $appName",
+                "$appName استعمال کر کے آپ اسے صرف قانونی مقاصد کے لیے استعمال کرنے اور حقوقِ ملکیت کا احترام کرنے پر رضامند ہوتے ہیں۔",
+                "سپورٹ رابطہ: ${appName}$contactLine۔",
+            )
+            else -> listOf(
+                "شروط الاستخدام - $appName",
+                "شروط الاستخدام — $appName",
+                "باستخدامك لتطبيق $appName فإنك توافق على استخدامه للأغراض المشروعة فقط واحترام حقوق الملكية الفكرية.",
+                "تُقدّم الخدمة كما هي، وللاستفسار أو الدعم يمكنك التواصل مع فريق ${appName}$contactLine.",
+            )
+        }
+        return """
         <!DOCTYPE html>
-        <html lang="ar" dir="rtl">
-        <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>شروط الاستخدام - $appName</title></head>
-        <body style="font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:20px;line-height:1.8;">
-          <h1>شروط الاستخدام — $appName</h1>
-          <p>باستخدامك لتطبيق $appName فإنك توافق على استخدامه للأغراض المشروعة فقط واحترام حقوق الملكية الفكرية.</p>
-          <h2>Terms of Use — $appName</h2>
-          <p>By using $appName, you agree to comply with applicable laws and acceptable usage terms.</p>
+        <html lang="$cleanLang" dir="${if (isRtl) "rtl" else "ltr"}">
+        <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>$title</title></head>
+        <body style="font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:24px;line-height:1.85;background:#0F1123;color:#F3F5FF;border-radius:16px;">
+          <h1>$h1</h1>
+          <p>$bodyP</p>
+          <p>$extraP</p>
         </body>
         </html>
-    """.trimIndent()
+        """.trimIndent()
+    }
 }

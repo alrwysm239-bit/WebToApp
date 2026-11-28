@@ -87,6 +87,11 @@ import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
 import java.net.URLEncoder
 
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Radar
+import com.example.data.model.AiIdentitySuggestion
+import com.example.data.model.SubdomainCheckResult
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HostingDeploySheet(
@@ -97,7 +102,16 @@ fun HostingDeploySheet(
     isOffline: Boolean,
     isRtl: Boolean,
     initialProvider: HostingProvider = HostingProvider.FREE_INSTANT,
+    isGeneratingIdentity: Boolean = false,
+    aiIdentitySuggestion: AiIdentitySuggestion? = null,
+    subdomainChecks: Map<String, SubdomainCheckResult> = emptyMap(),
+    isCheckingSubdomains: Boolean = false,
+    onCheckSubdomains: (List<String>) -> Unit = {},
+    onSiteNameChange: (String) -> Unit = {},
     onCustomDomainChange: (String) -> Unit,
+    onAutoDetectIdentity: () -> Unit = {},
+    onSuggestIdentityWithAi: () -> Unit = {},
+    onOpenAiIdentityStudio: () -> Unit = {},
     onDismiss: () -> Unit,
     onDeploy: (HostingProvider, token: String, primaryParam: String, secondaryParam: String, saveToken: Boolean) -> Unit,
     onCopyUrl: (String) -> Unit,
@@ -199,6 +213,124 @@ fun HostingDeploySheet(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+
+            // Website Name, Free Domain & AI Customization Card
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, ext.cardBorder),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.AutoAwesome, null, tint = ext.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isRtl) "هوية الموقع والدومين المجاني بالذكاء" else "Website Identity & Free Domain",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.accent,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = projectName,
+                        onValueChange = onSiteNameChange,
+                        label = { Text(if (isRtl) "اسم الموقع" else "Website Name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("hosting_site_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = customDomain,
+                        onValueChange = onCustomDomainChange,
+                        label = { Text(if (isRtl) "رابط / دومين الموقع (اختياري أو مجاني)" else "Free Subdomain / Custom Domain") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("hosting_domain_input"),
+                    )
+                    val slug = HtmlToolkit.slugify(projectName)
+                    val freeDomains = aiIdentitySuggestion?.freeDomains?.takeIf { it.size >= 10 }
+                        ?: HtmlToolkit.buildTenFreeDomains(slug)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isRtl) "10 أسماء نطاق مجانية مقترحة:" else "10 Free Subdomain Ideas:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.accent,
+                        )
+                        TextButton(
+                            enabled = !isOffline && !isCheckingSubdomains,
+                            onClick = { onCheckSubdomains(freeDomains) },
+                        ) {
+                            if (isCheckingSubdomains) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = if (isRtl) "فحص التوفر 🔍" else "Check Availability 🔍",
+                                color = ext.success,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        freeDomains.forEach { dom ->
+                            val chk = subdomainChecks[dom]
+                            val badge = when (chk?.isAvailable) {
+                                true -> " ✓"
+                                false -> " ✗"
+                                null -> ""
+                            }
+                            FilterChip(
+                                selected = customDomain == dom,
+                                onClick = { onCustomDomainChange(dom) },
+                                label = { Text("$dom$badge") },
+                            )
+                        }
+                    }
+                    val selectedCheck = subdomainChecks[customDomain]
+                    if (selectedCheck != null) {
+                        Text(
+                            text = selectedCheck.statusMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when (selectedCheck.isAvailable) {
+                                true -> ext.success
+                                false -> MaterialTheme.colorScheme.error
+                                null -> ext.warning
+                            },
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onAutoDetectIdentity) {
+                            Icon(Icons.Rounded.Radar, null, Modifier.size(15.dp), tint = ext.success)
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isRtl) "تعرّف تلقائي" else "Auto-Detect", color = ext.success)
+                        }
+                        TextButton(
+                            onClick = onSuggestIdentityWithAi,
+                            enabled = !isOffline && !isGeneratingIdentity,
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(15.dp), tint = ext.accent)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (isGeneratingIdentity) (if (isRtl) "جاري الاقتراح..." else "Thinking...")
+                                else (if (isRtl) "اقتراح اسم ودومين ✨" else "AI Name & Domain ✨"),
+                                color = ext.accent,
+                            )
+                        }
+                    }
+                    TextButton(onClick = onOpenAiIdentityStudio) {
+                        Text(if (isRtl) "تخصيص الموقع بالكامل في استوديو Gemini ↗" else "Customize Full Site in Gemini Studio ↗", color = ext.accent)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // 5 Cloud Hosting Providers
             Row(
@@ -410,14 +542,18 @@ fun HostingDeploySheet(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = if (isRtl) {
-                                "يُضاف ملف CNAME تلقائياً في ZIP والنشر. في لوحة DNS أضف سجل CNAME يشير إلى مضيفك (مثل user.github.io) أو سجل A للـ Apex."
-                            } else {
-                                "A CNAME file is automatically bundled into your ZIP/deploy. Point your DNS CNAME record to your host (e.g. user.github.io) or A records for apex domains."
-                            },
+                            text = tokenVerifier.buildDnsGuide(customDomain, selectedProvider, isRtl),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        val cnameHost = tokenVerifier.generateCnameContent(customDomain)
+                        if (cnameHost.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "CNAME: $cnameHost",
+                                style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp, color = ext.accent),
+                            )
+                        }
                     }
                 }
             }
@@ -517,8 +653,15 @@ fun AndroidConfigSheet(
     config: AppExportConfig,
     publishedUrl: String?,
     isBuildingApk: Boolean,
+    isOffline: Boolean = false,
+    isGeneratingIdentity: Boolean = false,
+    isGeneratingAiIcon: Boolean = false,
+    aiIdentitySuggestion: AiIdentitySuggestion? = null,
     isRtl: Boolean,
     onConfigChange: ((AppExportConfig) -> AppExportConfig) -> Unit,
+    onAutoDetectIdentity: () -> Unit = {},
+    onSuggestIdentityWithAi: () -> Unit = {},
+    onGenerateAiIcon: () -> Unit = {},
     onPickCustomIcon: () -> Unit,
     onResetDefaultIcon: () -> Unit,
     onBuildDirectApk: (saveToDevice: Boolean) -> Unit,
@@ -628,11 +771,24 @@ fun AndroidConfigSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = onPickCustomIcon) {
                             Icon(Icons.Rounded.PhotoLibrary, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(strings.chooseCustomIcon)
+                        }
+                        TextButton(
+                            onClick = onGenerateAiIcon,
+                            enabled = !isOffline && !isGeneratingAiIcon,
+                            modifier = Modifier.testTag("android_generate_ai_icon_btn"),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp), tint = ext.accent)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isGeneratingAiIcon) (if (isRtl) "جاري الرسم..." else "Drawing...")
+                                else (if (isRtl) "أيقونة بالذكاء ✨" else "AI Icon ✨"),
+                                color = ext.accent,
+                            )
                         }
                         if (config.customIconBase64 != null) {
                             TextButton(onClick = onResetDefaultIcon) {
@@ -641,6 +797,61 @@ fun AndroidConfigSheet(
                                 Text(strings.resetDefaultIcon)
                             }
                         }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Quick Auto-Detect + AI Suggest Name & Package Bar
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = onAutoDetectIdentity,
+                    leadingIcon = { Icon(Icons.Rounded.Radar, null, Modifier.size(16.dp), tint = ext.success) },
+                    label = { Text(if (isRtl) "تعرّف تلقائي على الاسم والباكج" else "Auto-Detect Name & Package") },
+                    modifier = Modifier.testTag("android_auto_detect_chip"),
+                )
+                FilterChip(
+                    selected = false,
+                    enabled = !isOffline && !isGeneratingIdentity,
+                    onClick = onSuggestIdentityWithAi,
+                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp), tint = ext.accent) },
+                    label = {
+                        Text(
+                            if (isGeneratingIdentity) (if (isRtl) "جاري الاقتراح..." else "Suggesting...")
+                            else (if (isRtl) "اقتراح اسم وPackage بـ AI ✨" else "AI Name & Package ✨"),
+                        )
+                    },
+                    modifier = Modifier.testTag("android_ai_identity_chip"),
+                )
+            }
+
+            if (aiIdentitySuggestion != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    aiIdentitySuggestion.appNames.forEach { suggested ->
+                        FilterChip(
+                            selected = config.appName == suggested,
+                            onClick = {
+                                onConfigChange { c ->
+                                    c.copy(
+                                        appName = suggested,
+                                        packageName = HtmlToolkit.normalizePackageName(
+                                            "com.webforge.${HtmlToolkit.toSafePackageSegment(suggested)}",
+                                        ),
+                                        splashTitle = suggested,
+                                    )
+                                }
+                            },
+                            label = { Text(suggested) },
+                        )
                     }
                 }
             }
@@ -659,6 +870,21 @@ fun AndroidConfigSheet(
                 value = config.packageName,
                 onValueChange = { v -> onConfigChange { it.copy(packageName = v) } },
                 label = { Text(strings.packageNameLabel) },
+                trailingIcon = {
+                    TextButton(
+                        onClick = {
+                            onConfigChange { c ->
+                                c.copy(
+                                    packageName = HtmlToolkit.normalizePackageName(
+                                        "com.webforge.${HtmlToolkit.toSafePackageSegment(c.appName)}",
+                                    ),
+                                )
+                            }
+                        },
+                    ) {
+                        Text(if (isRtl) "تلقائي" else "Auto", color = ext.accent)
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().testTag("android_package_input"),

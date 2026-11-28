@@ -1,9 +1,14 @@
 package com.example.ui
 
 import android.content.Intent
+import android.net.Uri
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -42,6 +47,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,8 +77,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.AdminConfigRepository
 import com.example.ai.GoogleAuthHelper
+import com.example.ui.components.AiChatFullScreenDialog
+import com.example.ui.components.AiOfflineHistorySheet
 import com.example.ui.components.FileManagerSheet
 import com.example.ui.components.GeminiAiStudioSheet
+import com.example.ui.components.OfflineModeBanner
 import com.example.ui.components.QrCodeDialog
 import com.example.ui.components.TemplatesBrowserSheet
 import com.example.ui.components.ToolsHubSheet
@@ -89,6 +98,8 @@ import com.example.ui.screens.ProjectsSettingsScreen
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.WebForgePrimary
 import com.example.ui.theme.WebForgeTheme
+import java.io.File
+import java.util.Locale
 
 const val ROUTE_HOME = "home"
 const val ROUTE_EDITOR = "editor"
@@ -109,10 +120,16 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val savedProjects by viewModel.savedProjects.collectAsStateWithLifecycle()
     val historySnapshots by viewModel.activeHistory.collectAsStateWithLifecycle()
+    val cachedAiResponses by viewModel.cachedAiResponses.collectAsStateWithLifecycle()
+    val pendingAiRequests by viewModel.pendingAiRequests.collectAsStateWithLifecycle()
+    val aiConversations by viewModel.aiConversations.collectAsStateWithLifecycle()
+    val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    val strings = stringsFor(state.settings.language)
+    val strings = remember(context, state.settings.language) {
+        stringsFor(context, state.settings.language)
+    }
     val layoutDirection = if (state.settings.language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -124,19 +141,56 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
     var showFileManagerSheet by remember { mutableStateOf(false) }
     var showUrlGithubDialog by remember { mutableStateOf(false) }
     var showAiStudioSheet by remember { mutableStateOf(false) }
+    var showFullGeminiChat by remember { mutableStateOf(false) }
     var aiInitialPrompt by remember { mutableStateOf<String?>(null) }
+    var showOfflineHistorySheet by remember { mutableStateOf(false) }
+    var offlineHistoryInitialTab by remember { mutableIntStateOf(0) }
     var showToolsHubSheet by remember { mutableStateOf(false) }
     var showPreviewQrDialog by remember { mutableStateOf(false) }
     var pendingAutoFreeDeploy by remember { mutableStateOf(false) }
     var pendingAutoApkBuilder by remember { mutableStateOf(false) }
     var pendingAutoIosBuilder by remember { mutableStateOf(false) }
+    var speakingMessageId by remember { mutableStateOf<Long?>(null) }
+    var cameraCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingVoiceCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    var ttsInstance by remember { mutableStateOf<TextToSpeech?>(null) }
+
+    DisposableEffect(context) {
+        var createdTts: TextToSpeech? = null
+        runCatching {
+            createdTts = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    createdTts?.setOnUtteranceProgressListener(
+                        object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) = Unit
+                            override fun onDone(utteranceId: String?) {
+                                speakingMessageId = null
+                            }
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                speakingMessageId = null
+                            }
+                        },
+                    )
+                }
+            }
+            ttsInstance = createdTts
+        }
+        onDispose {
+            runCatching {
+                createdTts?.stop()
+                createdTts?.shutdown()
+            }
+            ttsInstance = null
+        }
+    }
 
     val authUser by remember { GoogleAuthHelper.authStateFlow() }
         .collectAsStateWithLifecycle(initialValue = GoogleAuthHelper.currentUserOrNull())
     val adminRepo = remember(context) { AdminConfigRepository(context.applicationContext) }
     LaunchedEffect(authUser?.uid) {
         if (!authUser?.uid.isNullOrBlank()) {
-            adminRepo.syncSignedInPublicRuntime(context.applicationContext)
+            runCatching { adminRepo.syncSignedInPublicRuntime(context.applicationContext) }
         }
     }
 
@@ -184,6 +238,109 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
         onResult = { uri -> if (uri != null) viewModel.compressImageUriToWebP(uri, pendingWebPQuality) },
     )
 
+    val aiVisionPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.attachVisionImageFromUri(uri) },
+    )
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+        onResult = { success ->
+            val target = cameraCaptureUri
+            if (success && target != null) {
+                viewModel.attachVisionImageFromUri(target)
+            }
+        },
+    )
+
+    val chatDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.attachDocumentFromUri(uri) },
+    )
+
+    val screenshotToHtmlPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.screenshotToHtmlWithAi(uri) },
+    )
+
+    val voiceInputLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { result ->
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                pendingVoiceCallback?.invoke(spoken)
+            }
+            pendingVoiceCallback = null
+        },
+    )
+
+    fun launchCameraCapture() {
+        runCatching {
+            val camDir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(camDir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+            cameraCaptureUri = uri
+            cameraLauncher.launch(uri)
+        }.onFailure {
+            viewModel.emitMessage(
+                if (state.settings.language.isRtl) "تعذر فتح تطبيق الكاميرا." else "Unable to launch camera.",
+            )
+        }
+    }
+
+    fun launchVoiceInput(onText: (String) -> Unit) {
+        pendingVoiceCallback = onText
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE,
+                if (state.settings.language.isRtl) "ar-SA" else Locale.getDefault().toLanguageTag(),
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_PROMPT,
+                if (state.settings.language.isRtl) "تحدث الآن..." else "Speak now...",
+            )
+        }
+        runCatching {
+            voiceInputLauncher.launch(intent)
+        }.onFailure {
+            pendingVoiceCallback = null
+            viewModel.emitMessage(
+                if (state.settings.language.isRtl) "الإدخال الصوتي غير مدعوم على هذا الجهاز." else "Voice recognition unavailable.",
+            )
+        }
+    }
+
+    fun toggleReadAloud(messageId: Long, text: String) {
+        val tts = ttsInstance
+        if (tts == null) {
+            viewModel.emitMessage(
+                if (state.settings.language.isRtl) "محرك النطق غير متوفر." else "Text-to-speech unavailable.",
+            )
+            return
+        }
+        if (speakingMessageId == messageId) {
+            runCatching { tts.stop() }
+            speakingMessageId = null
+            return
+        }
+        val cleanText = text
+            .replace(Regex("""```[\s\S]*?```"""), "")
+            .replace(Regex("""[#*`>]"""), " ")
+            .trim()
+        if (cleanText.isBlank()) return
+        runCatching {
+            tts.language = state.settings.language.toJavaLocale()
+            speakingMessageId = messageId
+            tts.speak(cleanText.take(3500), TextToSpeech.QUEUE_FLUSH, null, "msg_$messageId")
+        }.onFailure {
+            speakingMessageId = null
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
@@ -209,7 +366,13 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
         }
     }
 
-    WebForgeTheme(themeMode = state.settings.themeMode) {
+    WebForgeTheme(
+        themeMode = state.settings.themeMode,
+        accentPresetIndex = state.settings.accentPresetIndex,
+        customAccentArgb = state.settings.customAccentArgb,
+        useDynamicColor = state.settings.useDynamicColor,
+        appFontScale = state.settings.appFontScale,
+    ) {
         CompositionLocalProvider(
             LocalLayoutDirection provides layoutDirection,
             LocalStrings provides strings,
@@ -243,7 +406,9 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
             }
 
             val ext = LocalWebForgeColors.current
-            val ambientBackground = if (ext.isDark) {
+            val ambientBackground = if (ext.isAmoled) {
+                Brush.verticalGradient(listOf(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background))
+            } else if (ext.isDark) {
                 Brush.verticalGradient(
                     listOf(
                         MaterialTheme.colorScheme.background,
@@ -345,6 +510,17 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
                                 onLogoClick = { navigateToTab(ROUTE_HOME) },
                             )
 
+                            AnimatedVisibility(visible = state.isEffectiveOffline) {
+                                OfflineModeBanner(
+                                    pendingCount = pendingAiRequests.size,
+                                    cachedCount = cachedAiResponses.size,
+                                    onOpenOfflineCache = {
+                                        offlineHistoryInitialTab = if (pendingAiRequests.isNotEmpty()) 0 else 1
+                                        showOfflineHistorySheet = true
+                                    },
+                                )
+                            }
+
                             NavHost(
                                 navController = navController,
                                 startDestination = ROUTE_HOME,
@@ -443,6 +619,14 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
                                         onConsoleLog = viewModel::appendConsoleLog,
                                         onShowQr = { showPreviewQrDialog = true },
                                         onPublishClick = { navigateToTab(ROUTE_EXPORT) },
+                                        onCaptureScreenshotToAi = { bmp ->
+                                            viewModel.attachPreviewBitmap(bmp)
+                                            showFullGeminiChat = true
+                                        },
+                                        onFixConsoleErrorsWithAi = { bmp ->
+                                            viewModel.fixConsoleErrorsWithAi(bmp)
+                                            showFullGeminiChat = true
+                                        },
                                     )
                                 }
 
@@ -471,6 +655,15 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
                                         onDeploy = viewModel::deployWebsite,
                                         onResetDeployState = viewModel::resetDeployState,
                                         onUpdateAppConfig = viewModel::updateAppConfig,
+                                        onUpdateSiteName = viewModel::updateProjectName,
+                                        onAutoDetectIdentity = { viewModel.autoDetectIdentityFromCode() },
+                                        onSuggestIdentityWithAi = { viewModel.suggestIdentityWithAi() },
+                                        onGenerateAiIcon = { viewModel.generateAiAppIcon(autoApply = true) },
+                                        onOpenAiIdentityStudio = {
+                                            aiInitialPrompt = null
+                                            showAiStudioSheet = true
+                                        },
+                                        onCheckSubdomains = viewModel::checkAllTenSubdomains,
                                         onPickCustomIcon = {
                                             photoPickerLauncher.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -489,6 +682,12 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
                                         state = state,
                                         savedProjects = savedProjects,
                                         historySnapshots = historySnapshots,
+                                        pendingOfflineCount = pendingAiRequests.size,
+                                        cachedOfflineCount = cachedAiResponses.size,
+                                        onOpenOfflineHistory = { tab ->
+                                            offlineHistoryInitialTab = tab
+                                            showOfflineHistorySheet = true
+                                        },
                                         onSaveProjectNow = { viewModel.saveCurrentProject(withSnapshot = false) },
                                         onSaveSnapshot = { viewModel.saveCurrentProject(withSnapshot = true) },
                                         onReopenProject = { id ->
@@ -508,6 +707,10 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
                                         },
                                         onLanguageChange = viewModel::setLanguage,
                                         onThemeModeChange = viewModel::setThemeMode,
+                                        onAccentPresetChange = viewModel::setAccentPresetIndex,
+                                        onCustomAccentChange = viewModel::setCustomAccentArgb,
+                                        onDynamicColorChange = viewModel::setUseDynamicColor,
+                                        onAppFontScaleChange = viewModel::setAppFontScale,
                                         onEditorFontSizeChange = viewModel::setEditorFontSize,
                                         onEditorThemeChange = viewModel::setEditorTheme,
                                         onAutoSaveChange = viewModel::setAutoSave,
@@ -569,16 +772,58 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
                 GeminiAiStudioSheet(
                     initialPrompt = aiInitialPrompt,
                     initialMobileAppMode = true,
+                    projectName = state.projectName,
+                    appConfig = state.appConfig,
                     currentCode = state.currentEditorCode,
                     aiTaskState = state.aiTaskState,
                     chatHistory = state.aiChatHistory,
+                    pendingVisionAttachment = state.pendingVisionAttachment,
+                    aiIdentitySuggestion = state.aiIdentitySuggestion,
+                    isGeneratingIdentity = state.isGeneratingIdentity,
+                    isGeneratingAiIcon = state.isGeneratingAiIcon,
+                    aiGeneratedIconPreviewBase64 = state.aiGeneratedIconPreviewBase64,
+                    aiIconOptions = state.aiIconOptions,
+                    selectedAiIconIndex = state.selectedAiIconIndex,
+                    canUndoWebsiteCustomize = state.canUndoWebsiteCustomize,
+                    subdomainChecks = state.subdomainChecks,
+                    isCheckingSubdomains = state.isCheckingSubdomains,
+                    aiCodeReviewResult = state.aiCodeReviewResult,
+                    isRunningAiReview = state.isRunningAiReview,
+                    generatedMarketingCopy = state.generatedMarketingCopy,
+                    generatedLegalHtml = state.generatedLegalHtml,
                     isOffline = state.isEffectiveOffline,
                     isRtl = state.settings.language.isRtl,
                     onGenerateSite = { prompt, mobileAppMode ->
                         viewModel.generateSiteFromPrompt(prompt, mobileAppMode)
                     },
                     onQuickAction = viewModel::runAiQuickAction,
-                    onSendChat = viewModel::sendAiChatMessage,
+                    onPickVisionImage = {
+                        aiVisionPhotoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onClearVisionImage = viewModel::clearAttachedVisionImage,
+                    onSendChat = { msg, mode -> viewModel.sendAiChatMessage(msg, mode) },
+                    onClearChat = viewModel::clearAiChatHistory,
+                    onAutoDetectIdentity = { viewModel.autoDetectIdentityFromCode() },
+                    onSuggestIdentityWithAi = { hint -> viewModel.suggestIdentityWithAi(hint) },
+                    onPinIdentityItem = viewModel::pinIdentityItem,
+                    onAutoPickEverything = viewModel::autoPickEverythingWithAi,
+                    onGenerateSuffixPackage = { viewModel.generateAutoPackageWithSuffix() },
+                    onApplyIdentity = { name, pkg, dom, color, updateHtml ->
+                        viewModel.applyIdentitySuggestion(name, pkg, dom, color, updateHtml)
+                    },
+                    onGenerateAiIcon = { style -> viewModel.generateAiAppIcon(stylePrompt = style, autoApply = false) },
+                    onGenerateFourIcons = { style, colorHex, stylePrompt ->
+                        viewModel.generateFourAiIcons(style, colorHex, stylePrompt)
+                    },
+                    onSelectAiIconOption = { idx -> viewModel.selectAiIconOption(idx) },
+                    onApplyAiIcon = viewModel::applyGeneratedAiIcon,
+                    onExportFullIconPack = { viewModel.exportIconSplashPackZip(saveViaSaf = true) },
+                    onApplyFullWebsiteProps = viewModel::applyFullWebsiteProperties,
+                    onUndoWebsiteCustomize = viewModel::undoWebsiteHtmlChange,
+                    onCheckSubdomains = viewModel::checkAllTenSubdomains,
+                    onCustomizeWebsiteWithAi = viewModel::customizeWebsiteWithAi,
                     onApplyProposedCode = { code ->
                         viewModel.applyAiProposedCode(code)
                         showAiStudioSheet = false
@@ -596,9 +841,114 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
                         pendingAutoApkBuilder = true
                         navigateToTab(ROUTE_EXPORT)
                     },
+                    onApplyFilePatches = { patches ->
+                        viewModel.applyFilePatches(patches)
+                        showAiStudioSheet = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                    onRunDeepReview = viewModel::runAiDeepReview,
+                    onGeneratePage = viewModel::generatePageWithAi,
+                    onPickScreenshotToHtml = {
+                        screenshotToHtmlPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onGenerateMarketingCopy = viewModel::generateMarketingCopyWithAi,
+                    onGenerateMultiLangLegal = viewModel::generateMultiLangLegalDocs,
+                    onAddLegalPageToAssets = viewModel::addGeneratedLegalPageToAssets,
+                    onOpenFullGeminiChat = {
+                        showAiStudioSheet = false
+                        showFullGeminiChat = true
+                    },
                     onRetryLastAction = viewModel::retryLastAiAction,
                     onDiscardTask = viewModel::discardAiTask,
+                    onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
+                    onOpenOfflineHistory = {
+                        offlineHistoryInitialTab = 1
+                        showOfflineHistorySheet = true
+                    },
+                    onStopAi = viewModel::stopAiGeneration,
                     onDismiss = { showAiStudioSheet = false },
+                )
+            }
+
+            if (showFullGeminiChat) {
+                AiChatFullScreenDialog(
+                    conversations = aiConversations,
+                    activeConversationId = activeConversationId,
+                    chatHistory = state.aiChatHistory,
+                    aiTaskState = state.aiTaskState,
+                    pendingVisionAttachment = state.pendingVisionAttachment,
+                    pendingDocumentAttachment = state.pendingDocumentAttachment,
+                    assistantSettings = state.settings.aiAssistantSettings,
+                    isOffline = state.isEffectiveOffline,
+                    isRtl = state.settings.language.isRtl,
+                    speakingMessageId = speakingMessageId,
+                    onSelectConversation = viewModel::switchConversation,
+                    onNewConversation = viewModel::createNewConversation,
+                    onRenameConversation = viewModel::renameConversation,
+                    onDeleteConversation = viewModel::deleteConversation,
+                    onClearAllConversations = viewModel::clearAllConversations,
+                    onClearCurrentChat = viewModel::clearAiChatHistory,
+                    onUpdateAssistantSettings = viewModel::updateAiAssistantSettings,
+                    onSendChat = { msg, mode -> viewModel.sendAiChatMessage(msg, mode) },
+                    onStopGeneration = viewModel::stopAiGeneration,
+                    onRegenerateLast = viewModel::regenerateLastAiMessage,
+                    onEditAndResend = viewModel::editAndResendChatMessage,
+                    onRetryLast = viewModel::retryLastAiAction,
+                    onPickGalleryImage = {
+                        aiVisionPhotoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onTakeCameraPhoto = ::launchCameraCapture,
+                    onPickDocument = {
+                        chatDocumentLauncher.launch(arrayOf("*/*"))
+                    },
+                    onStartVoiceInput = ::launchVoiceInput,
+                    onClearAttachments = viewModel::clearAllChatAttachments,
+                    onApplyProposedCode = { code ->
+                        viewModel.applyAiProposedCode(code)
+                        showFullGeminiChat = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                    onApplyAndPreview = { code ->
+                        viewModel.applyAiProposedCode(code)
+                        viewModel.reloadPreview()
+                        showFullGeminiChat = false
+                        navigateToTab(ROUTE_PREVIEW)
+                    },
+                    onApplyFilePatches = { patches ->
+                        viewModel.applyFilePatches(patches)
+                        showFullGeminiChat = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                    onToggleReadAloud = ::toggleReadAloud,
+                    onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
+                    onDismiss = {
+                        runCatching { ttsInstance?.stop() }
+                        speakingMessageId = null
+                        showFullGeminiChat = false
+                    },
+                )
+            }
+
+            if (showOfflineHistorySheet) {
+                AiOfflineHistorySheet(
+                    pendingRequests = pendingAiRequests,
+                    cachedResponses = cachedAiResponses,
+                    isOffline = state.isEffectiveOffline,
+                    initialTab = offlineHistoryInitialTab,
+                    onSyncNow = viewModel::syncPendingAiRequestsNow,
+                    onDeletePending = viewModel::deletePendingAiRequest,
+                    onClearCache = viewModel::clearCachedAiResponses,
+                    onApplyCachedCode = { item ->
+                        viewModel.applyCachedAiResponse(item)
+                        showOfflineHistorySheet = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                    onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
+                    onDismiss = { showOfflineHistorySheet = false },
                 )
             }
 

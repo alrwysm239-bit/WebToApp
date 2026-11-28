@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -36,10 +38,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Publish
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
@@ -89,6 +93,27 @@ import java.io.ByteArrayInputStream
 
 private const val LOCAL_BASE_URL = "https://webforge.local/"
 
+private fun captureWebViewBitmap(webView: WebView): Bitmap? = runCatching {
+    val w = webView.width
+    val h = webView.height
+    if (w <= 0 || h <= 0) return@runCatching null
+    val raw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(raw)
+    webView.draw(canvas)
+    val maxDim = maxOf(w, h)
+    if (maxDim <= 1280) {
+        raw
+    } else {
+        val ratio = 1280f / maxDim.toFloat()
+        Bitmap.createScaledBitmap(
+            raw,
+            (w * ratio).toInt().coerceAtLeast(1),
+            (h * ratio).toInt().coerceAtLeast(1),
+            true,
+        ).also { if (it !== raw) raw.recycle() }
+    }
+}.getOrNull()
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PreviewScreen(
@@ -99,14 +124,20 @@ fun PreviewScreen(
     onConsoleLog: (String, String) -> Unit,
     onShowQr: () -> Unit,
     onPublishClick: () -> Unit,
+    onCaptureScreenshotToAi: (Bitmap) -> Unit = {},
+    onFixConsoleErrorsWithAi: (Bitmap?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
+    val isRtl = state.settings.language.isRtl
     var showConsole by remember { mutableStateOf(false) }
     var showFullscreen by remember { mutableStateOf(false) }
     var jsCommand by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val errorCount = remember(state.consoleLogs) {
+        state.consoleLogs.count { it.level.equals("ERROR", ignoreCase = true) }
+    }
 
     Column(
         modifier = modifier
@@ -119,7 +150,7 @@ fun PreviewScreen(
                 .widthIn(max = 900.dp)
                 .fillMaxSize(),
         ) {
-            // Header + Console, Rotate, Fullscreen, QR & Reload
+            // Header + Console, Rotate, Fullscreen, Screenshot, QR & Reload
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -133,6 +164,33 @@ fun PreviewScreen(
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (errorCount > 0) {
+                        Surface(
+                            onClick = {
+                                val snap = webViewRef?.let(::captureWebViewBitmap)
+                                onFixConsoleErrorsWithAi(snap)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                            modifier = Modifier.padding(end = 6.dp).testTag("preview_fix_console_ai_btn"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = if (isRtl) "أصلحها بالذكاء ✨ ($errorCount)" else "Fix Errors AI ✨ ($errorCount)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+
                     Surface(
                         onClick = { showConsole = !showConsole },
                         shape = RoundedCornerShape(12.dp),
@@ -149,6 +207,19 @@ fun PreviewScreen(
                             Icon(Icons.Rounded.Terminal, strings.consoleTitle, tint = ext.accent, modifier = Modifier.size(16.dp))
                             Text(state.consoleLogs.size.toString(), style = MaterialTheme.typography.labelSmall)
                         }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            webViewRef?.let(::captureWebViewBitmap)?.let(onCaptureScreenshotToAi)
+                        },
+                        modifier = Modifier.testTag("preview_screenshot_to_ai_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoCamera,
+                            contentDescription = if (isRtl) "إرسال لقطة للذكاء الاصطناعي" else "Send Screenshot to AI",
+                            tint = ext.accent,
+                        )
                     }
 
                     IconButton(
@@ -312,12 +383,35 @@ fun PreviewScreen(
                         .padding(top = 8.dp),
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
-                        Text(
-                            text = strings.consoleTitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ext.accent,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = strings.consoleTitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.accent,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (errorCount > 0) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        val snap = webViewRef?.let(::captureWebViewBitmap)
+                                        onFixConsoleErrorsWithAi(snap)
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesome, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isRtl) "أصلحها بالذكاء ✨" else "Fix Errors AI ✨",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Column(
                             modifier = Modifier

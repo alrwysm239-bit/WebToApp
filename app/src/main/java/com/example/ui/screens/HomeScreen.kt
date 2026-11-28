@@ -203,7 +203,7 @@ fun HomeScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         GradientButton(
-                            text = if (isRtl) "صناعة تطبيق / موقع AI ✨" else strings.aiStudioTitle,
+                            text = strings.aiStudioTitle,
                             icon = Icons.Rounded.AutoAwesome,
                             brush = PrimaryCtaBrush,
                             onClick = { onOpenAiStudio(quickPrompt.takeIf { it.isNotBlank() }) },
@@ -316,15 +316,41 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth().testTag("home_settings_card"),
             )
 
-            // Recent / Favorite Projects Preview
-            if (savedProjects.isNotEmpty()) {
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    text = strings.savedProjectsTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(8.dp))
+            // Recent / Favorite Projects Preview with Explicit Empty / Populated State
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = strings.savedProjectsTitle,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(8.dp))
+            if (savedProjects.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("home_empty_projects_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (state.isProjectsLoading) strings.loadingProjectsMsg else strings.noSavedProjects,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = onNewBlankProject) {
+                                Text(strings.newProject, color = ext.accent)
+                            }
+                            TextButton(onClick = onOpenTemplates) {
+                                Text(strings.templatesTitle, color = ext.success)
+                            }
+                        }
+                    }
+                }
+            } else {
                 val topProjects = remember(savedProjects) {
                     savedProjects.sortedByDescending { it.isFavorite }.take(4)
                 }
@@ -363,7 +389,7 @@ fun HomeScreen(
                                     )
                                 }
                                 Text(
-                                    text = "${proj.assetCount + 1} ${strings.assetsCountLabel} • ${proj.htmlLength} chars",
+                                    text = "${proj.assetCount + 1} ${strings.assetsCountLabel}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -393,14 +419,14 @@ fun HomeScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "جميع الحقوق محفوظة لصالح قناة تطبيقاتي | Apk Plus على تليجرام",
+                        text = strings.attributionRightsText,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = ext.accent,
                     )
                     Spacer(Modifier.height(4.dp))
                     TextButton(onClick = { onOpenUrl("https://t.me/Hamodi9005") }) {
-                        Text("تواصل مع المطور: @Hamodi9005", style = MaterialTheme.typography.labelSmall)
+                        Text("${strings.contactDeveloperLabel} (@Hamodi9005)", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -446,14 +472,14 @@ private fun HubTileCard(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

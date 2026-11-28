@@ -94,6 +94,12 @@ fun ExportScreen(
     onDeploy: (HostingProvider, token: String, primaryParam: String, secondaryParam: String, saveToken: Boolean) -> Unit,
     onResetDeployState: () -> Unit,
     onUpdateAppConfig: ((AppExportConfig) -> AppExportConfig) -> Unit,
+    onUpdateSiteName: (String) -> Unit = {},
+    onAutoDetectIdentity: () -> Unit = {},
+    onSuggestIdentityWithAi: () -> Unit = {},
+    onGenerateAiIcon: () -> Unit = {},
+    onOpenAiIdentityStudio: () -> Unit = {},
+    onCheckSubdomains: (List<String>) -> Unit = {},
     onPickCustomIcon: () -> Unit,
     onResetDefaultIcon: () -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -346,7 +352,19 @@ fun ExportScreen(
             isOffline = state.isEffectiveOffline,
             isRtl = state.settings.language.isRtl,
             initialProvider = selectedDeployProvider,
+            isGeneratingIdentity = state.isGeneratingIdentity,
+            aiIdentitySuggestion = state.aiIdentitySuggestion,
+            subdomainChecks = state.subdomainChecks,
+            isCheckingSubdomains = state.isCheckingSubdomains,
+            onCheckSubdomains = onCheckSubdomains,
+            onSiteNameChange = onUpdateSiteName,
             onCustomDomainChange = { dom -> onUpdateAppConfig { it.copy(customDomain = dom) } },
+            onAutoDetectIdentity = onAutoDetectIdentity,
+            onSuggestIdentityWithAi = onSuggestIdentityWithAi,
+            onOpenAiIdentityStudio = {
+                showWebsiteSheet = false
+                onOpenAiIdentityStudio()
+            },
             onDismiss = {
                 onResetDeployState()
                 showWebsiteSheet = false
@@ -371,8 +389,15 @@ fun ExportScreen(
             config = state.appConfig,
             publishedUrl = state.publishedUrl,
             isBuildingApk = state.isBuildingApk,
+            isOffline = state.isEffectiveOffline,
+            isGeneratingIdentity = state.isGeneratingIdentity,
+            isGeneratingAiIcon = state.isGeneratingAiIcon,
+            aiIdentitySuggestion = state.aiIdentitySuggestion,
             isRtl = state.settings.language.isRtl,
             onConfigChange = onUpdateAppConfig,
+            onAutoDetectIdentity = onAutoDetectIdentity,
+            onSuggestIdentityWithAi = onSuggestIdentityWithAi,
+            onGenerateAiIcon = onGenerateAiIcon,
             onPickCustomIcon = onPickCustomIcon,
             onResetDefaultIcon = onResetDefaultIcon,
             onBuildDirectApk = onBuildDirectApk,

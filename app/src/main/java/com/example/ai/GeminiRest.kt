@@ -10,6 +10,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -35,10 +38,12 @@ import org.json.JSONObject
  */
 object GeminiConfig {
     const val DEFAULT_PROXY_URL = "https://late-feather-3c04webforge-ai.alrwysm239.workers.dev"
-    const val MODEL = "gemini-2.5-flash"
+    const val DEFAULT_MODEL = "gemini-3.7-flash"
+    const val MODEL = DEFAULT_MODEL
 
     private const val PREFS_NAME = "webforge_gemini_prefs"
     private const val KEY_PROXY_URL = "gemini_proxy_url"
+    private const val KEY_MODEL = "gemini_model"
     private const val KEY_AI_ENABLED = "gemini_ai_enabled"
     private const val KEY_ADMIN_PW_SALT = "admin_pw_salt"
     private const val KEY_ADMIN_PW_HASH = "admin_pw_hash"
@@ -113,6 +118,35 @@ object GeminiConfig {
         return Result.success(clean)
     }
 
+    fun getCustomModel(context: Context? = appContext): String {
+        val ctx = context?.applicationContext ?: appContext ?: return ""
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_MODEL, "")
+            ?.trim()
+            .orEmpty()
+    }
+
+    fun resolveModel(context: Context? = appContext): String {
+        return getCustomModel(context).ifBlank { DEFAULT_MODEL }
+    }
+
+    fun saveCustomModel(rawModel: String, context: Context? = appContext): Result<String> {
+        val clean = rawModel.trim()
+        if (clean.any { it.isWhitespace() } || clean.contains('/') || clean.contains(':')) {
+            return Result.failure(
+                IllegalArgumentException("اسم النموذج غير صالح: أدخل معرف نموذج صحيح مثل $DEFAULT_MODEL")
+            )
+        }
+        val ctx = context?.applicationContext ?: appContext
+        ctx?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.apply {
+                if (clean.isEmpty()) remove(KEY_MODEL) else putString(KEY_MODEL, clean)
+            }
+            ?.commit()
+        return Result.success(clean)
+    }
+
     fun isAiEnabled(context: Context? = appContext): Boolean {
         val ctx = context?.applicationContext ?: appContext ?: return true
         return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -133,14 +167,21 @@ object GeminiConfig {
             .orEmpty()
     }
 
-    fun applyPublicRuntime(aiEnabled: Boolean, proxyUrl: String, context: Context? = appContext) {
+    fun applyPublicRuntime(
+        aiEnabled: Boolean,
+        proxyUrl: String,
+        defaultModel: String = DEFAULT_MODEL,
+        context: Context? = appContext,
+    ) {
         val ctx = context?.applicationContext ?: appContext ?: return
         val cleanProxy = validateProxyUrl(proxyUrl).getOrDefault("")
+        val cleanModel = defaultModel.trim()
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AI_ENABLED, aiEnabled)
             .apply {
                 if (cleanProxy.isEmpty()) remove(KEY_PROXY_URL) else putString(KEY_PROXY_URL, cleanProxy)
+                if (cleanModel.isEmpty() || cleanModel == DEFAULT_MODEL) remove(KEY_MODEL) else putString(KEY_MODEL, cleanModel)
             }
             .commit()
     }
@@ -150,15 +191,18 @@ object GeminiConfig {
         proxyUrl: String,
         passwordSalt: String,
         passwordHash: String,
+        defaultModel: String = DEFAULT_MODEL,
         context: Context? = appContext,
     ) {
         val ctx = context?.applicationContext ?: appContext ?: return
         val cleanProxy = validateProxyUrl(proxyUrl).getOrDefault("")
+        val cleanModel = defaultModel.trim()
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AI_ENABLED, aiEnabled)
             .apply {
                 if (cleanProxy.isEmpty()) remove(KEY_PROXY_URL) else putString(KEY_PROXY_URL, cleanProxy)
+                if (cleanModel.isEmpty() || cleanModel == DEFAULT_MODEL) remove(KEY_MODEL) else putString(KEY_MODEL, cleanModel)
                 if (passwordSalt.isBlank()) remove(KEY_ADMIN_PW_SALT) else putString(KEY_ADMIN_PW_SALT, passwordSalt)
                 if (passwordHash.isBlank()) remove(KEY_ADMIN_PW_HASH) else putString(KEY_ADMIN_PW_HASH, passwordHash)
             }
@@ -170,6 +214,7 @@ object GeminiConfig {
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_PROXY_URL)
+            .remove(KEY_MODEL)
             .putBoolean(KEY_AI_ENABLED, true)
             .commit()
     }
@@ -183,6 +228,13 @@ data class ProxyConnectionTestResult(
     val testedUrl: String,
     val latencyMs: Long,
     val message: String,
+)
+
+data class GeminiChatTurn(
+    val role: String, // "user" or "model"
+    val text: String,
+    val imageBase64: String? = null,
+    val imageMimeType: String? = null,
 )
 
 /**
@@ -240,23 +292,73 @@ object GeminiRest {
     }
 
     private fun buildBody(prompt: String, jsonMode: Boolean, maxOutputTokens: Int? = null): String {
-        val part = JSONObject().put("text", prompt)
-        val content = JSONObject().put("parts", JSONArray().put(part))
-        val root = JSONObject().put("contents", JSONArray().put(content))
-        val genConfig = JSONObject()
-        if (maxOutputTokens != null) {
-            genConfig.put("maxOutputTokens", maxOutputTokens)
-        }
-        if (jsonMode) {
+        val schema = if (jsonMode) {
             val props = JSONObject()
             val names = listOf("ar", "en", "fr", "es")
             for (n in names) props.put(n, JSONObject().put("type", "STRING"))
-            val schema = JSONObject()
+            JSONObject()
                 .put("type", "OBJECT")
                 .put("properties", props)
                 .put("required", JSONArray(names))
+        } else null
+        return buildConversationBody(
+            turns = listOf(GeminiChatTurn(role = "user", text = prompt)),
+            systemInstruction = null,
+            responseSchema = schema,
+            maxOutputTokens = maxOutputTokens,
+        )
+    }
+
+    internal fun buildConversationBody(
+        turns: List<GeminiChatTurn>,
+        systemInstruction: String? = null,
+        responseSchema: JSONObject? = null,
+        maxOutputTokens: Int? = null,
+        temperature: Float? = null,
+    ): String {
+        val root = JSONObject()
+        if (!systemInstruction.isNullOrBlank()) {
+            root.put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))),
+            )
+        }
+        val contents = JSONArray()
+        for (turn in turns) {
+            val parts = JSONArray()
+            if (turn.text.isNotBlank()) {
+                parts.put(JSONObject().put("text", turn.text))
+            }
+            if (!turn.imageBase64.isNullOrBlank()) {
+                parts.put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject()
+                            .put("mimeType", turn.imageMimeType ?: "image/jpeg")
+                            .put("data", turn.imageBase64),
+                    ),
+                )
+            }
+            if (parts.length() > 0) {
+                contents.put(
+                    JSONObject()
+                        .put("role", if (turn.role == "model") "model" else "user")
+                        .put("parts", parts),
+                )
+            }
+        }
+        root.put("contents", contents)
+
+        val genConfig = JSONObject()
+        if (temperature != null) {
+            genConfig.put("temperature", temperature.toDouble().coerceIn(0.0, 2.0))
+        }
+        if (maxOutputTokens != null) {
+            genConfig.put("maxOutputTokens", maxOutputTokens)
+        }
+        if (responseSchema != null) {
             genConfig.put("responseMimeType", "application/json")
-            genConfig.put("responseSchema", schema)
+            genConfig.put("responseSchema", responseSchema)
         }
         if (genConfig.length() > 0) {
             root.put("generationConfig", genConfig)
@@ -312,19 +414,23 @@ object GeminiRest {
     /**
      * Sends a lightweight test request with a strict 20-second timeout and reports model name + latency.
      */
-    suspend fun testConnection(proxyUrlInput: String): ProxyConnectionTestResult {
+    suspend fun testConnection(
+        proxyUrlInput: String,
+        modelOverride: String? = null,
+    ): ProxyConnectionTestResult {
+        val activeModel = modelOverride?.trim()?.ifBlank { null } ?: GeminiConfig.resolveModel()
         val validated = GeminiConfig.validateProxyUrl(proxyUrlInput)
         val cleanOverride = validated.getOrElse { err ->
             return ProxyConnectionTestResult(
                 success = false,
-                model = GeminiConfig.MODEL,
+                model = activeModel,
                 testedUrl = proxyUrlInput.trim(),
                 latencyMs = 0L,
                 message = err.localizedMessage ?: "رابط الخادم الوسيط غير صالح.",
             )
         }
         val effectiveProxy = cleanOverride.ifBlank { GeminiConfig.DEFAULT_PROXY_URL }
-        val endpoint = buildEndpointUrl(effectiveProxy, GeminiConfig.MODEL, stream = false)
+        val endpoint = buildEndpointUrl(effectiveProxy, activeModel, stream = false)
         val bodyJson = buildBody(prompt = "Reply with OK", jsonMode = false, maxOutputTokens = 16)
         val startMs = System.currentTimeMillis()
         return try {
@@ -341,7 +447,7 @@ object GeminiRest {
                             throw IllegalStateException(arabicErrorMessage(it.code, raw))
                         }
                         val json = JSONObject(raw)
-                        val modelVersion = json.optString("modelVersion").ifBlank { GeminiConfig.MODEL }
+                        val modelVersion = json.optString("modelVersion").ifBlank { activeModel }
                         val text = extractText(json).trim().take(40).ifBlank { "OK" }
                         modelVersion to text
                     }
@@ -360,10 +466,10 @@ object GeminiRest {
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             ProxyConnectionTestResult(
                 success = false,
-                model = GeminiConfig.MODEL,
+                model = activeModel,
                 testedUrl = endpoint,
                 latencyMs = elapsed,
-                message = "انتهت مهلة اختبار الاتصال (20 ثانية) بدون استجابة.\nالموديل: ${GeminiConfig.MODEL} • الزمن: $elapsed مللي ثانية",
+                message = "انتهت مهلة اختبار الاتصال (20 ثانية) بدون استجابة.\nالموديل: $activeModel • الزمن: $elapsed مللي ثانية",
             )
         } catch (e: CancellationException) {
             throw e
@@ -376,10 +482,10 @@ object GeminiRest {
             }
             ProxyConnectionTestResult(
                 success = false,
-                model = GeminiConfig.MODEL,
+                model = activeModel,
                 testedUrl = endpoint,
                 latencyMs = elapsed,
-                message = "$errMsg\nالموديل: ${GeminiConfig.MODEL} • الزمن: $elapsed مللي ثانية",
+                message = "$errMsg\nالموديل: $activeModel • الزمن: $elapsed مللي ثانية",
             )
         }
     }
@@ -393,9 +499,48 @@ object GeminiRest {
         prompt: String,
         jsonMode: Boolean = false,
         proxyOverride: String? = null,
+        modelOverride: String? = null,
+        temperature: Float? = null,
+        maxOutputTokens: Int? = null,
+    ): Flow<String> {
+        val bodyJson = if (temperature == null) {
+            buildBody(prompt, jsonMode, maxOutputTokens = maxOutputTokens)
+        } else {
+            buildConversationBody(
+                turns = listOf(GeminiChatTurn(role = "user", text = prompt)),
+                maxOutputTokens = maxOutputTokens,
+                temperature = temperature,
+            )
+        }
+        return streamRawBody(bodyJson = bodyJson, proxyOverride = proxyOverride, modelOverride = modelOverride)
+    }
+
+    fun streamConversation(
+        turns: List<GeminiChatTurn>,
+        systemInstruction: String? = null,
+        responseSchema: JSONObject? = null,
+        maxOutputTokens: Int? = null,
+        proxyOverride: String? = null,
+        modelOverride: String? = null,
+        temperature: Float? = null,
+    ): Flow<String> {
+        val bodyJson = buildConversationBody(
+            turns = turns,
+            systemInstruction = systemInstruction,
+            responseSchema = responseSchema,
+            maxOutputTokens = maxOutputTokens,
+            temperature = temperature,
+        )
+        return streamRawBody(bodyJson = bodyJson, proxyOverride = proxyOverride, modelOverride = modelOverride)
+    }
+
+    private fun streamRawBody(
+        bodyJson: String,
+        proxyOverride: String? = null,
+        modelOverride: String? = null,
     ): Flow<String> = flow {
-        val bodyJson = buildBody(prompt, jsonMode)
-        val url = resolveTargetUrl(GeminiConfig.MODEL, stream = true, proxyOverride = proxyOverride)
+        val activeModel = modelOverride?.trim()?.ifBlank { null } ?: GeminiConfig.resolveModel()
+        val url = resolveTargetUrl(activeModel, stream = true, proxyOverride = proxyOverride)
 
         var lastError: Throwable? = null
         val totalAttempts = 1 + MAX_RETRYABLE_RETRIES
@@ -522,11 +667,140 @@ object GeminiRest {
         )
     }.flowOn(Dispatchers.IO)
 
-    suspend fun generate(prompt: String, jsonMode: Boolean = false): GeminiTextResponse {
+    suspend fun generate(
+        prompt: String,
+        jsonMode: Boolean = false,
+        modelOverride: String? = null,
+        temperature: Float? = null,
+    ): GeminiTextResponse {
         val sb = StringBuilder()
-        stream(prompt = prompt, jsonMode = jsonMode).collect { chunk ->
+        stream(
+            prompt = prompt,
+            jsonMode = jsonMode,
+            modelOverride = modelOverride,
+            temperature = temperature,
+        ).collect { chunk ->
             sb.append(chunk)
         }
         return GeminiTextResponse(sb.toString())
+    }
+
+    suspend fun generateWithSchema(
+        prompt: String,
+        responseSchema: JSONObject,
+        systemInstruction: String? = null,
+        modelOverride: String? = null,
+        temperature: Float? = null,
+    ): GeminiTextResponse {
+        val sb = StringBuilder()
+        streamConversation(
+            turns = listOf(GeminiChatTurn(role = "user", text = prompt)),
+            systemInstruction = systemInstruction,
+            responseSchema = responseSchema,
+            modelOverride = modelOverride,
+            temperature = temperature,
+        ).collect { chunk ->
+            sb.append(chunk)
+        }
+        return GeminiTextResponse(sb.toString())
+    }
+
+    fun streamConversationText(
+        turns: List<GeminiChatTurn>,
+        systemInstruction: String? = null,
+        modelOverride: String? = null,
+        temperature: Float? = null,
+        maxOutputTokens: Int? = null,
+    ): Flow<String> = streamConversation(
+        turns = turns,
+        systemInstruction = systemInstruction,
+        modelOverride = modelOverride,
+        temperature = temperature,
+        maxOutputTokens = maxOutputTokens,
+    )
+
+    /**
+     * Attempts to generate square icon PNG variations through the Gemini proxy image model.
+     * Falls back cleanly to empty list if offline or if the upstream proxy model doesn't return images.
+     */
+    suspend fun generateIconImagesViaProxy(
+        appName: String,
+        stylePrompt: String,
+        style: com.example.data.model.AiIconStyle,
+        primaryColorHex: String?,
+        count: Int = 4,
+        proxyOverride: String? = null,
+    ): List<String> = coroutineScope {
+        if (!GeminiConfig.isAiEnabled()) return@coroutineScope emptyList()
+        val endpoint = runCatching {
+            resolveTargetUrl("gemini-2.0-flash-preview-image-generation", stream = false, proxyOverride = proxyOverride)
+        }.getOrNull() ?: return@coroutineScope emptyList()
+
+        val styleDesc = when (style) {
+            com.example.data.model.AiIconStyle.GRADIENT -> "modern smooth vibrant gradient badge, clean centered vector symbol, glossy light accent"
+            com.example.data.model.AiIconStyle.THREE_D -> "tactile 3D extruded geometric emblem, soft studio depth and highlights, modern app icon"
+            com.example.data.model.AiIconStyle.MINIMAL -> "ultra clean minimalist geometric logo mark, crisp lines, high contrast balanced negative space"
+            com.example.data.model.AiIconStyle.FLAT -> "bold flat material design icon, solid shapes, crisp color blocking, sharp edges"
+            com.example.data.model.AiIconStyle.NEON -> "dark background with luminous glowing neon outline emblem, cyberpunk vibrant light"
+            com.example.data.model.AiIconStyle.GLASS -> "frosted glassmorphism translucent floating emblem over rich colored gradient"
+        }
+        val colorDesc = primaryColorHex?.takeIf { it.isNotBlank() && it != "AUTO" }
+            ?.let { "Primary brand color palette centered around $it." }
+            ?: "Harmonious modern color palette suited to the app purpose."
+
+        val variantAngles = listOf(
+            "Variant 1: centered iconic symbol, bold clean silhouette",
+            "Variant 2: dynamic geometric emblem with subtle depth",
+            "Variant 3: emblem integrating subtle monogram feel with balanced padding",
+            "Variant 4: sleek minimalist floating badge symbol",
+        ).take(count.coerceIn(1, 4))
+
+        val deferred = variantAngles.map { variantNote ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    withTimeout(22_000L) {
+                        val fullPrompt = "Design a 1:1 square mobile app icon (no text clutter, centered artwork with safe margins for adaptive mask) for \"$appName\". Style: $styleDesc. $colorDesc ${stylePrompt.take(300)}. $variantNote"
+                        val body = JSONObject().apply {
+                            put(
+                                "contents",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("role", "user")
+                                        .put("parts", JSONArray().put(JSONObject().put("text", fullPrompt))),
+                                ),
+                            )
+                            put(
+                                "generationConfig",
+                                JSONObject().put("responseModalities", JSONArray(listOf("IMAGE", "TEXT"))),
+                            )
+                        }.toString()
+                        val req = Request.Builder()
+                            .url(endpoint)
+                            .post(body.toRequestBody(JSON_TYPE))
+                            .build()
+                        val resp = testClient.newCall(req).awaitResponse()
+                        resp.use {
+                            if (!it.isSuccessful) return@withTimeout null
+                            val raw = it.body?.string().orEmpty()
+                            val json = JSONObject(raw)
+                            val parts = json.optJSONArray("candidates")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                                ?: return@withTimeout null
+                            for (i in 0 until parts.length()) {
+                                val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                                val b64 = inline.optString("data").trim()
+                                if (b64.isNotBlank()) {
+                                    return@withTimeout AiIconRenderer.cropSquareAndResize1024Base64(b64)
+                                }
+                            }
+                            null
+                        }
+                    }
+                }.getOrNull()
+            }
+        }
+        deferred.awaitAll().filterNotNull()
     }
 }

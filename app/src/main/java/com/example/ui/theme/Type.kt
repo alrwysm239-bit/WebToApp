@@ -72,7 +72,7 @@ val WebForgeTypography = Typography(
     bodyMedium = TextStyle(
         fontFamily = CairoFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.5.sp,
+        fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     bodySmall = TextStyle(
@@ -96,7 +96,7 @@ val WebForgeTypography = Typography(
     labelSmall = TextStyle(
         fontFamily = CairoFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
     ),
 )

@@ -67,11 +67,27 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.runtime.mutableIntStateOf
 import com.example.ai.AiQuickAction
 import com.example.data.model.AiChatMessage
+import com.example.data.model.AiChatMode
+import com.example.data.model.AiCodeReviewResult
+import com.example.data.model.AiFilePatch
+import com.example.data.model.AiIconStyle
+import com.example.data.model.AiIdentitySuggestion
 import com.example.data.model.AiTaskState
+import com.example.data.model.AppExportConfig
 import com.example.data.model.DiffType
+import com.example.data.model.PendingVisionAttachment
 import com.example.data.model.ProjectAsset
+import com.example.data.model.SubdomainCheckResult
 import com.example.data.model.TemplateItem
 import com.example.domain.CodeLinterAndAudit
 import com.example.domain.TemplateCatalog
@@ -479,26 +495,71 @@ fun UrlGithubImportDialog(
 fun GeminiAiStudioSheet(
     initialPrompt: String?,
     initialMobileAppMode: Boolean = true,
+    projectName: String,
+    appConfig: AppExportConfig,
     currentCode: String,
     aiTaskState: AiTaskState,
     chatHistory: List<AiChatMessage>,
+    pendingVisionAttachment: PendingVisionAttachment?,
+    aiIdentitySuggestion: AiIdentitySuggestion?,
+    isGeneratingIdentity: Boolean,
+    isGeneratingAiIcon: Boolean,
+    aiGeneratedIconPreviewBase64: String?,
+    aiIconOptions: List<String> = emptyList(),
+    selectedAiIconIndex: Int = 0,
+    canUndoWebsiteCustomize: Boolean = false,
+    subdomainChecks: Map<String, SubdomainCheckResult> = emptyMap(),
+    isCheckingSubdomains: Boolean = false,
+    aiCodeReviewResult: AiCodeReviewResult? = null,
+    isRunningAiReview: Boolean = false,
+    generatedMarketingCopy: String? = null,
+    generatedLegalHtml: String? = null,
     isOffline: Boolean,
     isRtl: Boolean,
     onGenerateSite: (prompt: String, mobileAppMode: Boolean) -> Unit,
     onQuickAction: (AiQuickAction) -> Unit,
-    onSendChat: (String) -> Unit,
+    onPickVisionImage: () -> Unit,
+    onClearVisionImage: () -> Unit,
+    onSendChat: (String, AiChatMode) -> Unit,
+    onClearChat: () -> Unit,
+    onAutoDetectIdentity: () -> Unit,
+    onSuggestIdentityWithAi: (String) -> Unit,
+    onPinIdentityItem: (Int) -> Unit = {},
+    onAutoPickEverything: () -> Unit = {},
+    onGenerateSuffixPackage: () -> Unit = {},
+    onApplyIdentity: (name: String, packageName: String, domain: String, colorHex: String, updateHtml: Boolean) -> Unit,
+    onGenerateAiIcon: (stylePrompt: String) -> Unit,
+    onGenerateFourIcons: (AiIconStyle, String?, String) -> Unit = { _, _, p -> onGenerateAiIcon(p) },
+    onSelectAiIconOption: (Int) -> Unit = {},
+    onApplyAiIcon: () -> Unit,
+    onExportFullIconPack: () -> Unit = {},
+    onApplyFullWebsiteProps: (String, String, String, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onUndoWebsiteCustomize: () -> Unit = {},
+    onCheckSubdomains: (List<String>) -> Unit = {},
+    onCustomizeWebsiteWithAi: (siteName: String, domain: String, colorHex: String, notes: String) -> Unit,
     onApplyProposedCode: (String) -> Unit,
     onApplyAndPreview: (String) -> Unit,
     onApplyAndBuildApk: (String) -> Unit,
+    onApplyFilePatches: (List<AiFilePatch>) -> Unit = {},
+    onRunDeepReview: (Boolean) -> Unit = {},
+    onGeneratePage: (String) -> Unit = {},
+    onPickScreenshotToHtml: () -> Unit = {},
+    onGenerateMarketingCopy: (String) -> Unit = {},
+    onGenerateMultiLangLegal: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onAddLegalPageToAssets: (String, String) -> Unit = { _, _ -> },
+    onOpenFullGeminiChat: () -> Unit = {},
+    onOpenOfflineHistory: () -> Unit = {},
+    onStopAi: () -> Unit = {},
     onRetryLastAction: () -> Unit,
     onDiscardTask: () -> Unit,
+    onCopiedFeedback: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Build, 1=Chat+Vision, 2=Smart 14, 3=Identity+Icon+Domain, 4=Pro AI
     var sitePrompt by remember(initialPrompt) { mutableStateOf(initialPrompt.orEmpty()) }
     var isMobileAppMode by remember(initialMobileAppMode) { mutableStateOf(initialMobileAppMode) }
-    var chatInput by remember { mutableStateOf("") }
 
     val ideaPresets = remember(isRtl) {
         if (isRtl) {
@@ -542,118 +603,254 @@ fun GeminiAiStudioSheet(
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isRtl) "استوديو Gemini لصناعة تطبيقات ومواقع HTML" else strings.aiStudioTitle,
+                        text = if (isRtl) "استوديو Gemini المتكامل للذكاء الاصطناعي" else "Full Gemini AI Studio",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = if (isRtl) "اكتب فكرتك وسيبني Gemini كود HTML5 تفاعلي جاهز للمعاينة والتحويل إلى APK أو موقع" else "Describe your app or site — Gemini builds live interactive HTML5 ready for preview or APK",
+                        text = if (isRtl) "بناء، دردشة حرة، فحص صور المشاكل، توليد اسم وباكج وأيقونة ودومين" else "Build, ask anything, screenshot debugging, AI brand/icon/domain",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                IconButton(
+                    onClick = onOpenOfflineHistory,
+                    modifier = Modifier.testTag("ai_studio_offline_history_btn"),
+                ) {
+                    Icon(Icons.Rounded.History, if (isRtl) "سجل الأوفلاين" else "Offline History", tint = ext.accent)
+                }
             }
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedGlowButton(
+                text = if (isRtl) "فتح دردشة Gemini بملء الشاشة ✨" else "Open Fullscreen Gemini Chat ✨",
+                icon = Icons.Rounded.OpenInFull,
+                onClick = onOpenFullGeminiChat,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "ai_open_fullscreen_chat_btn",
+            )
             Spacer(Modifier.height(10.dp))
 
             if (isOffline) {
-                Text(strings.offlineDeployBlocked, color = ext.warning, style = MaterialTheme.typography.bodySmall)
+                Text(strings.offlineAiDisabledMsg, color = ext.warning, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(8.dp))
             }
 
-            // Build Mode Selector: Interactive HTML5 App vs Responsive Website
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = isMobileAppMode,
-                    onClick = { isMobileAppMode = true },
-                    leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, null, modifier = Modifier.size(16.dp)) },
-                    label = { Text(if (isRtl) "تطبيق جوال HTML5" else "Mobile HTML5 App") },
-                    modifier = Modifier.testTag("ai_mode_app_chip"),
-                )
-                FilterChip(
-                    selected = !isMobileAppMode,
-                    onClick = { isMobileAppMode = false },
-                    leadingIcon = { Icon(Icons.Rounded.Language, null, modifier = Modifier.size(16.dp)) },
-                    label = { Text(if (isRtl) "موقع ويب متكامل" else "Responsive Website") },
-                    modifier = Modifier.testTag("ai_mode_website_chip"),
-                )
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            // 1-Tap Prompt Presets
+            // 5-Tab Studio Bar
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ideaPresets.forEach { (title, fullPrompt) ->
-                    FilterChip(
-                        selected = sitePrompt == fullPrompt,
-                        onClick = { sitePrompt = fullPrompt },
-                        label = { Text(title) },
+                FilterChip(
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp)) },
+                    label = { Text(if (isRtl) "بناء" else "Build") },
+                    modifier = Modifier.testTag("ai_tab_build"),
+                )
+                FilterChip(
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    leadingIcon = { Icon(Icons.Rounded.Chat, null, Modifier.size(16.dp)) },
+                    label = { Text(if (isRtl) "دردشة وصور" else "Chat & Vision") },
+                    modifier = Modifier.testTag("ai_tab_chat"),
+                )
+                FilterChip(
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, null, Modifier.size(16.dp)) },
+                    label = { Text(if (isRtl) "ميزات ذكية (14)" else "Smart (14)") },
+                    modifier = Modifier.testTag("ai_tab_features"),
+                )
+                FilterChip(
+                    selected = activeTab == 3,
+                    onClick = { activeTab = 3 },
+                    leadingIcon = { Icon(Icons.Rounded.Brush, null, Modifier.size(16.dp)) },
+                    label = { Text(if (isRtl) "الهوية والأيقونة والدومين" else "Brand, Icon & Domain") },
+                    modifier = Modifier.testTag("ai_tab_identity"),
+                )
+                FilterChip(
+                    selected = activeTab == 4,
+                    onClick = { activeTab = 4 },
+                    leadingIcon = { Icon(Icons.Rounded.Build, null, Modifier.size(16.dp)) },
+                    label = { Text(if (isRtl) "أدوات متقدمة" else "Pro AI Tools") },
+                    modifier = Modifier.testTag("ai_tab_pro_tools"),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            when (activeTab) {
+                0 -> {
+                    // Build Mode Selector: Interactive HTML5 App vs Responsive Website
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = isMobileAppMode,
+                            onClick = { isMobileAppMode = true },
+                            leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(if (isRtl) "تطبيق جوال HTML5" else "Mobile HTML5 App") },
+                            modifier = Modifier.testTag("ai_mode_app_chip"),
+                        )
+                        FilterChip(
+                            selected = !isMobileAppMode,
+                            onClick = { isMobileAppMode = false },
+                            leadingIcon = { Icon(Icons.Rounded.Language, null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(if (isRtl) "موقع ويب متكامل" else "Responsive Website") },
+                            modifier = Modifier.testTag("ai_mode_website_chip"),
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ideaPresets.forEach { (title, fullPrompt) ->
+                            FilterChip(
+                                selected = sitePrompt == fullPrompt,
+                                onClick = { sitePrompt = fullPrompt },
+                                label = { Text(title) },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = sitePrompt,
+                        onValueChange = { sitePrompt = it },
+                        label = { Text(strings.aiGenerateHint) },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("ai_site_prompt_input"),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GradientButton(
+                        text = if (isOffline) {
+                            if (isRtl) "جدولة التوليد للعمل أوفلاين ⏱" else "Queue AI Build for Offline Sync ⏱"
+                        } else if (isRtl) {
+                            if (isMobileAppMode) "صناعة التطبيق الآن بذكاء Gemini ✨" else "إنشاء الموقع الآن بذكاء Gemini ✨"
+                        } else {
+                            if (isMobileAppMode) "Build HTML5 App with Gemini ✨" else "Build Website with Gemini ✨"
+                        },
+                        icon = Icons.Rounded.AutoAwesome,
+                        enabled = sitePrompt.isNotBlank() && aiTaskState !is AiTaskState.Loading && aiTaskState !is AiTaskState.Streaming,
+                        onClick = { onGenerateSite(sitePrompt, isMobileAppMode) },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "ai_generate_site_button",
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (isRtl) "أوامر سريعة:" else "Quick Actions:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val actions = listOf(
+                            AiQuickAction.FIX_BUGS to (if (isRtl) "إصلاح الأخطاء" else "Fix Bugs"),
+                            AiQuickAction.MAKE_RESPONSIVE to (if (isRtl) "تحسين التجاوب" else "Responsive"),
+                            AiQuickAction.CONVERT_RTL_ARABIC to (if (isRtl) "تحويل لعربي RTL" else "Arabic RTL"),
+                            AiQuickAction.ADD_DARK_MODE to (if (isRtl) "الوضع الداكن" else "Dark Mode"),
+                            AiQuickAction.ADD_BOTTOM_NAV to (if (isRtl) "شريط تنقل سفلي" else "Bottom Nav"),
+                            AiQuickAction.OPTIMIZE_SEO_SPEED to (if (isRtl) "تحسين SEO" else "SEO & Speed"),
+                        )
+                        actions.forEach { (action, label) ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onQuickAction(action) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+                1 -> {
+                    AiChatAndVisionSection(
+                        chatHistory = chatHistory,
+                        aiTaskState = aiTaskState,
+                        pendingAttachment = pendingVisionAttachment,
+                        isOffline = isOffline,
+                        isRtl = isRtl,
+                        onPickVisionImage = onPickVisionImage,
+                        onClearVisionImage = onClearVisionImage,
+                        onSendChat = onSendChat,
+                        onClearChat = onClearChat,
+                        onApplyProposedCode = onApplyProposedCode,
+                        onApplyAndPreview = onApplyAndPreview,
+                        onCopiedFeedback = onCopiedFeedback,
                     )
                 }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Prompt-to-App / Website Generator
-            OutlinedTextField(
-                value = sitePrompt,
-                onValueChange = { sitePrompt = it },
-                label = { Text(strings.aiGenerateHint) },
-                maxLines = 4,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().testTag("ai_site_prompt_input"),
-            )
-            Spacer(Modifier.height(8.dp))
-            GradientButton(
-                text = if (isRtl) {
-                    if (isMobileAppMode) "صناعة التطبيق الآن بذكاء Gemini ✨" else "إنشاء الموقع الآن بذكاء Gemini ✨"
-                } else {
-                    if (isMobileAppMode) "Build HTML5 App with Gemini ✨" else "Build Website with Gemini ✨"
-                },
-                icon = Icons.Rounded.AutoAwesome,
-                enabled = !isOffline && sitePrompt.isNotBlank() && aiTaskState !is AiTaskState.Loading && aiTaskState !is AiTaskState.Streaming,
-                onClick = { onGenerateSite(sitePrompt, isMobileAppMode) },
-                modifier = Modifier.fillMaxWidth(),
-                testTag = "ai_generate_site_button",
-            )
-
-            Spacer(Modifier.height(14.dp))
-
-            // 8 Quick AI Actions
-            Text(
-                text = if (isRtl) "أوامر ذكية سريعة على الكود الحالي" else "Quick AI Code Actions",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val actions = listOf(
-                    AiQuickAction.FIX_BUGS to (if (isRtl) "إصلاح الأخطاء" else "Fix Bugs"),
-                    AiQuickAction.MAKE_RESPONSIVE to (if (isRtl) "تحسين التجاوب" else "Responsive"),
-                    AiQuickAction.CONVERT_RTL_ARABIC to (if (isRtl) "تحويل لعربي RTL" else "Arabic RTL"),
-                    AiQuickAction.ADD_DARK_MODE to (if (isRtl) "إضافة الوضع الداكن" else "Dark Mode"),
-                    AiQuickAction.TRANSLATE_EN_AR to (if (isRtl) "ترجمة الصفحة" else "Translate"),
-                    AiQuickAction.OPTIMIZE_SEO_SPEED to (if (isRtl) "تحسين SEO والسرعة" else "SEO & Speed"),
-                    AiQuickAction.EXPLAIN_CODE to (if (isRtl) "شرح الكود" else "Explain Code"),
-                    AiQuickAction.SUGGEST_BRAND to (if (isRtl) "اقتراح اسم وألوان" else "Brand & Colors"),
-                )
-                actions.forEach { (action, label) ->
-                    FilterChip(
-                        selected = false,
-                        onClick = { if (!isOffline) onQuickAction(action) },
-                        label = { Text(label) },
+                2 -> {
+                    AiSmartFeaturesSection(
+                        isOffline = isOffline,
+                        isRtl = isRtl,
+                        isBusy = aiTaskState is AiTaskState.Loading || aiTaskState is AiTaskState.Streaming,
+                        onQuickAction = onQuickAction,
+                    )
+                }
+                3 -> {
+                    AiIdentityIconDomainSection(
+                        projectName = projectName,
+                        appConfig = appConfig,
+                        currentCode = currentCode,
+                        identitySuggestion = aiIdentitySuggestion,
+                        isGeneratingIdentity = isGeneratingIdentity,
+                        isGeneratingIcon = isGeneratingAiIcon,
+                        aiGeneratedIconBase64 = aiGeneratedIconPreviewBase64,
+                        aiIconOptions = aiIconOptions,
+                        selectedAiIconIndex = selectedAiIconIndex,
+                        canUndoWebsiteCustomize = canUndoWebsiteCustomize,
+                        subdomainChecks = subdomainChecks,
+                        isCheckingSubdomains = isCheckingSubdomains,
+                        isOffline = isOffline,
+                        isRtl = isRtl,
+                        onAutoDetectIdentity = onAutoDetectIdentity,
+                        onSuggestIdentityWithAi = onSuggestIdentityWithAi,
+                        onPinIdentityItem = onPinIdentityItem,
+                        onAutoPickEverything = onAutoPickEverything,
+                        onGenerateSuffixPackage = onGenerateSuffixPackage,
+                        onApplyIdentity = onApplyIdentity,
+                        onGenerateAiIcon = onGenerateAiIcon,
+                        onGenerateFourIcons = onGenerateFourIcons,
+                        onSelectAiIconOption = onSelectAiIconOption,
+                        onApplyAiIcon = onApplyAiIcon,
+                        onExportFullIconPack = onExportFullIconPack,
+                        onApplyFullWebsiteProps = onApplyFullWebsiteProps,
+                        onUndoWebsiteCustomize = onUndoWebsiteCustomize,
+                        onCheckSubdomains = onCheckSubdomains,
+                        onCustomizeWebsiteWithAi = onCustomizeWebsiteWithAi,
+                        onCopiedFeedback = onCopiedFeedback,
+                    )
+                }
+                else -> {
+                    AiProToolsSection(
+                        appName = appConfig.appName.ifBlank { projectName },
+                        aiCodeReviewResult = aiCodeReviewResult,
+                        isRunningAiReview = isRunningAiReview,
+                        generatedMarketingCopy = generatedMarketingCopy,
+                        generatedLegalHtml = generatedLegalHtml,
+                        isOffline = isOffline,
+                        isRtl = isRtl,
+                        onRunDeepReview = onRunDeepReview,
+                        onApplyFixedHtml = onApplyProposedCode,
+                        onGeneratePage = onGeneratePage,
+                        onPickScreenshotToHtml = onPickScreenshotToHtml,
+                        onGenerateMarketingCopy = onGenerateMarketingCopy,
+                        onGenerateMultiLangLegal = onGenerateMultiLangLegal,
+                        onAddLegalPageToAssets = onAddLegalPageToAssets,
+                        onCopiedFeedback = onCopiedFeedback,
                     )
                 }
             }
 
             Spacer(Modifier.height(12.dp))
 
-            // AI Task Output & Instant Preview / APK Pipeline
+            // Unified AI Task Output & Instant Preview / APK Pipeline
             when (aiTaskState) {
                 AiTaskState.Idle -> Unit
                 AiTaskState.Loading -> {
@@ -664,23 +861,37 @@ fun GeminiAiStudioSheet(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), color = ext.accent)
                         Spacer(Modifier.width(10.dp))
-                        Text(if (isRtl) "Gemini يقوم بكتابة التطبيق..." else "Gemini is coding...")
+                        Text(if (isRtl) "Gemini يعمل الآن..." else "Gemini is working...")
+                        Spacer(Modifier.width(10.dp))
+                        TextButton(onClick = onStopAi) {
+                            Icon(Icons.Rounded.Stop, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isRtl) "إيقاف" else "Stop", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
                 is AiTaskState.Streaming -> {
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.background,
-                            border = BorderStroke(1.dp, ext.accent),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
-                        ) {
-                            Text(
-                                text = aiTaskState.text.takeLast(1800),
-                                style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp, color = ext.accent),
-                                modifier = Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(1.dp, ext.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                            ) {
+                                Text(
+                                    text = aiTaskState.text.takeLast(1800),
+                                    style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp, color = ext.accent),
+                                    modifier = Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
+                                )
+                            }
                         }
+                        OutlinedGlowButton(
+                            text = if (isRtl) "إيقاف التوليد ⏹" else "Stop Generation ⏹",
+                            icon = Icons.Rounded.Stop,
+                            onClick = onStopAi,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
                 is AiTaskState.Error -> {
@@ -721,6 +932,15 @@ fun GeminiAiStudioSheet(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(aiTaskState.text, style = MaterialTheme.typography.bodySmall, color = ext.success, fontWeight = FontWeight.SemiBold)
+                            if (aiTaskState.filePatches.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedGlowButton(
+                                    text = if (isRtl) "تطبيق ${aiTaskState.filePatches.size} ملف ✓" else "Apply ${aiTaskState.filePatches.size} File Patch(es) ✓",
+                                    icon = Icons.Rounded.Check,
+                                    onClick = { onApplyFilePatches(aiTaskState.filePatches) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                             val proposed = aiTaskState.proposedCode
                             if (proposed != null) {
                                 Spacer(Modifier.height(8.dp))
@@ -765,56 +985,6 @@ fun GeminiAiStudioSheet(
                 }
             }
 
-            // Interactive Project AI Chat History
-            if (chatHistory.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                chatHistory.takeLast(6).forEach { msg ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (msg.isUser) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.background,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = (if (msg.isUser) "You: " else "Gemini: ") + msg.text,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (msg.proposedCode != null && !msg.isApplied) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { onApplyAndPreview(msg.proposedCode) }) {
-                                        Text(if (isRtl) "معاينة ▶" else "Preview ▶", color = ext.success)
-                                    }
-                                    TextButton(onClick = { onApplyProposedCode(msg.proposedCode) }) {
-                                        Text(strings.aiApplyDiff, color = ext.accent)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = chatInput,
-                    onValueChange = { chatInput = it },
-                    label = { Text(if (isRtl) "اطلب ميزة جديدة أو تعديلاً من Gemini..." else "Ask Gemini or request a new feature...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = {
-                        if (chatInput.isNotBlank() && !isOffline) {
-                            onSendChat(chatInput)
-                            chatInput = ""
-                        }
-                    },
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, "Send", tint = ext.accent)
-                }
-            }
             Spacer(Modifier.height(24.dp))
         }
     }

@@ -10,6 +10,7 @@ import com.example.data.model.AppSourceMode
 import com.example.domain.ZipArchiveManager
 import com.example.domain.apk.OnDeviceApkBuilder
 import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -62,7 +63,7 @@ class ExampleRobolectricTest {
         assertEquals("https://custom-proxy.example.workers.dev", GeminiConfig.resolveProxyUrl(context))
 
         assertEquals(
-            "https://custom-proxy.example.workers.dev/v1beta/models/gemini-2.5-flash:generateContent",
+            "https://custom-proxy.example.workers.dev/v1beta/models/gemini-3.7-flash:generateContent",
             com.example.ai.GeminiRest.buildEndpointUrl(
                 GeminiConfig.resolveProxyUrl(context),
                 GeminiConfig.MODEL,
@@ -70,7 +71,7 @@ class ExampleRobolectricTest {
             ),
         )
         assertEquals(
-            "https://custom-proxy.example.workers.dev/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+            "https://custom-proxy.example.workers.dev/v1beta/models/gemini-3.7-flash:streamGenerateContent?alt=sse",
             com.example.ai.GeminiRest.buildEndpointUrl(
                 GeminiConfig.resolveProxyUrl(context),
                 GeminiConfig.MODEL,
@@ -183,5 +184,92 @@ class ExampleRobolectricTest {
         val headPart = indexHtml.substring(0, headEnd)
         assertTrue(headPart.contains("manifest.webmanifest"))
         assertTrue(headPart.contains("serviceWorker.register"))
+    }
+
+    @Test
+    fun `aiIconRenderer generates 4 offline icons across all 6 styles adaptive foreground and all sizes`() {
+        com.example.data.model.AiIconStyle.entries.forEach { style ->
+            val options = com.example.ai.AiIconRenderer.generateOfflineFallbackIcons(
+                appName = "متجر النور",
+                style = style,
+                primaryColorHex = "#5B3DF5",
+                count = 4,
+            )
+            assertEquals("Expected 4 icon options for ${style.name}", 4, options.size)
+            assertTrue(options.all { it.isNotBlank() })
+        }
+
+        val sample = com.example.ai.AiIconRenderer.generateOfflineFallbackIcons(
+            appName = "WebForge",
+            style = com.example.data.model.AiIconStyle.GRADIENT,
+        ).first()
+        val adaptive = com.example.ai.AiIconRenderer.renderAdaptiveForegroundPngBytes(sample, 512)
+        assertTrue(adaptive != null && adaptive.isNotEmpty())
+
+        val allSizes = com.example.ai.AiIconRenderer.exportAllIconSizes(sample)
+        listOf(
+            "mdpi",
+            "hdpi",
+            "xhdpi",
+            "xxhdpi",
+            "xxxhdpi",
+            "play_512",
+            "pwa_192",
+            "pwa_512",
+            "favicon_32",
+            "favicon_64",
+            "adaptive_foreground_1024",
+            "master_1024",
+        ).forEach { key ->
+            assertTrue("Missing size key $key", allSizes[key]?.isNotEmpty() == true)
+        }
+
+        val bigBitmap = android.graphics.Bitmap.createBitmap(1600, 1200, android.graphics.Bitmap.Config.ARGB_8888)
+        val encodedVision = com.example.ai.AiIconRenderer.encodeBitmapForVision(bigBitmap)
+        bigBitmap.recycle()
+        assertTrue(encodedVision != null)
+        val decodedBytes = android.util.Base64.decode(encodedVision!!.base64, android.util.Base64.DEFAULT)
+        assertTrue(decodedBytes.size <= com.example.ai.AiIconRenderer.MAX_VISION_BYTES)
+    }
+
+    @Test
+    fun `room aiChatRepository creates conversations persists patches updates text and cascades delete`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.local.WebForgeDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        try {
+            val dao = db.aiChatDao()
+            val repo = com.example.data.local.AiChatRepository(dao)
+
+            val convId = repo.createConversation("اختبار جيميني")
+            val userMsgId = repo.appendMessage(
+                conversationId = convId,
+                msg = com.example.data.model.AiChatMessage(isUser = true, text = "عدّل ملف CSS"),
+            )
+            val assistantMsgId = repo.appendMessage(
+                conversationId = convId,
+                msg = com.example.data.model.AiChatMessage(
+                    isUser = false,
+                    text = "تم التحديث",
+                    proposedCode = "<html><body>OK</body></html>",
+                    filePatches = listOf(com.example.data.model.AiFilePatch("styles/main.css", "body{color:#fff}")),
+                ),
+            )
+            assertTrue(userMsgId > 0L && assistantMsgId > 0L)
+
+            repo.updateMessageText(userMsgId, "عدّل ملفات CSS و HTML")
+            val observed = repo.observeMessages(convId).first()
+            assertEquals(2, observed.size)
+            assertEquals("عدّل ملفات CSS و HTML", observed[0].text)
+            assertEquals("styles/main.css", observed[1].filePatches.firstOrNull()?.path)
+            assertEquals("body{color:#fff}", observed[1].filePatches.firstOrNull()?.content)
+
+            repo.deleteConversation(convId)
+            assertTrue(dao.getMessagesOnce(convId).isEmpty())
+        } finally {
+            db.close()
+        }
     }
 }

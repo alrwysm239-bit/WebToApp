@@ -51,7 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ai.GeminiConfig
 import com.example.ai.configureAppCheck
+import com.example.data.model.AppLanguage
 import com.example.ui.WebForgeApp
+import com.example.ui.i18n.stringsFor
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.WebForgeTheme
 import java.io.PrintWriter
@@ -105,12 +107,17 @@ class MainActivity : ComponentActivity() {
             // Safe fallback if storage is temporarily unavailable
         }
 
+        val crashLang = AppLanguage.fromSystemLocale()
+        val crashStrings = stringsFor(this, crashLang)
+
         enableEdgeToEdge()
         setContent {
             var crashReport by remember { mutableStateOf(initialCrashReport) }
             if (crashReport != null) {
                 CrashReportScreen(
                     stackTrace = crashReport.orEmpty(),
+                    strings = crashStrings,
+                    isRtl = crashLang.isRtl,
                     onRestartApp = {
                         prefs.edit().remove(KEY_LAST_CRASH_TRACE).commit()
                         crashReport = null
@@ -131,13 +138,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun CrashReportScreen(
     stackTrace: String,
+    strings: com.example.ui.i18n.WebForgeStrings,
+    isRtl: Boolean,
     onRestartApp: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
 
     WebForgeTheme {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        CompositionLocalProvider(
+            LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+        ) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background,
@@ -152,13 +163,13 @@ private fun CrashReportScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Rounded.BugReport,
-                            contentDescription = "تقرير الخطأ",
+                            contentDescription = strings.crashReportTitle,
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(28.dp),
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "تقرير الخطأ",
+                            text = strings.crashReportTitle,
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.error,
@@ -166,7 +177,7 @@ private fun CrashReportScreen(
                     }
 
                     Text(
-                        text = "تعرض التطبيق لخطأ غير متوقع في الجلسة السابقة. يمكنك نسخ التقرير أدناه وإرساله أو الضغط على إعادة التشغيل.",
+                        text = strings.crashReportSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -185,7 +196,7 @@ private fun CrashReportScreen(
                                     text = stackTrace,
                                     style = TextStyle(
                                         fontFamily = MonoFontFamily,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     ),
                                     modifier = Modifier
@@ -200,7 +211,7 @@ private fun CrashReportScreen(
 
                     if (copied) {
                         Text(
-                            text = "تم نسخ تقرير الخطأ إلى الحافظة ✓",
+                            text = strings.crashCopiedMsg,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
@@ -223,7 +234,7 @@ private fun CrashReportScreen(
                         ) {
                             Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("نسخ")
+                            Text(strings.copyCode)
                         }
 
                         Button(
@@ -235,7 +246,7 @@ private fun CrashReportScreen(
                         ) {
                             Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("إعادة التشغيل")
+                            Text(strings.restartAppAction)
                         }
                     }
                 }

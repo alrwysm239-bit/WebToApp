@@ -56,10 +56,8 @@ import com.example.ui.theme.WebForgeSuccess
 import kotlinx.coroutines.launch
 
 private data class OnboardingSlide(
-    val titleAr: String,
-    val titleEn: String,
-    val descAr: String,
-    val descEn: String,
+    val title: String,
+    val desc: String,
     val icon: ImageVector,
     val accent: Color,
 )
@@ -76,28 +74,28 @@ fun OnboardingScreen(
 
     val slides = listOf(
         OnboardingSlide(
-            titleAr = "استوديو HTML المتكامل",
-            titleEn = "All-in-One HTML Studio",
-            descAr = "اكتب أو الصق كود HTML أو ارفع مشروع ZIP أو استورده من GitHub مع محرر ملون، Emmet، وفحص أخطاء فوري.",
-            descEn = "Write, paste, upload ZIP, or import GitHub repos with syntax highlighting, Emmet, and live linting.",
+            title = strings.onboardingSlide1Title,
+            desc = strings.onboardingSlide1Desc,
             icon = Icons.Rounded.Code,
             accent = WebForgeAccent,
         ),
         OnboardingSlide(
-            titleAr = "معاينة ذكية ومساعد Gemini AI",
-            titleEn = "Live Preview & Gemini AI",
-            descAr = "أنشئ مواقع كاملة من وصف نصي وعدّلها بالذكاء الاصطناعي مع معاينة الفروقات وإطارات الهاتف والتابلت والكمبيوتر.",
-            descEn = "Generate sites from prompts, review AI code diffs, and test interactively across Phone, Tablet, and PC frames.",
+            title = strings.onboardingSlide2Title,
+            desc = strings.onboardingSlide2Desc,
             icon = Icons.Rounded.AutoAwesome,
             accent = WebForgePrimary,
         ),
         OnboardingSlide(
-            titleAr = "انشر موقعك وحوّله إلى تطبيق",
-            titleEn = "Publish Website & Convert to App",
-            descAr = "انشر مباشرة على GitHub Pages وNetlify وVercel وCloudflare وFirebase، أو صدّر تطبيق Android وPWA وحزمة المتجر.",
-            descEn = "Deploy to 5 cloud hosts with QR sharing, or export Capacitor Android/iOS, Electron, PWA, and Store Packs.",
+            title = strings.onboardingSlide3Title,
+            desc = strings.onboardingSlide3Desc,
             icon = Icons.Rounded.RocketLaunch,
             accent = WebForgeSuccess,
+        ),
+        OnboardingSlide(
+            title = strings.onboardingSlide4Title,
+            desc = strings.onboardingSlide4Desc,
+            icon = Icons.Rounded.RocketLaunch,
+            accent = WebForgeAccent,
         ),
     )
 
@@ -193,7 +191,7 @@ fun OnboardingScreen(
                     Spacer(Modifier.height(28.dp))
 
                     Text(
-                        text = if (isRtl) slide.titleAr else slide.titleEn,
+                        text = slide.title,
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
@@ -205,7 +203,7 @@ fun OnboardingScreen(
                     Spacer(Modifier.height(12.dp))
 
                     Text(
-                        text = if (isRtl) slide.descAr else slide.descEn,
+                        text = slide.desc,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,

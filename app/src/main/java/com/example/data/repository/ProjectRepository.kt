@@ -245,6 +245,11 @@ class ProjectRepository(private val dao: ProjectDao) {
         put("exitDialogEnabled", config.exitDialogEnabled)
         put("deepLinkScheme", config.deepLinkScheme)
         put("aboutAppText", config.aboutAppText)
+        put("siteSlug", config.siteSlug)
+        put("shareImageUrl", config.shareImageUrl)
+        put("siteLang", config.siteLang)
+        put("siteDir", config.siteDir)
+        put("faviconUrl", config.faviconUrl)
     }.toString()
 
     private fun decodeConfig(json: String, fallbackName: String): AppExportConfig {
@@ -309,6 +314,11 @@ class ProjectRepository(private val dao: ProjectDao) {
                 exitDialogEnabled = obj.optBoolean("exitDialogEnabled", false),
                 deepLinkScheme = obj.optString("deepLinkScheme", ""),
                 aboutAppText = obj.optString("aboutAppText", ""),
+                siteSlug = obj.optString("siteSlug", ""),
+                shareImageUrl = obj.optString("shareImageUrl", ""),
+                siteLang = obj.optString("siteLang", ""),
+                siteDir = obj.optString("siteDir", ""),
+                faviconUrl = obj.optString("faviconUrl", ""),
             )
         }.getOrDefault(AppExportConfig(appName = fallbackName))
     }

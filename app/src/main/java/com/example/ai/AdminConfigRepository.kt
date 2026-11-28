@@ -156,6 +156,7 @@ class AdminConfigRepository private constructor(
                     proxyUrl = settings.proxyUrl,
                     passwordSalt = settings.passwordSalt,
                     passwordHash = settings.passwordHash,
+                    defaultModel = settings.defaultModel,
                     context = appContext,
                 )
             }
@@ -246,6 +247,7 @@ class AdminConfigRepository private constructor(
                 proxyUrl = cleanProxy,
                 passwordSalt = cleanSalt,
                 passwordHash = cleanHash,
+                defaultModel = cleanModel,
                 context = appContext,
             )
             Result.success(Unit)
@@ -272,6 +274,7 @@ class AdminConfigRepository private constructor(
                 GeminiConfig.applyPublicRuntime(
                     aiEnabled = runtime.aiEnabled,
                     proxyUrl = runtime.proxyUrl,
+                    defaultModel = runtime.defaultModel,
                     context = appContext,
                 )
             }
