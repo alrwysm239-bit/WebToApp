@@ -65,6 +65,7 @@ import com.example.work.AiOfflineSyncWorker
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -77,6 +78,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -84,6 +86,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 data class WebForgeUiState(
@@ -194,16 +197,24 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     private val _events = MutableSharedFlow<UiEvent>()
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
+    private val backgroundErrorHandler = CoroutineExceptionHandler { _, err ->
+        android.util.Log.e("WebForgeViewModel", "Recovered async error", err)
+    }
+
     val savedProjects: StateFlow<List<ProjectSummary>> = projectRepo.allProjects
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val cachedAiResponses: StateFlow<List<CachedAiResponseEntity>> = offlineAiRepo.cachedResponses
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val pendingAiRequests: StateFlow<List<PendingAiRequestEntity>> = offlineAiRepo.pendingRequests
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val aiConversations: StateFlow<List<AiChatConversation>> = aiChatRepo.conversations
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _activeConversationId = MutableStateFlow(0L)
@@ -212,9 +223,10 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val activeHistory: StateFlow<List<ProjectSnapshot>> = _uiState
         .flatMapLatest { state ->
-            if (state.activeProjectId > 0L) projectRepo.observeHistory(state.activeProjectId)
+            if (state.activeProjectId > 0L) projectRepo.observeHistory(state.activeProjectId).catch { emit(emptyList()) }
             else flowOf(emptyList())
         }
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val undoStack = ArrayDeque<String>()
@@ -240,100 +252,154 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     private var lastAiRequest: LastAiRequest? = null
 
     init {
-        GeminiConfig.init(context)
+        runCatching { GeminiConfig.init(context) }
         observeConnectivity()
-        viewModelScope.launch {
-            settingsRepo.settingsFlow.collect { settings ->
-                _uiState.update { it.copy(settings = settings) }
+
+        viewModelScope.launch(backgroundErrorHandler) {
+            settingsRepo.settingsFlow
+                .catch { emit(UserSettings()) }
+                .collect { settings ->
+                    _uiState.update { it.copy(settings = settings) }
+                }
+        }
+
+        // Guarantee projects loading banner never blocks UI past 2 seconds
+        viewModelScope.launch(backgroundErrorHandler) {
+            delay(2000L)
+            if (_uiState.value.isProjectsLoading) {
+                _uiState.update { it.copy(isProjectsLoading = false) }
             }
         }
-        viewModelScope.launch {
-            projectRepo.allProjects.first()
-            _uiState.update { it.copy(isProjectsLoading = false) }
-        }
-        viewModelScope.launch {
-            val initialRtl = settingsRepo.settingsFlow.first().language.isRtl
-            val defaultId = aiChatRepo.getOrCreateDefaultConversation(
-                if (initialRtl) "المحادثة الرئيسية" else "Main Chat",
-            )
-            _activeConversationId.value = defaultId
-            @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-            _activeConversationId
-                .flatMapLatest { convId ->
-                    if (convId > 0L) aiChatRepo.observeMessages(convId) else flowOf(emptyList())
+
+        viewModelScope.launch(backgroundErrorHandler) {
+            try {
+                // Verify/open Room DB strictly off the main thread; auto-recreate on corruption.
+                withContext(Dispatchers.IO) {
+                    WebForgeDatabase.verifyOrResetOnBackground(context)
                 }
-                .collect { messages ->
-                    _uiState.update { it.copy(aiChatHistory = messages) }
-                }
-        }
-        viewModelScope.launch {
-            val initialSettings = settingsRepo.settingsFlow.first()
-            if (initialSettings.lastProjectId > 0L) {
-                val loaded = withContext(Dispatchers.IO) {
-                    projectRepo.loadProject(initialSettings.lastProjectId)
-                }
-                if (loaded != null) {
-                    _uiState.update {
-                        it.copy(
-                            activeProjectId = loaded.id,
-                            projectName = loaded.name,
-                            htmlContent = loaded.htmlContent,
-                            assets = loaded.assets,
-                            appConfig = loaded.appConfig,
-                            publishedUrl = loaded.publishedUrl,
-                            lastProvider = loaded.lastProvider,
-                            isFavorite = loaded.isFavorite,
-                            previewRevision = it.previewRevision + 1,
-                        )
+
+                // Load saved projects + last active project + default chat off main thread
+                withTimeoutOrNull(2000L) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { projectRepo.allProjects.first() }
                     }
-                    scheduleLintDetection(loaded.htmlContent)
-                    return@launch
                 }
+                _uiState.update { it.copy(isProjectsLoading = false) }
+
+                val initialSettings = withTimeoutOrNull(1500L) {
+                    runCatching { settingsRepo.settingsFlow.first() }.getOrNull()
+                } ?: UserSettings()
+
+                launch(backgroundErrorHandler) {
+                    runCatching {
+                        val defaultId = withContext(Dispatchers.IO) {
+                            aiChatRepo.getOrCreateDefaultConversation(
+                                if (initialSettings.language.isRtl) "المحادثة الرئيسية" else "Main Chat",
+                            )
+                        }
+                        _activeConversationId.value = defaultId
+                        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                        _activeConversationId
+                            .flatMapLatest { convId ->
+                                if (convId > 0L) aiChatRepo.observeMessages(convId).catch { emit(emptyList()) }
+                                else flowOf(emptyList())
+                            }
+                            .catch { emit(emptyList()) }
+                            .collect { messages ->
+                                _uiState.update { it.copy(aiChatHistory = messages) }
+                            }
+                    }
+                }
+
+                if (initialSettings.lastProjectId > 0L) {
+                    val loaded = withContext(Dispatchers.IO) {
+                        runCatching { projectRepo.loadProject(initialSettings.lastProjectId) }.getOrNull()
+                    }
+                    if (loaded != null) {
+                        _uiState.update {
+                            it.copy(
+                                activeProjectId = loaded.id,
+                                projectName = loaded.name,
+                                htmlContent = loaded.htmlContent,
+                                assets = loaded.assets,
+                                appConfig = loaded.appConfig,
+                                publishedUrl = loaded.publishedUrl,
+                                lastProvider = loaded.lastProvider,
+                                isFavorite = loaded.isFavorite,
+                                previewRevision = it.previewRevision + 1,
+                            )
+                        }
+                        scheduleLintDetection(loaded.htmlContent)
+                        return@launch
+                    }
+                }
+
+                val starterHtml = HtmlToolkit.defaultStarterHtml(initialSettings.language.isRtl)
+                val starterName = if (initialSettings.language.isRtl) "موقعي التفاعلي" else "My Interactive Site"
+                _uiState.update {
+                    it.copy(
+                        projectName = starterName,
+                        htmlContent = starterHtml,
+                        appConfig = it.appConfig.copy(appName = starterName),
+                    )
+                }
+                scheduleLintDetection(starterHtml)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                _uiState.update { it.copy(isProjectsLoading = false) }
+            } finally {
+                _uiState.update { it.copy(isProjectsLoading = false) }
             }
-            val starterHtml = HtmlToolkit.defaultStarterHtml(initialSettings.language.isRtl)
-            val starterName = if (initialSettings.language.isRtl) "موقعي التفاعلي" else "My Interactive Site"
-            _uiState.update {
-                it.copy(
-                    projectName = starterName,
-                    htmlContent = starterHtml,
-                    appConfig = it.appConfig.copy(appName = starterName),
-                )
-            }
-            scheduleLintDetection(starterHtml)
         }
     }
 
     private fun observeConnectivity() {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val activeCap = cm.getNetworkCapabilities(cm.activeNetwork)
-        val initialOnline = activeCap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-        _uiState.update { it.copy(isDeviceOnline = initialOnline) }
-        if (initialOnline) {
-            AiOfflineSyncWorker.enqueueSync(context)
-        }
-
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                _uiState.update { it.copy(isDeviceOnline = true) }
-                if (!_uiState.value.settings.offlineMode) {
-                    AiOfflineSyncWorker.enqueueSync(context)
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val initialOnline = runCatching {
+                val activeCap = cm.getNetworkCapabilities(cm.activeNetwork)
+                activeCap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            }.getOrDefault(true)
+            _uiState.update { it.copy(isDeviceOnline = initialOnline) }
+            if (initialOnline) {
+                viewModelScope.launch(Dispatchers.IO + backgroundErrorHandler) {
+                    delay(1200L)
+                    if (_uiState.value.isDeviceOnline && !_uiState.value.settings.offlineMode) {
+                        AiOfflineSyncWorker.enqueueSync(context)
+                    }
                 }
             }
 
-            override fun onLost(network: Network) {
-                val cap = cm.getNetworkCapabilities(cm.activeNetwork)
-                val stillOnline = cap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-                _uiState.update { it.copy(isDeviceOnline = stillOnline) }
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    _uiState.update { it.copy(isDeviceOnline = true) }
+                    if (!_uiState.value.settings.offlineMode) {
+                        viewModelScope.launch(Dispatchers.IO + backgroundErrorHandler) {
+                            AiOfflineSyncWorker.enqueueSync(context)
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    val stillOnline = runCatching {
+                        val cap = cm.getNetworkCapabilities(cm.activeNetwork)
+                        cap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    }.getOrDefault(false)
+                    _uiState.update { it.copy(isDeviceOnline = stillOnline) }
+                }
             }
+            connectivityCallback = callback
+            runCatching { cm.registerDefaultNetworkCallback(callback) }
         }
-        connectivityCallback = callback
-        runCatching { cm.registerDefaultNetworkCallback(callback) }
     }
 
     override fun onCleared() {
         super.onCleared()
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        connectivityCallback?.let { runCatching { cm?.unregisterNetworkCallback(it) } }
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            connectivityCallback?.let { runCatching { cm?.unregisterNetworkCallback(it) } }
+        }
     }
 
     private fun strings() = stringsFor(context, _uiState.value.settings.language)

@@ -592,15 +592,21 @@ val FallbackEnglishStrings = WebForgeStrings(
 val LocalStrings = staticCompositionLocalOf { FallbackEnglishStrings }
 
 fun localizedContext(context: Context, language: AppLanguage): Context {
-    val config = Configuration(context.resources.configuration)
-    config.setLocale(language.toJavaLocale())
-    return context.createConfigurationContext(config)
+    return runCatching {
+        val config = Configuration(context.resources.configuration)
+        config.setLocale(language.toJavaLocale())
+        context.createConfigurationContext(config)
+    }.getOrDefault(context)
 }
 
 fun stringsFor(context: Context, language: AppLanguage): WebForgeStrings {
     val res = localizedContext(context, language).resources
-    fun s(id: Int): String = res.getString(id)
-    return WebForgeStrings(
+    fun s(id: Int, fallback: String = ""): String =
+        runCatching { res.getString(id) }.getOrElse {
+            runCatching { context.resources.getString(id) }.getOrDefault(fallback)
+        }
+    return try {
+        WebForgeStrings(
         appName = s(R.string.app_name),
         appSubtitle = s(R.string.app_subtitle),
         navHome = s(R.string.nav_home),
@@ -886,5 +892,8 @@ fun stringsFor(context: Context, language: AppLanguage): WebForgeStrings {
         onboardingSlide3Desc = s(R.string.onboarding_slide3_desc),
         onboardingSlide4Title = s(R.string.onboarding_slide4_title),
         onboardingSlide4Desc = s(R.string.onboarding_slide4_desc),
-    )
+        )
+    } catch (_: Throwable) {
+        FallbackEnglishStrings
+    }
 }

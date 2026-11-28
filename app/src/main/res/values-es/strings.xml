@@ -229,7 +229,7 @@
     <string name="dynamic_color_setting">Color dinámico (Material You)</string>
     <string name="dynamic_color_subtitle">Coincidir con el fondo de pantalla (Android 12+)</string>
     <string name="font_scale_setting">Escala de texto</string>
-    <string name="font_scale_subtitle">Escalar texto del 85 % al 200 %</string>
+    <string name="font_scale_subtitle" formatted="false">Escalar texto del 85 % al 200 %</string>
     <string name="wcag_contrast_label">Contraste WCAG</string>
     <string name="color_hue_label">Tono</string>
     <string name="color_saturation_label">Saturación</string>

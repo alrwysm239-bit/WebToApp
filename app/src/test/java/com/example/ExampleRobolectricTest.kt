@@ -272,4 +272,33 @@ class ExampleRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    fun `crashReporter saves reads clears full diagnostic report`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        CrashReporter.clearSavedReport(context)
+        assertEquals(null, CrashReporter.readSavedReport(context))
+
+        val sampleError = IllegalStateException("Simulated startup crash", RuntimeException("Root DB failure"))
+        val report = CrashReporter.buildDiagnosticReport(context, Thread.currentThread(), sampleError)
+        assertTrue(report.contains("WebForge Crash Report"))
+        assertTrue(report.contains("Simulated startup crash"))
+        assertTrue(report.contains("Root DB failure"))
+        assertTrue(report.contains("SDK"))
+
+        CrashReporter.saveReportSync(context, report)
+        val restored = CrashReporter.readSavedReport(context)
+        assertEquals(report, restored)
+
+        CrashReporter.clearSavedReport(context)
+        assertEquals(null, CrashReporter.readSavedReport(context))
+    }
+
+    @Test
+    fun `webForgeDatabase verifyOrResetOnBackground opens cleanly and handles v5 schema`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = com.example.data.local.WebForgeDatabase.verifyOrResetOnBackground(context)
+        assertTrue(db.openHelper.writableDatabase.isOpen)
+        assertEquals(5, db.openHelper.writableDatabase.version)
+    }
 }

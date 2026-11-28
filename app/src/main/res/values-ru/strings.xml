@@ -155,7 +155,7 @@
     <string name="free_publish_title">Бесплатная публикация (без токена)</string>
     <string name="free_publish_subtitle">Мгновенная ссылка HTTPS и QR без регистрации</string>
     <string name="free_publish_button">Создать сайт бесплатно</string>
-    <string name="free_publish_no_token_note">100% бесплатный мгновенный хостинг без аккаунта.</string>
+    <string name="free_publish_no_token_note" formatted="false">100% бесплатный мгновенный хостинг без аккаунта.</string>
     <string name="paste_in_box_title">Вставьте или введите HTML-код</string>
     <string name="build_direct_apk_btn">Собрать APK напрямую (Бесплатно)</string>
     <string name="building_apk_msg">Сборка и подпись APK на устройстве…</string>
@@ -229,7 +229,7 @@
     <string name="dynamic_color_setting">Динамические цвета (Material You)</string>
     <string name="dynamic_color_subtitle">Подстройка под обои системы (Android 12+)</string>
     <string name="font_scale_setting">Масштаб текста</string>
-    <string name="font_scale_subtitle">Масштаб шрифтов интерфейса от 85% до 200%</string>
+    <string name="font_scale_subtitle" formatted="false">Масштаб шрифтов интерфейса от 85% до 200%</string>
     <string name="wcag_contrast_label">Контраст WCAG</string>
     <string name="color_hue_label">Оттенок (Hue)</string>
     <string name="color_saturation_label">Насыщенность</string>

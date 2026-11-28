@@ -155,7 +155,7 @@
     <string name="free_publish_title">मुफ़्त वेबसाइट पब्लिश (बिना टोकन)</string>
     <string name="free_publish_subtitle">बिना साइनअप तुरंत HTTPS लिंक और QR कोड</string>
     <string name="free_publish_button">मुफ़्त लाइव साइट बनाएं</string>
-    <string name="free_publish_no_token_note">बिना अकाउंट या टोकन के 100% मुफ़्त होस्टिंग।</string>
+    <string name="free_publish_no_token_note" formatted="false">बिना अकाउंट या टोकन के 100% मुफ़्त होस्टिंग।</string>
     <string name="paste_in_box_title">HTML कोड पेस्ट या टाइप करें</string>
     <string name="build_direct_apk_btn">सीधे APK बनाएं (मुफ़्त)</string>
     <string name="building_apk_msg">डिवाइस पर APK बन और साइन हो रहा है…</string>
@@ -229,7 +229,7 @@
     <string name="dynamic_color_setting">डायनामिक कलर (Material You)</string>
     <string name="dynamic_color_subtitle">वॉलपेपर के रंगों से मेल खाएं (Android 12+)</string>
     <string name="font_scale_setting">ऐप टेक्स्ट स्केल</string>
-    <string name="font_scale_subtitle">टेक्स्ट को 85% से 200% तक बड़ा करें</string>
+    <string name="font_scale_subtitle" formatted="false">टेक्स्ट को 85% से 200% तक बड़ा करें</string>
     <string name="wcag_contrast_label">WCAG कंट्रास्ट</string>
     <string name="color_hue_label">ह्यू (Hue)</string>
     <string name="color_saturation_label">सैचुरेशन</string>

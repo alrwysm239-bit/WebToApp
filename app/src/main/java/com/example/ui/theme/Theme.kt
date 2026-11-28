@@ -182,7 +182,9 @@ fun WebForgeTheme(
 
     val context = LocalContext.current
     val baseDynamicScheme = if (useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        runCatching {
+            if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }.getOrNull()
     } else {
         null
     }
@@ -255,15 +257,17 @@ fun WebForgeTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as? Activity)?.window
-            if (window != null) {
-                @Suppress("DEPRECATION")
-                window.statusBarColor = Color.Transparent.toArgb()
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = Color.Transparent.toArgb()
-                val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !useDark
-                controller.isAppearanceLightNavigationBars = !useDark
+            runCatching {
+                val window = (view.context as? Activity)?.window
+                if (window != null) {
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor = Color.Transparent.toArgb()
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = Color.Transparent.toArgb()
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    controller.isAppearanceLightStatusBars = !useDark
+                    controller.isAppearanceLightNavigationBars = !useDark
+                }
             }
         }
     }

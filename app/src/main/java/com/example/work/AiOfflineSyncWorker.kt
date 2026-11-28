@@ -30,12 +30,14 @@ class AiOfflineSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        GeminiConfig.init(applicationContext)
-        val dao = WebForgeDatabase.getInstance(applicationContext).aiOfflineDao()
+        runCatching { GeminiConfig.init(applicationContext) }
+        val db = runCatching { WebForgeDatabase.verifyOrResetOnBackground(applicationContext) }
+            .getOrElse { return Result.retry() }
+        val dao = db.aiOfflineDao()
         val offlineRepo = AiOfflineRepository(dao)
         val assistant = GeminiStudioAssistant()
 
-        val pending = offlineRepo.getPendingRequestsSync()
+        val pending = runCatching { offlineRepo.getPendingRequestsSync() }.getOrElse { return Result.retry() }
         if (pending.isEmpty()) return Result.success()
 
         var anyTransientFailure = false

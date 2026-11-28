@@ -231,7 +231,7 @@
     <string name="dynamic_color_setting">ألوان النظام التفاعلية (Material You)</string>
     <string name="dynamic_color_subtitle">مطابقة ألوان خلفية الهاتف (أندرويد 12+)</string>
     <string name="font_scale_setting">حجم خط التطبيق</string>
-    <string name="font_scale_subtitle">تكبير النصوص والواجهة من 85% حتى 200%</string>
+    <string name="font_scale_subtitle" formatted="false">تكبير النصوص والواجهة من 85% حتى 200%</string>
     <string name="wcag_contrast_label">تباين WCAG</string>
     <string name="color_hue_label">درجة اللون (Hue)</string>
     <string name="color_saturation_label">التشبع</string>

@@ -155,7 +155,7 @@
     <string name="free_publish_title">Kostenlos veröffentlichen (ohne Token)</string>
     <string name="free_publish_subtitle">Sofortiger HTTPS-Link &amp; QR ohne Registrierung</string>
     <string name="free_publish_button">Kostenlose Live-Site erstellen</string>
-    <string name="free_publish_no_token_note">100 % kostenloses Hosting ohne Konto oder Token.</string>
+    <string name="free_publish_no_token_note" formatted="false">100 % kostenloses Hosting ohne Konto oder Token.</string>
     <string name="paste_in_box_title">HTML-Code einfügen oder eingeben</string>
     <string name="build_direct_apk_btn">APK direkt bauen (Kostenlos)</string>
     <string name="building_apk_msg">APK wird auf dem Gerät gebaut &amp; signiert…</string>
@@ -229,7 +229,7 @@
     <string name="dynamic_color_setting">Dynamische Farben (Material You)</string>
     <string name="dynamic_color_subtitle">An Hintergrundbild anpassen (Android 12+)</string>
     <string name="font_scale_setting">Schriftgröße</string>
-    <string name="font_scale_subtitle">Textgröße von 85 % bis 200 % skalieren</string>
+    <string name="font_scale_subtitle" formatted="false">Textgröße von 85 % bis 200 % skalieren</string>
     <string name="wcag_contrast_label">WCAG-Kontrast</string>
     <string name="color_hue_label">Farbton</string>
     <string name="color_saturation_label">Sättigung</string>

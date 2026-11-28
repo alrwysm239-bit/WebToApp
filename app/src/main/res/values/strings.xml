@@ -155,7 +155,7 @@
     <string name="free_publish_title">Publish Free Website (No Token)</string>
     <string name="free_publish_subtitle">Instant live HTTPS link &amp; QR from your HTML with zero signup</string>
     <string name="free_publish_button">Create Live Site Free (No Token)</string>
-    <string name="free_publish_no_token_note">100% free instant web hosting with no account or token required. Returns a live URL and QR code immediately.</string>
+    <string name="free_publish_no_token_note" formatted="false">100% free instant web hosting with no account or token required. Returns a live URL and QR code immediately.</string>
     <string name="paste_in_box_title">Paste or Type HTML Code</string>
     <string name="build_direct_apk_btn">Build &amp; Save APK Directly (Free, No Token)</string>
     <string name="building_apk_msg">Building &amp; signing APK on-device…</string>
@@ -231,7 +231,7 @@
     <string name="dynamic_color_setting">Dynamic Color (Material You)</string>
     <string name="dynamic_color_subtitle">Match system wallpaper palette (Android 12+)</string>
     <string name="font_scale_setting">App Text Scale</string>
-    <string name="font_scale_subtitle">Scale interface typography from 85% up to 200%</string>
+    <string name="font_scale_subtitle" formatted="false">Scale interface typography from 85% up to 200%</string>
     <string name="wcag_contrast_label">WCAG Contrast</string>
     <string name="color_hue_label">Hue</string>
     <string name="color_saturation_label">Saturation</string>
@@ -304,7 +304,7 @@
     <string name="onboarding_slide1_title">Turn HTML into Websites &amp; Apps</string>
     <string name="onboarding_slide1_desc">Paste code, open ZIP archives, or import from GitHub &amp; live URLs with multi-file editing.</string>
     <string name="onboarding_slide2_title">AI Studio + 20 Offline Templates</string>
-    <string name="onboarding_slide2_desc">Generate full apps, inspect screenshots, optimize SEO, or build 100% offline anytime.</string>
+    <string name="onboarding_slide2_desc" formatted="false">Generate full apps, inspect screenshots, optimize SEO, or build 100% offline anytime.</string>
     <string name="onboarding_slide3_title">Live Device Preview &amp; Console</string>
     <string name="onboarding_slide3_desc">Test in Phone, Tablet, and Desktop frames with real-time JS console inspection.</string>
     <string name="onboarding_slide4_title">Export APK, iOS, PWA &amp; Deploy</string>

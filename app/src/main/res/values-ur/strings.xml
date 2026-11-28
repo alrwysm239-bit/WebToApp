@@ -229,7 +229,7 @@
     <string name="dynamic_color_setting">ڈائنامک رنگ (Material You)</string>
     <string name="dynamic_color_subtitle">وال پیپر کے رنگوں سے ہم آہنگ (Android 12+)</string>
     <string name="font_scale_setting">ایپ ٹیکسٹ سائز</string>
-    <string name="font_scale_subtitle">متن کو 85% سے 200% تک اسکیل کریں</string>
+    <string name="font_scale_subtitle" formatted="false">متن کو 85% سے 200% تک اسکیل کریں</string>
     <string name="wcag_contrast_label">WCAG کنٹراسٹ</string>
     <string name="color_hue_label">رنگت (Hue)</string>
     <string name="color_saturation_label">سیچوریشن</string>

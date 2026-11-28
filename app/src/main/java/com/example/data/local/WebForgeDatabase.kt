@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AiConversationEntity::class,
         AiChatMessageEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class WebForgeDatabase : RoomDatabase() {
@@ -25,6 +25,26 @@ abstract class WebForgeDatabase : RoomDatabase() {
     abstract fun aiChatDao(): AiChatDao
 
     companion object {
+        private const val DB_NAME = "webforge_local.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Schema alignment for legacy v1 installs
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `project_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `projectId` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `htmlContent` TEXT NOT NULL,
+                        `assetsJson` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -91,20 +111,86 @@ abstract class WebForgeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_2_3.migrate(db)
+                MIGRATION_3_4.migrate(db)
+            }
+        }
+
         @Volatile
         private var instance: WebForgeDatabase? = null
 
+        private fun buildPersistent(appContext: Context): WebForgeDatabase {
+            return Room.databaseBuilder(
+                appContext,
+                WebForgeDatabase::class.java,
+                DB_NAME,
+            )
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .fallbackToDestructiveMigration(dropAllTables = true)
+                .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+                .build()
+        }
+
+        private fun buildInMemoryFallback(appContext: Context): WebForgeDatabase {
+            return Room.inMemoryDatabaseBuilder(
+                appContext,
+                WebForgeDatabase::class.java,
+            ).build()
+        }
+
+        private fun deleteDatabaseFiles(appContext: Context) {
+            runCatching { appContext.deleteDatabase(DB_NAME) }
+            runCatching {
+                val dbFile = appContext.getDatabasePath(DB_NAME)
+                listOf(
+                    dbFile,
+                    java.io.File(dbFile.path + "-wal"),
+                    java.io.File(dbFile.path + "-shm"),
+                    java.io.File(dbFile.path + "-journal"),
+                ).forEach { f ->
+                    if (f.exists()) f.delete()
+                }
+            }
+        }
+
         fun getInstance(context: Context): WebForgeDatabase {
+            val appContext = context.applicationContext ?: context
             return instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    WebForgeDatabase::class.java,
-                    "webforge_local.db",
-                )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
-                    .build()
-                    .also { instance = it }
+                instance ?: runCatching {
+                    buildPersistent(appContext)
+                }.getOrElse {
+                    deleteDatabaseFiles(appContext)
+                    runCatching { buildPersistent(appContext) }
+                        .getOrElse { buildInMemoryFallback(appContext) }
+                }.also { instance = it }
+            }
+        }
+
+        /**
+         * Verifies the database schema/file on a background thread and deletes+recreates if corrupted.
+         * Never call this on the main thread.
+         */
+        fun verifyOrResetOnBackground(context: Context): WebForgeDatabase {
+            val appContext = context.applicationContext ?: context
+            val current = getInstance(appContext)
+            return runCatching {
+                current.openHelper.writableDatabase
+                current
+            }.getOrElse {
+                synchronized(this) {
+                    runCatching { current.close() }
+                    instance = null
+                    deleteDatabaseFiles(appContext)
+                    val recreated = runCatching {
+                        buildPersistent(appContext).also { db -> db.openHelper.writableDatabase }
+                    }.getOrElse {
+                        buildInMemoryFallback(appContext)
+                    }
+                    instance = recreated
+                    recreated
+                }
             }
         }
     }

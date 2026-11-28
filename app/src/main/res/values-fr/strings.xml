@@ -155,7 +155,7 @@
     <string name="free_publish_title">Publier un site gratuit (sans jeton)</string>
     <string name="free_publish_subtitle">Lien HTTPS instantané et QR depuis votre HTML sans inscription</string>
     <string name="free_publish_button">Créer un site gratuit</string>
-    <string name="free_publish_no_token_note">Hébergement instantané 100 % gratuit sans compte ni jeton.</string>
+    <string name="free_publish_no_token_note" formatted="false">Hébergement instantané 100 % gratuit sans compte ni jeton.</string>
     <string name="paste_in_box_title">Coller ou saisir le code HTML</string>
     <string name="build_direct_apk_btn">Générer APK directement (Gratuit)</string>
     <string name="building_apk_msg">Génération et signature de l\'APK…</string>
@@ -229,7 +229,7 @@
     <string name="dynamic_color_setting">Couleurs dynamiques (Material You)</string>
     <string name="dynamic_color_subtitle">Adapter au fond d\'écran (Android 12+)</string>
     <string name="font_scale_setting">Taille du texte</string>
-    <string name="font_scale_subtitle">Ajuster le texte de 85 % à 200 %</string>
+    <string name="font_scale_subtitle" formatted="false">Ajuster le texte de 85 % à 200 %</string>
     <string name="wcag_contrast_label">Contraste WCAG</string>
     <string name="color_hue_label">Teinte</string>
     <string name="color_saturation_label">Saturation</string>

@@ -155,7 +155,7 @@
     <string name="free_publish_title">Publikasi Situs Gratis (Tanpa Token)</string>
     <string name="free_publish_subtitle">Tautan HTTPS &amp; QR instan tanpa daftar</string>
     <string name="free_publish_button">Buat Situs Gratis</string>
-    <string name="free_publish_no_token_note">Hosting gratis 100% tanpa akun atau token.</string>
+    <string name="free_publish_no_token_note" formatted="false">Hosting gratis 100% tanpa akun atau token.</string>
     <string name="paste_in_box_title">Tempel atau Ketik Kode HTML</string>
     <string name="build_direct_apk_btn">Buat &amp; Simpan APK Langsung (Gratis)</string>
     <string name="building_apk_msg">Membangun &amp; menandatangani APK di perangkat…</string>
@@ -229,7 +229,7 @@
     <string name="dynamic_color_setting">Warna Dinamis (Material You)</string>
     <string name="dynamic_color_subtitle">Sesuaikan warna wallpaper sistem (Android 12+)</string>
     <string name="font_scale_setting">Skala Teks Aplikasi</string>
-    <string name="font_scale_subtitle">Skalakan teks antarmuka dari 85% hingga 200%</string>
+    <string name="font_scale_subtitle" formatted="false">Skalakan teks antarmuka dari 85% hingga 200%</string>
     <string name="wcag_contrast_label">Kontras WCAG</string>
     <string name="color_hue_label">Rona (Hue)</string>
     <string name="color_saturation_label">Saturasi</string>

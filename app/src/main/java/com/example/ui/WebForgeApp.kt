@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -77,6 +78,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.AdminConfigRepository
 import com.example.ai.GoogleAuthHelper
+import com.example.ai.configureAppCheck
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
 import com.example.ui.components.AiChatFullScreenDialog
 import com.example.ui.components.AiOfflineHistorySheet
 import com.example.ui.components.FileManagerSheet
@@ -116,7 +122,10 @@ private data class NavTab(
 )
 
 @Composable
-fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
+fun WebForgeApp(
+    viewModel: WebForgeViewModel = viewModel(),
+    launchIntent: Intent? = null,
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val savedProjects by viewModel.savedProjects.collectAsStateWithLifecycle()
     val historySnapshots by viewModel.activeHistory.collectAsStateWithLifecycle()
@@ -154,8 +163,20 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
     var cameraCaptureUri by remember { mutableStateOf<Uri?>(null) }
     var pendingVoiceCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
     var ttsInstance by remember { mutableStateOf<TextToSpeech?>(null) }
+    var postFirstFrameReady by remember { mutableStateOf(false) }
 
-    DisposableEffect(context) {
+    LaunchedEffect(Unit) {
+        // Wait until first UI frame is rendered before initializing optional Firebase/AppCheck/TTS.
+        withFrameNanos { }
+        postFirstFrameReady = true
+        delay(250L)
+        withContext(Dispatchers.IO) {
+            runCatching { configureAppCheck(context.applicationContext, launchIntent) }
+        }
+    }
+
+    DisposableEffect(context, postFirstFrameReady) {
+        if (!postFirstFrameReady) return@DisposableEffect onDispose { }
         var createdTts: TextToSpeech? = null
         runCatching {
             createdTts = TextToSpeech(context.applicationContext) { status ->
@@ -185,12 +206,27 @@ fun WebForgeApp(viewModel: WebForgeViewModel = viewModel()) {
         }
     }
 
-    val authUser by remember { GoogleAuthHelper.authStateFlow() }
-        .collectAsStateWithLifecycle(initialValue = GoogleAuthHelper.currentUserOrNull())
-    val adminRepo = remember(context) { AdminConfigRepository(context.applicationContext) }
-    LaunchedEffect(authUser?.uid) {
-        if (!authUser?.uid.isNullOrBlank()) {
-            runCatching { adminRepo.syncSignedInPublicRuntime(context.applicationContext) }
+    val authUser by remember(postFirstFrameReady) {
+        if (postFirstFrameReady) {
+            runCatching { GoogleAuthHelper.authStateFlow() }.getOrElse { flowOf(null) }
+        } else {
+            flowOf(null)
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
+
+    val adminRepo = remember(context, postFirstFrameReady) {
+        if (postFirstFrameReady) {
+            runCatching { AdminConfigRepository(context.applicationContext) }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    LaunchedEffect(postFirstFrameReady, authUser?.uid) {
+        if (!postFirstFrameReady) return@LaunchedEffect
+        val repo = adminRepo ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            runCatching { repo.syncSignedInPublicRuntime(context.applicationContext) }
         }
     }
 

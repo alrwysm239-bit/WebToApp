@@ -1,8 +1,10 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -14,7 +16,9 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.EditorTheme
 import com.example.data.model.HostingProvider
 import com.example.data.model.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 private val Context.webForgeDataStore by preferencesDataStore(name = "webforge_settings")
@@ -77,56 +81,73 @@ class SettingsRepository(private val context: Context) {
         val AI_ASSIST_LANGUAGE = stringPreferencesKey("ai_assist_language")
     }
 
-    val settingsFlow: Flow<UserSettings> = context.webForgeDataStore.data.map { prefs ->
-        UserSettings(
-            language = AppLanguage.fromCodeOrNull(prefs[Keys.LANGUAGE]) ?: AppLanguage.fromSystemLocale(),
-            themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
-            accentPresetIndex = (prefs[Keys.ACCENT_PRESET_INDEX] ?: 0).coerceIn(0, 7),
-            customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB],
-            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
-            appFontScale = (prefs[Keys.APP_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 2.0f),
-            autoSave = prefs[Keys.AUTO_SAVE] ?: true,
-            offlineMode = prefs[Keys.OFFLINE_MODE] ?: false,
-            hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
-            editorFontSize = (prefs[Keys.EDITOR_FONT_SIZE] ?: 13).coerceIn(10, 20),
-            editorTheme = EditorTheme.fromKey(prefs[Keys.EDITOR_THEME]),
-            lastProjectId = prefs[Keys.LAST_PROJECT_ID] ?: 0L,
-            savedTokens = SavedTokens(
-                githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
-                githubOwner = prefs[Keys.GITHUB_OWNER] ?: "",
-                netlifyToken = prefs[Keys.NETLIFY_TOKEN] ?: "",
-                vercelToken = prefs[Keys.VERCEL_TOKEN] ?: "",
-                cloudflareToken = prefs[Keys.CLOUDFLARE_TOKEN] ?: "",
-                cloudflareAccountId = prefs[Keys.CLOUDFLARE_ACCOUNT] ?: "",
-                firebaseToken = prefs[Keys.FIREBASE_TOKEN] ?: "",
-                firebaseSiteId = prefs[Keys.FIREBASE_SITE] ?: "",
-            ),
-            aiAssistantSettings = AiAssistantSettings(
-                model = prefs[Keys.AI_ASSIST_MODEL] ?: "gemini-3.7-flash",
-                temperature = (prefs[Keys.AI_ASSIST_TEMPERATURE] ?: 0.7f).coerceIn(0f, 1.5f),
-                responseLength = AiResponseLength.fromKey(prefs[Keys.AI_ASSIST_LENGTH]),
-                replyLanguage = prefs[Keys.AI_ASSIST_LANGUAGE] ?: "auto",
-            ),
-        )
+    val settingsFlow: Flow<UserSettings> = context.webForgeDataStore.data
+        .catch { err ->
+            if (err is CancellationException) throw err
+            emit(emptyPreferences())
+        }
+        .map { prefs ->
+            runCatching {
+                UserSettings(
+                    language = AppLanguage.fromCodeOrNull(prefs[Keys.LANGUAGE]) ?: AppLanguage.fromSystemLocale(),
+                    themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
+                    accentPresetIndex = (prefs[Keys.ACCENT_PRESET_INDEX] ?: 0).coerceIn(0, 7),
+                    customAccentArgb = prefs[Keys.CUSTOM_ACCENT_ARGB],
+                    useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
+                    appFontScale = (prefs[Keys.APP_FONT_SCALE] ?: 1.0f).coerceIn(0.85f, 2.0f),
+                    autoSave = prefs[Keys.AUTO_SAVE] ?: true,
+                    offlineMode = prefs[Keys.OFFLINE_MODE] ?: false,
+                    hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
+                    editorFontSize = (prefs[Keys.EDITOR_FONT_SIZE] ?: 13).coerceIn(10, 20),
+                    editorTheme = EditorTheme.fromKey(prefs[Keys.EDITOR_THEME]),
+                    lastProjectId = prefs[Keys.LAST_PROJECT_ID] ?: 0L,
+                    savedTokens = SavedTokens(
+                        githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
+                        githubOwner = prefs[Keys.GITHUB_OWNER] ?: "",
+                        netlifyToken = prefs[Keys.NETLIFY_TOKEN] ?: "",
+                        vercelToken = prefs[Keys.VERCEL_TOKEN] ?: "",
+                        cloudflareToken = prefs[Keys.CLOUDFLARE_TOKEN] ?: "",
+                        cloudflareAccountId = prefs[Keys.CLOUDFLARE_ACCOUNT] ?: "",
+                        firebaseToken = prefs[Keys.FIREBASE_TOKEN] ?: "",
+                        firebaseSiteId = prefs[Keys.FIREBASE_SITE] ?: "",
+                    ),
+                    aiAssistantSettings = AiAssistantSettings(
+                        model = prefs[Keys.AI_ASSIST_MODEL] ?: "gemini-3.7-flash",
+                        temperature = (prefs[Keys.AI_ASSIST_TEMPERATURE] ?: 0.7f).coerceIn(0f, 1.5f),
+                        responseLength = AiResponseLength.fromKey(prefs[Keys.AI_ASSIST_LENGTH]),
+                        replyLanguage = prefs[Keys.AI_ASSIST_LANGUAGE] ?: "auto",
+                    ),
+                )
+            }.getOrDefault(UserSettings())
+        }
+
+    private suspend inline fun safeEdit(crossinline block: (MutablePreferences) -> Unit) {
+        try {
+            context.webForgeDataStore.edit { block(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Keep app functional even if DataStore disk write temporarily fails
+        }
     }
 
     suspend fun setLanguage(language: AppLanguage) {
-        context.webForgeDataStore.edit { it[Keys.LANGUAGE] = language.code }
+        safeEdit { it[Keys.LANGUAGE] = language.code }
     }
 
     suspend fun setThemeMode(themeMode: ThemeMode) {
-        context.webForgeDataStore.edit { it[Keys.THEME_MODE] = themeMode.key }
+        safeEdit { it[Keys.THEME_MODE] = themeMode.key }
     }
 
     suspend fun setAccentPresetIndex(index: Int) {
-        context.webForgeDataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[Keys.ACCENT_PRESET_INDEX] = index.coerceIn(0, 7)
             prefs.remove(Keys.CUSTOM_ACCENT_ARGB)
         }
     }
 
     suspend fun setCustomAccentArgb(argb: Long?) {
-        context.webForgeDataStore.edit { prefs ->
+        safeEdit { prefs ->
             if (argb == null) {
                 prefs.remove(Keys.CUSTOM_ACCENT_ARGB)
             } else {
@@ -136,39 +157,39 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setUseDynamicColor(enabled: Boolean) {
-        context.webForgeDataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
+        safeEdit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
     }
 
     suspend fun setAppFontScale(scale: Float) {
-        context.webForgeDataStore.edit { it[Keys.APP_FONT_SCALE] = scale.coerceIn(0.85f, 2.0f) }
+        safeEdit { it[Keys.APP_FONT_SCALE] = scale.coerceIn(0.85f, 2.0f) }
     }
 
     suspend fun setAutoSave(enabled: Boolean) {
-        context.webForgeDataStore.edit { it[Keys.AUTO_SAVE] = enabled }
+        safeEdit { it[Keys.AUTO_SAVE] = enabled }
     }
 
     suspend fun setOfflineMode(enabled: Boolean) {
-        context.webForgeDataStore.edit { it[Keys.OFFLINE_MODE] = enabled }
+        safeEdit { it[Keys.OFFLINE_MODE] = enabled }
     }
 
     suspend fun setOnboardingDone(done: Boolean) {
-        context.webForgeDataStore.edit { it[Keys.ONBOARDING_DONE] = done }
+        safeEdit { it[Keys.ONBOARDING_DONE] = done }
     }
 
     suspend fun setEditorFontSize(size: Int) {
-        context.webForgeDataStore.edit { it[Keys.EDITOR_FONT_SIZE] = size.coerceIn(10, 20) }
+        safeEdit { it[Keys.EDITOR_FONT_SIZE] = size.coerceIn(10, 20) }
     }
 
     suspend fun setEditorTheme(theme: EditorTheme) {
-        context.webForgeDataStore.edit { it[Keys.EDITOR_THEME] = theme.key }
+        safeEdit { it[Keys.EDITOR_THEME] = theme.key }
     }
 
     suspend fun setLastProjectId(projectId: Long) {
-        context.webForgeDataStore.edit { it[Keys.LAST_PROJECT_ID] = projectId }
+        safeEdit { it[Keys.LAST_PROJECT_ID] = projectId }
     }
 
     suspend fun setAiAssistantSettings(settings: AiAssistantSettings) {
-        context.webForgeDataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs[Keys.AI_ASSIST_MODEL] = settings.model.ifBlank { "gemini-3.7-flash" }
             prefs[Keys.AI_ASSIST_TEMPERATURE] = settings.temperature.coerceIn(0f, 1.5f)
             prefs[Keys.AI_ASSIST_LENGTH] = settings.responseLength.key
@@ -181,7 +202,7 @@ class SettingsRepository(private val context: Context) {
         token: String,
         primaryParam: String,
     ) {
-        context.webForgeDataStore.edit { prefs ->
+        safeEdit { prefs ->
             when (provider) {
                 HostingProvider.FREE_INSTANT -> Unit
                 HostingProvider.GITHUB_PAGES -> {
@@ -203,7 +224,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun clearSavedTokens() {
-        context.webForgeDataStore.edit { prefs ->
+        safeEdit { prefs ->
             prefs.remove(Keys.GITHUB_TOKEN)
             prefs.remove(Keys.GITHUB_OWNER)
             prefs.remove(Keys.NETLIFY_TOKEN)
@@ -216,6 +237,6 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun clearAll() {
-        context.webForgeDataStore.edit { it.clear() }
+        safeEdit { it.clear() }
     }
 }

@@ -2,7 +2,6 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
-import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -50,67 +51,29 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ai.GeminiConfig
-import com.example.ai.configureAppCheck
 import com.example.data.model.AppLanguage
 import com.example.ui.WebForgeApp
 import com.example.ui.i18n.stringsFor
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.WebForgeTheme
-import java.io.PrintWriter
-import java.io.StringWriter
-import kotlin.system.exitProcess
-
-private const val CRASH_PREFS = "webforge_crash_prefs"
-private const val KEY_LAST_CRASH_TRACE = "last_crash_stacktrace"
 
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val prefs = getSharedPreferences(CRASH_PREFS, MODE_PRIVATE)
-        val initialCrashReport = prefs.getString(KEY_LAST_CRASH_TRACE, null)
-            ?.takeIf { it.isNotBlank() }
-
-        // Save full stack trace synchronously and ALWAYS delegate to the original handler
-        // (never swallow exceptions on main or background threads).
-        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                val sw = StringWriter()
-                val pw = PrintWriter(sw)
-                pw.println("Thread: ${thread.name}")
-                throwable.printStackTrace(pw)
-                pw.flush()
-                prefs.edit()
-                    .putString(KEY_LAST_CRASH_TRACE, sw.toString().take(24_000))
-                    .commit()
-            } catch (_: Throwable) {
-                // Ignore secondary failures inside crash logger
-            }
-            if (previousHandler != null) {
-                previousHandler.uncaughtException(thread, throwable)
-            } else {
-                Process.killProcess(Process.myPid())
-                exitProcess(10)
-            }
-        }
+        runCatching { CrashReporter.install(application) }
 
         super.onCreate(savedInstanceState)
 
-        try {
-            configureAppCheck(this, intent)
-        } catch (_: Throwable) {
-            // App must continue running cleanly even without Firebase / AppCheck
-        }
-        try {
-            GeminiConfig.init(this)
-        } catch (_: Throwable) {
-            // Safe fallback if storage is temporarily unavailable
-        }
+        // Never initialize Firebase / App Check / Firestore before the first screen is drawn.
+        runCatching { GeminiConfig.init(applicationContext) }
 
-        val crashLang = AppLanguage.fromSystemLocale()
-        val crashStrings = stringsFor(this, crashLang)
+        val initialCrashReport = runCatching { CrashReporter.readSavedReport(this) }.getOrNull()
+        val crashLang = runCatching { AppLanguage.fromSystemLocale() }.getOrDefault(AppLanguage.EN)
+        val crashStrings = runCatching { stringsFor(this, crashLang) }
+            .getOrDefault(com.example.ui.i18n.FallbackEnglishStrings)
 
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
+
         setContent {
             var crashReport by remember { mutableStateOf(initialCrashReport) }
             if (crashReport != null) {
@@ -119,7 +82,7 @@ class MainActivity : ComponentActivity() {
                     strings = crashStrings,
                     isRtl = crashLang.isRtl,
                     onRestartApp = {
-                        prefs.edit().remove(KEY_LAST_CRASH_TRACE).commit()
+                        CrashReporter.clearSavedReport(this@MainActivity)
                         crashReport = null
                         val restartIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -129,7 +92,7 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             } else {
-                WebForgeApp()
+                WebForgeApp(launchIntent = intent)
             }
         }
     }
@@ -143,6 +106,7 @@ private fun CrashReportScreen(
     onRestartApp: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
 
     WebForgeTheme {
@@ -220,7 +184,7 @@ private fun CrashReportScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedButton(
                             onClick = {
@@ -233,19 +197,40 @@ private fun CrashReportScreen(
                                 .testTag("crash_copy_button"),
                         ) {
                             Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(strings.copyCode)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "WebForge Crash Report")
+                                        putExtra(Intent.EXTRA_TEXT, stackTrace)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, strings.crashReportTitle))
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("crash_share_button"),
+                        ) {
+                            Icon(Icons.Rounded.Share, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isRtl) "مشاركة" else "Share")
                         }
 
                         Button(
                             onClick = onRestartApp,
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(1.2f)
                                 .height(48.dp)
                                 .testTag("crash_restart_button"),
                         ) {
                             Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(strings.restartAppAction)
                         }
                     }

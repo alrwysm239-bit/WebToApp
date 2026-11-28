@@ -155,7 +155,7 @@
     <string name="free_publish_title">免费发布网站（无需令牌）</string>
     <string name="free_publish_subtitle">免注册即时生成 HTTPS 链接和二维码</string>
     <string name="free_publish_button">免费创建在线网站</string>
-    <string name="free_publish_no_token_note">100% 免费托管，无需账号或 Token。</string>
+    <string name="free_publish_no_token_note" formatted="false">100% 免费托管，无需账号或 Token。</string>
     <string name="paste_in_box_title">粘贴或输入 HTML 代码</string>
     <string name="build_direct_apk_btn">直接构建并保存 APK（免费）</string>
     <string name="building_apk_msg">正在设备端构建并签名 APK…</string>
@@ -229,7 +229,7 @@
     <string name="dynamic_color_setting">动态取色 (Material You)</string>
     <string name="dynamic_color_subtitle">匹配系统壁纸配色 (Android 12+)</string>
     <string name="font_scale_setting">字体缩放</string>
-    <string name="font_scale_subtitle">界面文字大小从 85% 调整至 200%</string>
+    <string name="font_scale_subtitle" formatted="false">界面文字大小从 85% 调整至 200%</string>
     <string name="wcag_contrast_label">WCAG 对比度</string>
     <string name="color_hue_label">色相</string>
     <string name="color_saturation_label">饱和度</string>
