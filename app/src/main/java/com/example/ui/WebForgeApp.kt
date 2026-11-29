@@ -85,6 +85,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 import com.example.ui.components.AiChatFullScreenDialog
 import com.example.ui.components.AiOfflineHistorySheet
+import com.example.ui.components.AiStudioSheetCoreActions
+import com.example.ui.components.AiStudioSheetProActions
 import com.example.ui.components.FileManagerSheet
 import com.example.ui.components.GeminiAiStudioSheet
 import com.example.ui.components.OfflineModeBanner
@@ -808,102 +810,86 @@ fun WebForgeApp(
                 GeminiAiStudioSheet(
                     initialPrompt = aiInitialPrompt,
                     initialMobileAppMode = true,
-                    projectName = state.projectName,
-                    appConfig = state.appConfig,
-                    currentCode = state.currentEditorCode,
-                    aiTaskState = state.aiTaskState,
-                    chatHistory = state.aiChatHistory,
-                    pendingVisionAttachment = state.pendingVisionAttachment,
-                    aiIdentitySuggestion = state.aiIdentitySuggestion,
-                    isGeneratingIdentity = state.isGeneratingIdentity,
-                    isGeneratingAiIcon = state.isGeneratingAiIcon,
-                    aiGeneratedIconPreviewBase64 = state.aiGeneratedIconPreviewBase64,
-                    aiIconOptions = state.aiIconOptions,
-                    selectedAiIconIndex = state.selectedAiIconIndex,
-                    canUndoWebsiteCustomize = state.canUndoWebsiteCustomize,
-                    subdomainChecks = state.subdomainChecks,
-                    isCheckingSubdomains = state.isCheckingSubdomains,
-                    aiCodeReviewResult = state.aiCodeReviewResult,
-                    isRunningAiReview = state.isRunningAiReview,
-                    generatedMarketingCopy = state.generatedMarketingCopy,
-                    generatedLegalHtml = state.generatedLegalHtml,
-                    isOffline = state.isEffectiveOffline,
-                    isRtl = state.settings.language.isRtl,
-                    onGenerateSite = { prompt, mobileAppMode ->
-                        viewModel.generateSiteFromPrompt(prompt, mobileAppMode)
-                    },
-                    onQuickAction = viewModel::runAiQuickAction,
-                    onPickVisionImage = {
-                        aiVisionPhotoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onClearVisionImage = viewModel::clearAttachedVisionImage,
-                    onSendChat = { msg, mode -> viewModel.sendAiChatMessage(msg, mode) },
-                    onClearChat = viewModel::clearAiChatHistory,
-                    onAutoDetectIdentity = { viewModel.autoDetectIdentityFromCode() },
-                    onSuggestIdentityWithAi = { hint -> viewModel.suggestIdentityWithAi(hint) },
-                    onPinIdentityItem = viewModel::pinIdentityItem,
-                    onAutoPickEverything = viewModel::autoPickEverythingWithAi,
-                    onGenerateSuffixPackage = { viewModel.generateAutoPackageWithSuffix() },
-                    onApplyIdentity = { name, pkg, dom, color, updateHtml ->
-                        viewModel.applyIdentitySuggestion(name, pkg, dom, color, updateHtml)
-                    },
-                    onGenerateAiIcon = { style -> viewModel.generateAiAppIcon(stylePrompt = style, autoApply = false) },
-                    onGenerateFourIcons = { style, colorHex, stylePrompt ->
-                        viewModel.generateFourAiIcons(style, colorHex, stylePrompt)
-                    },
-                    onSelectAiIconOption = { idx -> viewModel.selectAiIconOption(idx) },
-                    onApplyAiIcon = viewModel::applyGeneratedAiIcon,
-                    onExportFullIconPack = { viewModel.exportIconSplashPackZip(saveViaSaf = true) },
-                    onApplyFullWebsiteProps = viewModel::applyFullWebsiteProperties,
-                    onUndoWebsiteCustomize = viewModel::undoWebsiteHtmlChange,
-                    onCheckSubdomains = viewModel::checkAllTenSubdomains,
-                    onCustomizeWebsiteWithAi = viewModel::customizeWebsiteWithAi,
-                    onApplyProposedCode = { code ->
-                        viewModel.applyAiProposedCode(code)
-                        showAiStudioSheet = false
-                        navigateToTab(ROUTE_EDITOR)
-                    },
-                    onApplyAndPreview = { code ->
-                        viewModel.applyAiProposedCode(code)
-                        viewModel.reloadPreview()
-                        showAiStudioSheet = false
-                        navigateToTab(ROUTE_PREVIEW)
-                    },
-                    onApplyAndBuildApk = { code ->
-                        viewModel.applyAiProposedCode(code)
-                        showAiStudioSheet = false
-                        pendingAutoApkBuilder = true
-                        navigateToTab(ROUTE_EXPORT)
-                    },
-                    onApplyFilePatches = { patches ->
-                        viewModel.applyFilePatches(patches)
-                        showAiStudioSheet = false
-                        navigateToTab(ROUTE_EDITOR)
-                    },
-                    onRunDeepReview = viewModel::runAiDeepReview,
-                    onGeneratePage = viewModel::generatePageWithAi,
-                    onPickScreenshotToHtml = {
-                        screenshotToHtmlPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onGenerateMarketingCopy = viewModel::generateMarketingCopyWithAi,
-                    onGenerateMultiLangLegal = viewModel::generateMultiLangLegalDocs,
-                    onAddLegalPageToAssets = viewModel::addGeneratedLegalPageToAssets,
-                    onOpenFullGeminiChat = {
-                        showAiStudioSheet = false
-                        showFullGeminiChat = true
-                    },
-                    onRetryLastAction = viewModel::retryLastAiAction,
-                    onDiscardTask = viewModel::discardAiTask,
-                    onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
-                    onOpenOfflineHistory = {
-                        offlineHistoryInitialTab = 1
-                        showOfflineHistorySheet = true
-                    },
-                    onStopAi = viewModel::stopAiGeneration,
+                    state = state,
+                    coreActions = AiStudioSheetCoreActions(
+                        onGenerateSite = { prompt, mobileAppMode ->
+                            viewModel.generateSiteFromPrompt(prompt, mobileAppMode)
+                        },
+                        onQuickAction = viewModel::runAiQuickAction,
+                        onPickVisionImage = {
+                            aiVisionPhotoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onClearVisionImage = viewModel::clearAttachedVisionImage,
+                        onSendChat = { msg, mode -> viewModel.sendAiChatMessage(msg, mode) },
+                        onClearChat = viewModel::clearAiChatHistory,
+                        onApplyProposedCode = { code ->
+                            viewModel.applyAiProposedCode(code)
+                            showAiStudioSheet = false
+                            navigateToTab(ROUTE_EDITOR)
+                        },
+                        onApplyAndPreview = { code ->
+                            viewModel.applyAiProposedCode(code)
+                            viewModel.reloadPreview()
+                            showAiStudioSheet = false
+                            navigateToTab(ROUTE_PREVIEW)
+                        },
+                        onApplyAndBuildApk = { code ->
+                            viewModel.applyAiProposedCode(code)
+                            showAiStudioSheet = false
+                            pendingAutoApkBuilder = true
+                            navigateToTab(ROUTE_EXPORT)
+                        },
+                        onApplyFilePatches = { patches ->
+                            viewModel.applyFilePatches(patches)
+                            showAiStudioSheet = false
+                            navigateToTab(ROUTE_EDITOR)
+                        },
+                        onOpenFullGeminiChat = {
+                            showAiStudioSheet = false
+                            showFullGeminiChat = true
+                        },
+                        onOpenOfflineHistory = {
+                            offlineHistoryInitialTab = 1
+                            showOfflineHistorySheet = true
+                        },
+                        onStopAi = viewModel::stopAiGeneration,
+                        onRetryLastAction = viewModel::retryLastAiAction,
+                        onDiscardTask = viewModel::discardAiTask,
+                        onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
+                    ),
+                    proActions = AiStudioSheetProActions(
+                        onAutoDetectIdentity = { viewModel.autoDetectIdentityFromCode() },
+                        onSuggestIdentityWithAi = { hint -> viewModel.suggestIdentityWithAi(hint) },
+                        onPinIdentityItem = viewModel::pinIdentityItem,
+                        onAutoPickEverything = viewModel::autoPickEverythingWithAi,
+                        onGenerateSuffixPackage = { viewModel.generateAutoPackageWithSuffix() },
+                        onApplyIdentity = { name, pkg, dom, color, updateHtml ->
+                            viewModel.applyIdentitySuggestion(name, pkg, dom, color, updateHtml)
+                        },
+                        onGenerateAiIcon = { style -> viewModel.generateAiAppIcon(stylePrompt = style, autoApply = false) },
+                        onGenerateFourIcons = { style, colorHex, stylePrompt ->
+                            viewModel.generateFourAiIcons(style, colorHex, stylePrompt)
+                        },
+                        onSelectAiIconOption = { idx -> viewModel.selectAiIconOption(idx) },
+                        onApplyAiIcon = viewModel::applyGeneratedAiIcon,
+                        onExportFullIconPack = { viewModel.exportIconSplashPackZip(saveViaSaf = true) },
+                        onApplyFullWebsiteProps = viewModel::applyFullWebsiteProperties,
+                        onUndoWebsiteCustomize = viewModel::undoWebsiteHtmlChange,
+                        onCheckSubdomains = viewModel::checkAllTenSubdomains,
+                        onCustomizeWebsiteWithAi = viewModel::customizeWebsiteWithAi,
+                        onRunDeepReview = viewModel::runAiDeepReview,
+                        onGeneratePage = viewModel::generatePageWithAi,
+                        onPickScreenshotToHtml = {
+                            screenshotToHtmlPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onGenerateMarketingCopy = viewModel::generateMarketingCopyWithAi,
+                        onGenerateMultiLangLegal = viewModel::generateMultiLangLegalDocs,
+                        onAddLegalPageToAssets = viewModel::addGeneratedLegalPageToAssets,
+                    ),
                     onDismiss = { showAiStudioSheet = false },
                 )
             }

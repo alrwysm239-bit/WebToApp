@@ -1002,7 +1002,7 @@ fun AndroidConfigSheet(
                 onConfigChange { c -> c.copy(fullscreen = it) }
             }
             ToggleLine(strings.bottomNavBarLabel, config.bottomNavBarEnabled) {
-                onConfigChange { c -> c.copy(bottomNavBarEnabled = it) }
+                onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(bottomNavBarEnabled = it)) }
             }
             ToggleLine(strings.showFloatingBarLabel, config.showFloatingBar) {
                 onConfigChange { c -> c.copy(showFloatingBar = it) }
@@ -1026,13 +1026,13 @@ fun AndroidConfigSheet(
                 onConfigChange { c -> c.copy(openExternalLinksInBrowser = it) }
             }
             ToggleLine(strings.blockAdsTrackersLabel, config.blockAdsTrackers) {
-                onConfigChange { c -> c.copy(blockAdsTrackers = it) }
+                onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(blockAdsTrackers = it)) }
             }
             ToggleLine(strings.preventScreenshotsLabel, config.preventScreenshots) {
-                onConfigChange { c -> c.copy(preventScreenshots = it) }
+                onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(preventScreenshots = it)) }
             }
             ToggleLine(strings.exitDialogLabel, config.exitDialogEnabled) {
-                onConfigChange { c -> c.copy(exitDialogEnabled = it) }
+                onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(exitDialogEnabled = it)) }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -1051,13 +1051,13 @@ fun AndroidConfigSheet(
                         Text(strings.appLockSectionTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ext.accent)
                     }
                     ToggleLine(strings.appLockEnabledLabel, config.appLockEnabled) {
-                        onConfigChange { c -> c.copy(appLockEnabled = it) }
+                        onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(appLockEnabled = it)) }
                     }
                     AnimatedVisibility(visible = config.appLockEnabled) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = config.appLockTitle,
-                                onValueChange = { v -> onConfigChange { it.copy(appLockTitle = v) } },
+                                onValueChange = { v -> onConfigChange { it.copy(webToApp = it.webToApp.copy(appLockTitle = v)) } },
                                 label = { Text(strings.appLockTitleLabel) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -1065,7 +1065,7 @@ fun AndroidConfigSheet(
                             )
                             OutlinedTextField(
                                 value = config.appLockPassword,
-                                onValueChange = { v -> onConfigChange { it.copy(appLockPassword = v) } },
+                                onValueChange = { v -> onConfigChange { it.copy(webToApp = it.webToApp.copy(appLockPassword = v)) } },
                                 label = { Text(strings.appLockPasswordLabel) },
                                 visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
@@ -1093,16 +1093,16 @@ fun AndroidConfigSheet(
                         Text(strings.adsSectionTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ext.success)
                     }
                     ToggleLine(strings.adsEnabledLabel, config.adsEnabled) {
-                        onConfigChange { c -> c.copy(adsEnabled = it) }
+                        onConfigChange { c -> c.copy(ads = c.ads.copy(adsEnabled = it)) }
                     }
                     AnimatedVisibility(visible = config.adsEnabled) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             ToggleLine(if (isRtl) "إظهار بانر الإعلان بالأسفل" else "Show Bottom Ad Banner", config.adPlacementBottomBanner) {
-                                onConfigChange { c -> c.copy(adPlacementBottomBanner = it) }
+                                onConfigChange { c -> c.copy(ads = c.ads.copy(adPlacementBottomBanner = it)) }
                             }
                             OutlinedTextField(
                                 value = config.admobAppId,
-                                onValueChange = { v -> onConfigChange { it.copy(admobAppId = v) } },
+                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(admobAppId = v)) } },
                                 label = { Text("AdMob App ID (ca-app-pub-...)") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -1110,7 +1110,7 @@ fun AndroidConfigSheet(
                             )
                             OutlinedTextField(
                                 value = config.admobBannerId,
-                                onValueChange = { v -> onConfigChange { it.copy(admobBannerId = v) } },
+                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(admobBannerId = v)) } },
                                 label = { Text("AdMob Banner ID") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -1118,7 +1118,7 @@ fun AndroidConfigSheet(
                             )
                             OutlinedTextField(
                                 value = config.admobInterstitialId,
-                                onValueChange = { v -> onConfigChange { it.copy(admobInterstitialId = v) } },
+                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(admobInterstitialId = v)) } },
                                 label = { Text("AdMob Interstitial ID") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -1126,7 +1126,7 @@ fun AndroidConfigSheet(
                             )
                             OutlinedTextField(
                                 value = config.metaAudienceBannerId,
-                                onValueChange = { v -> onConfigChange { it.copy(metaAudienceBannerId = v) } },
+                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(metaAudienceBannerId = v)) } },
                                 label = { Text("Meta / Facebook Audience Placement ID") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -1135,7 +1135,7 @@ fun AndroidConfigSheet(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = config.unityGameId,
-                                    onValueChange = { v -> onConfigChange { it.copy(unityGameId = v) } },
+                                    onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(unityGameId = v)) } },
                                     label = { Text("Unity Game ID") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
@@ -1143,7 +1143,7 @@ fun AndroidConfigSheet(
                                 )
                                 OutlinedTextField(
                                     value = config.appLovinSdkKey,
-                                    onValueChange = { v -> onConfigChange { it.copy(appLovinSdkKey = v) } },
+                                    onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(appLovinSdkKey = v)) } },
                                     label = { Text("AppLovin Key") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
@@ -1152,7 +1152,7 @@ fun AndroidConfigSheet(
                             }
                             OutlinedTextField(
                                 value = config.customHtmlAdScript,
-                                onValueChange = { v -> onConfigChange { it.copy(customHtmlAdScript = v) } },
+                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(customHtmlAdScript = v)) } },
                                 label = { Text(if (isRtl) "كود إعلانات HTML/JS (AdSense / Adsterra / Monetag)" else "Custom HTML/JS Ad Script (AdSense/Adsterra)") },
                                 maxLines = 3,
                                 shape = RoundedCornerShape(12.dp),
@@ -1264,7 +1264,7 @@ fun AndroidConfigSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = config.deepLinkScheme,
-                        onValueChange = { v -> onConfigChange { it.copy(deepLinkScheme = v) } },
+                        onValueChange = { v -> onConfigChange { it.copy(webToApp = it.webToApp.copy(deepLinkScheme = v)) } },
                         label = { Text("Deep Link Scheme (e.g. myapp)") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -1272,7 +1272,7 @@ fun AndroidConfigSheet(
                     )
                     OutlinedTextField(
                         value = config.aboutAppText,
-                        onValueChange = { v -> onConfigChange { it.copy(aboutAppText = v) } },
+                        onValueChange = { v -> onConfigChange { it.copy(webToApp = it.webToApp.copy(aboutAppText = v)) } },
                         label = { Text(if (isRtl) "نص نافذة حول التطبيق (About)" else "About App Dialog Text") },
                         maxLines = 2,
                         shape = RoundedCornerShape(12.dp),

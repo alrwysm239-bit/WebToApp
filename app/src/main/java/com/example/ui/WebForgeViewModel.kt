@@ -26,6 +26,7 @@ import com.example.data.model.AiChatConversation
 import com.example.data.model.AiChatMessage
 import com.example.data.model.AiChatMode
 import com.example.data.model.AiCodeReviewResult
+import com.example.data.model.AiExtensionUiState
 import com.example.data.model.AiFilePatch
 import com.example.data.model.AiIconStyle
 import com.example.data.model.AiIdentitySuggestion
@@ -118,22 +119,24 @@ data class WebForgeUiState(
     val isBuildingApk: Boolean = false,
     val pendingVisionAttachment: PendingVisionAttachment? = null,
     val pendingDocumentAttachment: AttachedDocumentPayload? = null,
-    val aiIdentitySuggestion: AiIdentitySuggestion? = null,
-    val isGeneratingIdentity: Boolean = false,
-    val isGeneratingAiIcon: Boolean = false,
-    val aiGeneratedIconPreviewBase64: String? = null,
-    val aiIconOptions: List<String> = emptyList(),
-    val selectedAiIconIndex: Int = 0,
-    val aiIconAdaptivePreviewBytes: ByteArray? = null,
-    val canUndoWebsiteCustomize: Boolean = false,
-    val subdomainChecks: Map<String, SubdomainCheckResult> = emptyMap(),
-    val isCheckingSubdomains: Boolean = false,
-    val aiCodeReviewResult: AiCodeReviewResult? = null,
-    val isRunningAiReview: Boolean = false,
-    val generatedMarketingCopy: String? = null,
-    val generatedLegalHtml: String? = null,
+    val aiExt: AiExtensionUiState = AiExtensionUiState(),
     val isProjectsLoading: Boolean = true,
 ) {
+    val aiIdentitySuggestion: AiIdentitySuggestion? get() = aiExt.aiIdentitySuggestion
+    val isGeneratingIdentity: Boolean get() = aiExt.isGeneratingIdentity
+    val isGeneratingAiIcon: Boolean get() = aiExt.isGeneratingAiIcon
+    val aiGeneratedIconPreviewBase64: String? get() = aiExt.aiGeneratedIconPreviewBase64
+    val aiIconOptions: List<String> get() = aiExt.aiIconOptions
+    val selectedAiIconIndex: Int get() = aiExt.selectedAiIconIndex
+    val aiIconAdaptivePreviewBytes: ByteArray? get() = aiExt.aiIconAdaptivePreviewBytes
+    val canUndoWebsiteCustomize: Boolean get() = aiExt.canUndoWebsiteCustomize
+    val subdomainChecks: Map<String, SubdomainCheckResult> get() = aiExt.subdomainChecks
+    val isCheckingSubdomains: Boolean get() = aiExt.isCheckingSubdomains
+    val aiCodeReviewResult: AiCodeReviewResult? get() = aiExt.aiCodeReviewResult
+    val isRunningAiReview: Boolean get() = aiExt.isRunningAiReview
+    val generatedMarketingCopy: String? get() = aiExt.generatedMarketingCopy
+    val generatedLegalHtml: String? get() = aiExt.generatedLegalHtml
+
     val isEffectiveOffline: Boolean
         get() = settings.offlineMode || !isDeviceOnline
 
@@ -1234,9 +1237,11 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 aiTaskState = AiTaskState.Idle,
-                isGeneratingIdentity = false,
-                isGeneratingAiIcon = false,
-                isRunningAiReview = false,
+                aiExt = it.aiExt.copy(
+                    isGeneratingIdentity = false,
+                    isGeneratingAiIcon = false,
+                    isRunningAiReview = false,
+                ),
             )
         }
     }
@@ -1730,7 +1735,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         val updatedItems = current.items.mapIndexed { idx, item ->
             if (idx == index) item.copy(isPinned = !item.isPinned) else item
         }
-        _uiState.update { it.copy(aiIdentitySuggestion = current.copy(items = updatedItems)) }
+        _uiState.update { it.copy(aiExt = it.aiExt.copy(aiIdentitySuggestion = current.copy(items = updatedItems))) }
     }
 
     fun suggestIdentityWithAi(hint: String = "", autoApplyFirst: Boolean = false) {
@@ -1748,7 +1753,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         val pinned = st.aiIdentitySuggestion?.items?.filter { it.isPinned }.orEmpty()
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            _uiState.update { it.copy(isGeneratingIdentity = true) }
+            _uiState.update { it.copy(aiExt = it.aiExt.copy(isGeneratingIdentity = true)) }
             runCatching {
                 geminiAssistant.suggestIdentityWithAi(
                     currentCode = st.effectiveEntryHtml,
@@ -1763,7 +1768,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     responseText = "${suggestion.appNames.joinToString(" • ")}\n${suggestion.suggestedPackageName}\n${suggestion.freeDomains.joinToString("\n")}",
                     proposedCode = null,
                 )
-                _uiState.update { it.copy(isGeneratingIdentity = false, aiIdentitySuggestion = suggestion) }
+                _uiState.update { it.copy(aiExt = it.aiExt.copy(isGeneratingIdentity = false, aiIdentitySuggestion = suggestion)) }
                 if (autoApplyFirst) {
                     applyIdentitySuggestion(
                         name = suggestion.appNames.firstOrNull().orEmpty(),
@@ -1775,7 +1780,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                _uiState.update { it.copy(isGeneratingIdentity = false) }
+                _uiState.update { it.copy(aiExt = it.aiExt.copy(isGeneratingIdentity = false)) }
                 emitMessage(err.localizedMessage ?: strings().retryAction)
             }
         }
@@ -1850,7 +1855,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            _uiState.update { it.copy(isGeneratingAiIcon = true) }
+            _uiState.update { it.copy(aiExt = it.aiExt.copy(isGeneratingAiIcon = true)) }
             runCatching {
                 if (st.isEffectiveOffline) {
                     withContext(Dispatchers.Default) {
@@ -1886,11 +1891,13 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 }
                 _uiState.update { cur ->
                     cur.copy(
-                        isGeneratingAiIcon = false,
-                        aiIconOptions = options,
-                        selectedAiIconIndex = 0,
-                        aiGeneratedIconPreviewBase64 = chosen,
-                        aiIconAdaptivePreviewBytes = adaptiveBytes,
+                        aiExt = cur.aiExt.copy(
+                            isGeneratingAiIcon = false,
+                            aiIconOptions = options,
+                            selectedAiIconIndex = 0,
+                            aiGeneratedIconPreviewBase64 = chosen,
+                            aiIconAdaptivePreviewBytes = adaptiveBytes,
+                        ),
                         appConfig = if (autoApplyFirst && chosen != null) {
                             cur.appConfig.copy(customIconBase64 = chosen)
                         } else cur.appConfig,
@@ -1908,10 +1915,12 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 val chosen = fallback.firstOrNull()
                 _uiState.update {
                     it.copy(
-                        isGeneratingAiIcon = false,
-                        aiIconOptions = fallback,
-                        selectedAiIconIndex = 0,
-                        aiGeneratedIconPreviewBase64 = chosen,
+                        aiExt = it.aiExt.copy(
+                            isGeneratingAiIcon = false,
+                            aiIconOptions = fallback,
+                            selectedAiIconIndex = 0,
+                            aiGeneratedIconPreviewBase64 = chosen,
+                        ),
                     )
                 }
             }
@@ -1927,9 +1936,11 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             }
             _uiState.update { st ->
                 st.copy(
-                    selectedAiIconIndex = index,
-                    aiGeneratedIconPreviewBase64 = b64,
-                    aiIconAdaptivePreviewBytes = adaptive,
+                    aiExt = st.aiExt.copy(
+                        selectedAiIconIndex = index,
+                        aiGeneratedIconPreviewBase64 = b64,
+                        aiIconAdaptivePreviewBytes = adaptive,
+                    ),
                     appConfig = if (applyNow) st.appConfig.copy(customIconBase64 = b64) else st.appConfig,
                 )
             }
@@ -1961,7 +1972,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         if (st.isGeneratingIdentity || st.isGeneratingAiIcon) return
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            _uiState.update { it.copy(isGeneratingIdentity = true, isGeneratingAiIcon = true) }
+            _uiState.update { it.copy(aiExt = it.aiExt.copy(isGeneratingIdentity = true, isGeneratingAiIcon = true)) }
             runCatching {
                 if (st.isEffectiveOffline) {
                     val meta = HtmlToolkit.extractSiteMetadata(st.effectiveEntryHtml, st.projectName, st.assets)
@@ -1998,14 +2009,16 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 }
                 _uiState.update { cur ->
                     cur.copy(
-                        isGeneratingIdentity = false,
-                        isGeneratingAiIcon = false,
                         projectName = chosenName,
-                        aiIdentitySuggestion = suggestion,
-                        aiIconOptions = icons,
-                        selectedAiIconIndex = 0,
-                        aiGeneratedIconPreviewBase64 = chosenIcon,
-                        aiIconAdaptivePreviewBytes = adaptive,
+                        aiExt = cur.aiExt.copy(
+                            isGeneratingIdentity = false,
+                            isGeneratingAiIcon = false,
+                            aiIdentitySuggestion = suggestion,
+                            aiIconOptions = icons,
+                            selectedAiIconIndex = 0,
+                            aiGeneratedIconPreviewBase64 = chosenIcon,
+                            aiIconAdaptivePreviewBytes = adaptive,
+                        ),
                         appConfig = cur.appConfig.copy(
                             appName = chosenName,
                             packageName = suggestion.suggestedPackageName,
@@ -2025,7 +2038,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 )
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                _uiState.update { it.copy(isGeneratingIdentity = false, isGeneratingAiIcon = false) }
+                _uiState.update { it.copy(aiExt = it.aiExt.copy(isGeneratingIdentity = false, isGeneratingAiIcon = false)) }
                 emitMessage(err.localizedMessage ?: strings().retryAction)
             }
         }
@@ -2067,7 +2080,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             cur.copy(
                 projectName = cleanName,
                 htmlContent = nextHtml,
-                canUndoWebsiteCustomize = true,
+                aiExt = cur.aiExt.copy(canUndoWebsiteCustomize = true),
                 previewRevision = cur.previewRevision + 1,
                 appConfig = cur.appConfig.copy(
                     appName = cleanName,
@@ -2090,7 +2103,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         val prev = websiteCustomizeUndoHtml ?: return
         websiteCustomizeUndoHtml = null
         updateCode(prev, recordUndo = false)
-        _uiState.update { it.copy(canUndoWebsiteCustomize = false) }
+        _uiState.update { it.copy(aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false)) }
         emitMessage(
             if (_uiState.value.settings.language.isRtl) "تم التراجع عن تعديل الصفحة ✓"
             else "Website edit reverted ✓",
@@ -2105,7 +2118,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         if (domains.isEmpty()) return
         val tokens = _uiState.value.settings.savedTokens
         viewModelScope.launch {
-            _uiState.update { it.copy(isCheckingSubdomains = true) }
+            _uiState.update { it.copy(aiExt = it.aiExt.copy(isCheckingSubdomains = true)) }
             val results = kotlinx.coroutines.coroutineScope {
                 domains.take(10).map { host ->
                     async(Dispatchers.IO) {
@@ -2131,8 +2144,10 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             }
             _uiState.update { cur ->
                 cur.copy(
-                    isCheckingSubdomains = false,
-                    subdomainChecks = cur.subdomainChecks + results.toMap(),
+                    aiExt = cur.aiExt.copy(
+                        isCheckingSubdomains = false,
+                        subdomainChecks = cur.subdomainChecks + results.toMap(),
+                    ),
                 )
             }
         }
@@ -2192,7 +2207,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 )
                 _uiState.update {
                     it.copy(
-                        canUndoWebsiteCustomize = true,
+                        aiExt = it.aiExt.copy(canUndoWebsiteCustomize = true),
                         aiTaskState = AiTaskState.Success(
                             text = okText,
                             proposedCode = updatedHtml,
@@ -2218,7 +2233,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            _uiState.update { it.copy(isRunningAiReview = true) }
+            _uiState.update { it.copy(aiExt = it.aiExt.copy(isRunningAiReview = true)) }
             runCatching {
                 geminiAssistant.runAiCodeAudit(
                     currentCode = st.effectiveEntryHtml,
@@ -2228,8 +2243,10 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             }.onSuccess { res ->
                 _uiState.update { cur ->
                     cur.copy(
-                        isRunningAiReview = false,
-                        aiCodeReviewResult = res,
+                        aiExt = cur.aiExt.copy(
+                            isRunningAiReview = false,
+                            aiCodeReviewResult = res,
+                        ),
                         aiTaskState = if (res.proposedFixedHtml != null) {
                             AiTaskState.Success(
                                 text = if (preferAr) "تم تجهيز إصلاح الكود من المراجعة (${res.score}/100)" else "Audit fix ready (${res.score}/100)",
@@ -2240,7 +2257,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                _uiState.update { it.copy(isRunningAiReview = false) }
+                _uiState.update { it.copy(aiExt = it.aiExt.copy(isRunningAiReview = false)) }
                 emitMessage(err.localizedMessage ?: strings().retryAction)
             }
         }
@@ -2326,7 +2343,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     preferArabic = preferAr,
                 )
             }.onSuccess { copy ->
-                _uiState.update { it.copy(aiTaskState = AiTaskState.Idle, generatedMarketingCopy = copy) }
+                _uiState.update { it.copy(aiTaskState = AiTaskState.Idle, aiExt = it.aiExt.copy(generatedMarketingCopy = copy)) }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 _uiState.update { it.copy(aiTaskState = AiTaskState.Error(err.localizedMessage ?: strings().retryAction)) }
@@ -2358,7 +2375,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 if (docType == "terms") AssetAndStoreGenerator.buildTermsHtml(appName, targetLangCode, contactEmail)
                 else AssetAndStoreGenerator.buildPrivacyPolicyHtml(appName, targetLangCode, contactEmail)
             }
-            _uiState.update { it.copy(aiTaskState = AiTaskState.Idle, generatedLegalHtml = html) }
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Idle, aiExt = it.aiExt.copy(generatedLegalHtml = html)) }
         }
     }
 
@@ -2451,7 +2468,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
         _uiState.update { st ->
             st.copy(
-                canUndoWebsiteCustomize = true,
+                aiExt = st.aiExt.copy(canUndoWebsiteCustomize = true),
                 aiChatHistory = st.aiChatHistory.map { msg ->
                     if (msg.proposedCode == proposedCode) msg.copy(isApplied = true) else msg
                 },

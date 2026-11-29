@@ -91,9 +91,56 @@ import com.example.data.model.SubdomainCheckResult
 import com.example.data.model.TemplateItem
 import com.example.domain.CodeLinterAndAudit
 import com.example.domain.TemplateCatalog
+import androidx.compose.runtime.Immutable
+import com.example.ui.WebForgeUiState
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.MonoFontFamily
+
+@Immutable
+class AiStudioSheetCoreActions(
+    val onGenerateSite: (prompt: String, mobileAppMode: Boolean) -> Unit,
+    val onQuickAction: (AiQuickAction) -> Unit,
+    val onPickVisionImage: () -> Unit,
+    val onClearVisionImage: () -> Unit,
+    val onSendChat: (String, AiChatMode) -> Unit,
+    val onClearChat: () -> Unit,
+    val onApplyProposedCode: (String) -> Unit,
+    val onApplyAndPreview: (String) -> Unit,
+    val onApplyAndBuildApk: (String) -> Unit,
+    val onApplyFilePatches: (List<AiFilePatch>) -> Unit = {},
+    val onOpenFullGeminiChat: () -> Unit = {},
+    val onOpenOfflineHistory: () -> Unit = {},
+    val onStopAi: () -> Unit = {},
+    val onRetryLastAction: () -> Unit,
+    val onDiscardTask: () -> Unit,
+    val onCopiedFeedback: () -> Unit,
+)
+
+@Immutable
+class AiStudioSheetProActions(
+    val onAutoDetectIdentity: () -> Unit,
+    val onSuggestIdentityWithAi: (String) -> Unit,
+    val onPinIdentityItem: (Int) -> Unit = {},
+    val onAutoPickEverything: () -> Unit = {},
+    val onGenerateSuffixPackage: () -> Unit = {},
+    val onApplyIdentity: (name: String, packageName: String, domain: String, colorHex: String, updateHtml: Boolean) -> Unit,
+    val onGenerateAiIcon: (stylePrompt: String) -> Unit,
+    val onGenerateFourIcons: (AiIconStyle, String?, String) -> Unit = { _, _, p -> onGenerateAiIcon(p) },
+    val onSelectAiIconOption: (Int) -> Unit = {},
+    val onApplyAiIcon: () -> Unit,
+    val onExportFullIconPack: () -> Unit = {},
+    val onApplyFullWebsiteProps: (String, String, String, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    val onUndoWebsiteCustomize: () -> Unit = {},
+    val onCheckSubdomains: (List<String>) -> Unit = {},
+    val onCustomizeWebsiteWithAi: (siteName: String, domain: String, colorHex: String, notes: String) -> Unit,
+    val onRunDeepReview: (Boolean) -> Unit = {},
+    val onGeneratePage: (String) -> Unit = {},
+    val onPickScreenshotToHtml: () -> Unit = {},
+    val onGenerateMarketingCopy: (String) -> Unit = {},
+    val onGenerateMultiLangLegal: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    val onAddLegalPageToAssets: (String, String) -> Unit = { _, _ -> },
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -495,68 +542,35 @@ fun UrlGithubImportDialog(
 fun GeminiAiStudioSheet(
     initialPrompt: String?,
     initialMobileAppMode: Boolean = true,
-    projectName: String,
-    appConfig: AppExportConfig,
-    currentCode: String,
-    aiTaskState: AiTaskState,
-    chatHistory: List<AiChatMessage>,
-    pendingVisionAttachment: PendingVisionAttachment?,
-    aiIdentitySuggestion: AiIdentitySuggestion?,
-    isGeneratingIdentity: Boolean,
-    isGeneratingAiIcon: Boolean,
-    aiGeneratedIconPreviewBase64: String?,
-    aiIconOptions: List<String> = emptyList(),
-    selectedAiIconIndex: Int = 0,
-    canUndoWebsiteCustomize: Boolean = false,
-    subdomainChecks: Map<String, SubdomainCheckResult> = emptyMap(),
-    isCheckingSubdomains: Boolean = false,
-    aiCodeReviewResult: AiCodeReviewResult? = null,
-    isRunningAiReview: Boolean = false,
-    generatedMarketingCopy: String? = null,
-    generatedLegalHtml: String? = null,
-    isOffline: Boolean,
-    isRtl: Boolean,
-    onGenerateSite: (prompt: String, mobileAppMode: Boolean) -> Unit,
-    onQuickAction: (AiQuickAction) -> Unit,
-    onPickVisionImage: () -> Unit,
-    onClearVisionImage: () -> Unit,
-    onSendChat: (String, AiChatMode) -> Unit,
-    onClearChat: () -> Unit,
-    onAutoDetectIdentity: () -> Unit,
-    onSuggestIdentityWithAi: (String) -> Unit,
-    onPinIdentityItem: (Int) -> Unit = {},
-    onAutoPickEverything: () -> Unit = {},
-    onGenerateSuffixPackage: () -> Unit = {},
-    onApplyIdentity: (name: String, packageName: String, domain: String, colorHex: String, updateHtml: Boolean) -> Unit,
-    onGenerateAiIcon: (stylePrompt: String) -> Unit,
-    onGenerateFourIcons: (AiIconStyle, String?, String) -> Unit = { _, _, p -> onGenerateAiIcon(p) },
-    onSelectAiIconOption: (Int) -> Unit = {},
-    onApplyAiIcon: () -> Unit,
-    onExportFullIconPack: () -> Unit = {},
-    onApplyFullWebsiteProps: (String, String, String, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
-    onUndoWebsiteCustomize: () -> Unit = {},
-    onCheckSubdomains: (List<String>) -> Unit = {},
-    onCustomizeWebsiteWithAi: (siteName: String, domain: String, colorHex: String, notes: String) -> Unit,
-    onApplyProposedCode: (String) -> Unit,
-    onApplyAndPreview: (String) -> Unit,
-    onApplyAndBuildApk: (String) -> Unit,
-    onApplyFilePatches: (List<AiFilePatch>) -> Unit = {},
-    onRunDeepReview: (Boolean) -> Unit = {},
-    onGeneratePage: (String) -> Unit = {},
-    onPickScreenshotToHtml: () -> Unit = {},
-    onGenerateMarketingCopy: (String) -> Unit = {},
-    onGenerateMultiLangLegal: (String, String, String, String) -> Unit = { _, _, _, _ -> },
-    onAddLegalPageToAssets: (String, String) -> Unit = { _, _ -> },
-    onOpenFullGeminiChat: () -> Unit = {},
-    onOpenOfflineHistory: () -> Unit = {},
-    onStopAi: () -> Unit = {},
-    onRetryLastAction: () -> Unit,
-    onDiscardTask: () -> Unit,
-    onCopiedFeedback: () -> Unit,
+    state: WebForgeUiState,
+    coreActions: AiStudioSheetCoreActions,
+    proActions: AiStudioSheetProActions,
     onDismiss: () -> Unit,
 ) {
     val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
+    val projectName = state.projectName
+    val appConfig = state.appConfig
+    val currentCode = state.currentEditorCode
+    val aiTaskState = state.aiTaskState
+    val chatHistory = state.aiChatHistory
+    val pendingVisionAttachment = state.pendingVisionAttachment
+    val aiIdentitySuggestion = state.aiIdentitySuggestion
+    val isGeneratingIdentity = state.isGeneratingIdentity
+    val isGeneratingAiIcon = state.isGeneratingAiIcon
+    val aiGeneratedIconPreviewBase64 = state.aiGeneratedIconPreviewBase64
+    val aiIconOptions = state.aiIconOptions
+    val selectedAiIconIndex = state.selectedAiIconIndex
+    val canUndoWebsiteCustomize = state.canUndoWebsiteCustomize
+    val subdomainChecks = state.subdomainChecks
+    val isCheckingSubdomains = state.isCheckingSubdomains
+    val aiCodeReviewResult = state.aiCodeReviewResult
+    val isRunningAiReview = state.isRunningAiReview
+    val generatedMarketingCopy = state.generatedMarketingCopy
+    val generatedLegalHtml = state.generatedLegalHtml
+    val isOffline = state.isEffectiveOffline
+    val isRtl = state.settings.language.isRtl
+
     var activeTab by remember { mutableIntStateOf(0) } // 0=Build, 1=Chat+Vision, 2=Smart 14, 3=Identity+Icon+Domain, 4=Pro AI
     var sitePrompt by remember(initialPrompt) { mutableStateOf(initialPrompt.orEmpty()) }
     var isMobileAppMode by remember(initialMobileAppMode) { mutableStateOf(initialMobileAppMode) }
@@ -614,7 +628,7 @@ fun GeminiAiStudioSheet(
                     )
                 }
                 IconButton(
-                    onClick = onOpenOfflineHistory,
+                    onClick = coreActions.onOpenOfflineHistory,
                     modifier = Modifier.testTag("ai_studio_offline_history_btn"),
                 ) {
                     Icon(Icons.Rounded.History, if (isRtl) "سجل الأوفلاين" else "Offline History", tint = ext.accent)
@@ -625,7 +639,7 @@ fun GeminiAiStudioSheet(
             OutlinedGlowButton(
                 text = if (isRtl) "فتح دردشة Gemini بملء الشاشة ✨" else "Open Fullscreen Gemini Chat ✨",
                 icon = Icons.Rounded.OpenInFull,
-                onClick = onOpenFullGeminiChat,
+                onClick = coreActions.onOpenFullGeminiChat,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "ai_open_fullscreen_chat_btn",
             )
@@ -736,7 +750,7 @@ fun GeminiAiStudioSheet(
                         },
                         icon = Icons.Rounded.AutoAwesome,
                         enabled = sitePrompt.isNotBlank() && aiTaskState !is AiTaskState.Loading && aiTaskState !is AiTaskState.Streaming,
-                        onClick = { onGenerateSite(sitePrompt, isMobileAppMode) },
+                        onClick = { coreActions.onGenerateSite(sitePrompt, isMobileAppMode) },
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "ai_generate_site_button",
                     )
@@ -763,7 +777,7 @@ fun GeminiAiStudioSheet(
                         actions.forEach { (action, label) ->
                             FilterChip(
                                 selected = false,
-                                onClick = { onQuickAction(action) },
+                                onClick = { coreActions.onQuickAction(action) },
                                 label = { Text(label) },
                             )
                         }
@@ -776,13 +790,13 @@ fun GeminiAiStudioSheet(
                         pendingAttachment = pendingVisionAttachment,
                         isOffline = isOffline,
                         isRtl = isRtl,
-                        onPickVisionImage = onPickVisionImage,
-                        onClearVisionImage = onClearVisionImage,
-                        onSendChat = onSendChat,
-                        onClearChat = onClearChat,
-                        onApplyProposedCode = onApplyProposedCode,
-                        onApplyAndPreview = onApplyAndPreview,
-                        onCopiedFeedback = onCopiedFeedback,
+                        onPickVisionImage = coreActions.onPickVisionImage,
+                        onClearVisionImage = coreActions.onClearVisionImage,
+                        onSendChat = coreActions.onSendChat,
+                        onClearChat = coreActions.onClearChat,
+                        onApplyProposedCode = coreActions.onApplyProposedCode,
+                        onApplyAndPreview = coreActions.onApplyAndPreview,
+                        onCopiedFeedback = coreActions.onCopiedFeedback,
                     )
                 }
                 2 -> {
@@ -790,7 +804,7 @@ fun GeminiAiStudioSheet(
                         isOffline = isOffline,
                         isRtl = isRtl,
                         isBusy = aiTaskState is AiTaskState.Loading || aiTaskState is AiTaskState.Streaming,
-                        onQuickAction = onQuickAction,
+                        onQuickAction = coreActions.onQuickAction,
                     )
                 }
                 3 -> {
@@ -809,22 +823,22 @@ fun GeminiAiStudioSheet(
                         isCheckingSubdomains = isCheckingSubdomains,
                         isOffline = isOffline,
                         isRtl = isRtl,
-                        onAutoDetectIdentity = onAutoDetectIdentity,
-                        onSuggestIdentityWithAi = onSuggestIdentityWithAi,
-                        onPinIdentityItem = onPinIdentityItem,
-                        onAutoPickEverything = onAutoPickEverything,
-                        onGenerateSuffixPackage = onGenerateSuffixPackage,
-                        onApplyIdentity = onApplyIdentity,
-                        onGenerateAiIcon = onGenerateAiIcon,
-                        onGenerateFourIcons = onGenerateFourIcons,
-                        onSelectAiIconOption = onSelectAiIconOption,
-                        onApplyAiIcon = onApplyAiIcon,
-                        onExportFullIconPack = onExportFullIconPack,
-                        onApplyFullWebsiteProps = onApplyFullWebsiteProps,
-                        onUndoWebsiteCustomize = onUndoWebsiteCustomize,
-                        onCheckSubdomains = onCheckSubdomains,
-                        onCustomizeWebsiteWithAi = onCustomizeWebsiteWithAi,
-                        onCopiedFeedback = onCopiedFeedback,
+                        onAutoDetectIdentity = proActions.onAutoDetectIdentity,
+                        onSuggestIdentityWithAi = proActions.onSuggestIdentityWithAi,
+                        onPinIdentityItem = proActions.onPinIdentityItem,
+                        onAutoPickEverything = proActions.onAutoPickEverything,
+                        onGenerateSuffixPackage = proActions.onGenerateSuffixPackage,
+                        onApplyIdentity = proActions.onApplyIdentity,
+                        onGenerateAiIcon = proActions.onGenerateAiIcon,
+                        onGenerateFourIcons = proActions.onGenerateFourIcons,
+                        onSelectAiIconOption = proActions.onSelectAiIconOption,
+                        onApplyAiIcon = proActions.onApplyAiIcon,
+                        onExportFullIconPack = proActions.onExportFullIconPack,
+                        onApplyFullWebsiteProps = proActions.onApplyFullWebsiteProps,
+                        onUndoWebsiteCustomize = proActions.onUndoWebsiteCustomize,
+                        onCheckSubdomains = proActions.onCheckSubdomains,
+                        onCustomizeWebsiteWithAi = proActions.onCustomizeWebsiteWithAi,
+                        onCopiedFeedback = coreActions.onCopiedFeedback,
                     )
                 }
                 else -> {
@@ -836,14 +850,14 @@ fun GeminiAiStudioSheet(
                         generatedLegalHtml = generatedLegalHtml,
                         isOffline = isOffline,
                         isRtl = isRtl,
-                        onRunDeepReview = onRunDeepReview,
-                        onApplyFixedHtml = onApplyProposedCode,
-                        onGeneratePage = onGeneratePage,
-                        onPickScreenshotToHtml = onPickScreenshotToHtml,
-                        onGenerateMarketingCopy = onGenerateMarketingCopy,
-                        onGenerateMultiLangLegal = onGenerateMultiLangLegal,
-                        onAddLegalPageToAssets = onAddLegalPageToAssets,
-                        onCopiedFeedback = onCopiedFeedback,
+                        onRunDeepReview = proActions.onRunDeepReview,
+                        onApplyFixedHtml = coreActions.onApplyProposedCode,
+                        onGeneratePage = proActions.onGeneratePage,
+                        onPickScreenshotToHtml = proActions.onPickScreenshotToHtml,
+                        onGenerateMarketingCopy = proActions.onGenerateMarketingCopy,
+                        onGenerateMultiLangLegal = proActions.onGenerateMultiLangLegal,
+                        onAddLegalPageToAssets = proActions.onAddLegalPageToAssets,
+                        onCopiedFeedback = coreActions.onCopiedFeedback,
                     )
                 }
             }
@@ -863,7 +877,7 @@ fun GeminiAiStudioSheet(
                         Spacer(Modifier.width(10.dp))
                         Text(if (isRtl) "Gemini يعمل الآن..." else "Gemini is working...")
                         Spacer(Modifier.width(10.dp))
-                        TextButton(onClick = onStopAi) {
+                        TextButton(onClick = coreActions.onStopAi) {
                             Icon(Icons.Rounded.Stop, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(if (isRtl) "إيقاف" else "Stop", color = MaterialTheme.colorScheme.error)
@@ -889,7 +903,7 @@ fun GeminiAiStudioSheet(
                         OutlinedGlowButton(
                             text = if (isRtl) "إيقاف التوليد ⏹" else "Stop Generation ⏹",
                             icon = Icons.Rounded.Stop,
-                            onClick = onStopAi,
+                            onClick = coreActions.onStopAi,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -912,11 +926,11 @@ fun GeminiAiStudioSheet(
                                 OutlinedGlowButton(
                                     text = if (isRtl) "إعادة المحاولة" else "Retry",
                                     icon = Icons.Rounded.Refresh,
-                                    onClick = onRetryLastAction,
+                                    onClick = coreActions.onRetryLastAction,
                                     modifier = Modifier.weight(1f),
                                     testTag = "ai_retry_button",
                                 )
-                                TextButton(onClick = onDiscardTask) {
+                                TextButton(onClick = coreActions.onDiscardTask) {
                                     Text(strings.close)
                                 }
                             }
@@ -937,7 +951,7 @@ fun GeminiAiStudioSheet(
                                 OutlinedGlowButton(
                                     text = if (isRtl) "تطبيق ${aiTaskState.filePatches.size} ملف ✓" else "Apply ${aiTaskState.filePatches.size} File Patch(es) ✓",
                                     icon = Icons.Rounded.Check,
-                                    onClick = { onApplyFilePatches(aiTaskState.filePatches) },
+                                    onClick = { coreActions.onApplyFilePatches(aiTaskState.filePatches) },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
@@ -951,7 +965,7 @@ fun GeminiAiStudioSheet(
                                     icon = Icons.Rounded.PlayArrow,
                                     brush = MintCtaBrush,
                                     contentColor = Color(0xFF0C0A20),
-                                    onClick = { onApplyAndPreview(proposed) },
+                                    onClick = { coreActions.onApplyAndPreview(proposed) },
                                     modifier = Modifier.fillMaxWidth(),
                                     testTag = "ai_apply_preview_button",
                                 )
@@ -959,7 +973,7 @@ fun GeminiAiStudioSheet(
                                 GradientButton(
                                     text = if (isRtl) "اعتماد وتحويل إلى تطبيق أندرويد APK" else "Apply & Build Android APK",
                                     icon = Icons.Rounded.Android,
-                                    onClick = { onApplyAndBuildApk(proposed) },
+                                    onClick = { coreActions.onApplyAndBuildApk(proposed) },
                                     modifier = Modifier.fillMaxWidth(),
                                     testTag = "ai_apply_apk_button",
                                 )
@@ -968,14 +982,14 @@ fun GeminiAiStudioSheet(
                                     OutlinedGlowButton(
                                         text = strings.aiApplyDiff,
                                         icon = Icons.Rounded.Check,
-                                        onClick = { onApplyProposedCode(proposed) },
+                                        onClick = { coreActions.onApplyProposedCode(proposed) },
                                         modifier = Modifier.weight(1f),
                                         testTag = "ai_apply_diff_button",
                                     )
                                     OutlinedGlowButton(
                                         text = strings.aiDiscardDiff,
                                         icon = Icons.Rounded.Close,
-                                        onClick = onDiscardTask,
+                                        onClick = coreActions.onDiscardTask,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }

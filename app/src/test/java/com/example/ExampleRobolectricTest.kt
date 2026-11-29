@@ -97,10 +97,12 @@ class ExampleRobolectricTest {
             packageName = "com.wahgtv",
             sourceMode = AppSourceMode.HTML,
             orientation = AppOrientation.AUTO,
-            appLockEnabled = true,
-            appLockPassword = "1234",
-            adsEnabled = true,
-            bottomNavBarEnabled = true,
+            ads = com.example.data.model.AppAdsConfig(adsEnabled = true),
+            webToApp = com.example.data.model.WebToAppExtrasConfig(
+                appLockEnabled = true,
+                appLockPassword = "1234",
+                bottomNavBarEnabled = true,
+            ),
         )
 
         val apk1 = OnDeviceApkBuilder.buildSignedApk(
@@ -300,5 +302,23 @@ class ExampleRobolectricTest {
         val db = com.example.data.local.WebForgeDatabase.verifyOrResetOnBackground(context)
         assertTrue(db.openHelper.writableDatabase.isOpen)
         assertEquals(5, db.openHelper.writableDatabase.version)
+    }
+
+    @Test
+    fun `stringsFor loads all 13 json assets cleanly without large constructor`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.data.model.AppLanguage.entries.forEach { lang ->
+            val s = com.example.ui.i18n.stringsFor(context, lang)
+            assertTrue("appName blank for ${lang.code}", s.appName.isNotBlank())
+            assertTrue("navHome blank for ${lang.code}", s.navHome.isNotBlank())
+            assertTrue("crashReportTitle blank for ${lang.code}", s.crashReportTitle.isNotBlank())
+        }
+        val ar = com.example.ui.i18n.stringsFor(context, com.example.data.model.AppLanguage.AR)
+        val en = com.example.ui.i18n.stringsFor(context, com.example.data.model.AppLanguage.EN)
+        val id = com.example.ui.i18n.stringsFor(context, com.example.data.model.AppLanguage.ID)
+        assertEquals("الرئيسية", ar.navHome)
+        assertEquals("Home", en.navHome)
+        assertEquals("Beranda", id.navHome)
+        assertTrue(com.example.ui.i18n.WebForgeStrings::class.java.declaredConstructors.maxOf { it.parameterCount } <= 3)
     }
 }

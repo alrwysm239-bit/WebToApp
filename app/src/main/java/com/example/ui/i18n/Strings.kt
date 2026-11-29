@@ -4,592 +4,341 @@ import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
-import com.example.R
 import com.example.data.model.AppLanguage
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
 
 @Immutable
-data class WebForgeStrings(
-    val appName: String,
-    val appSubtitle: String,
-    val navHome: String,
-    val navEditor: String,
-    val navPreview: String,
-    val navExport: String,
-    val navProjects: String,
-    val newProject: String,
-    val myProjects: String,
-    val templatesTitle: String,
-    val toolsHubTitle: String,
-    val aiStudioTitle: String,
-    val projectNameLabel: String,
-    val pasteHtmlCode: String,
-    val uploadHtmlOrZip: String,
-    val importFromUrl: String,
-    val importFromGithub: String,
-    val convertAndPreview: String,
-    val publishWebsite: String,
-    val downloadBundle: String,
-    val livePreview: String,
-    val exportTitle: String,
-    val phone: String,
-    val tablet: String,
-    val pc: String,
-    val rotateScreen: String,
-    val fullscreen: String,
-    val splitView: String,
-    val websiteCardTitle: String,
-    val websiteCardSubtitle: String,
-    val singleHtmlTitle: String,
-    val singleHtmlSubtitle: String,
-    val androidApkCardTitle: String,
-    val androidApkCardSubtitle: String,
-    val iosDesktopTitle: String,
-    val iosDesktopSubtitle: String,
-    val pwaCardTitle: String,
-    val pwaCardSubtitle: String,
-    val storePackTitle: String,
-    val storePackSubtitle: String,
-    val qrCardTitle: String,
-    val qrCardSubtitle: String,
-    val toolsTitle: String,
-    val toolFormat: String,
-    val toolMinify: String,
-    val toolFixLinks: String,
-    val toolAutoSeo: String,
-    val toolEmmet: String,
-    val toolLint: String,
-    val copyCode: String,
-    val clearCode: String,
-    val starterTemplate: String,
-    val linesCount: String,
-    val bytesSavedMsg: String,
-    val linksFixedMsg: String,
-    val seoAddedMsg: String,
-    val formattedMsg: String,
-    val pastedMsg: String,
-    val clipboardEmptyMsg: String,
-    val reloadPreview: String,
-    val consoleTitle: String,
-    val noConsoleLogs: String,
-    val directHostingDeploy: String,
-    val deployNow: String,
-    val deploying: String,
-    val copyUrl: String,
-    val openUrl: String,
-    val shareZip: String,
-    val saveZipToDevice: String,
-    val androidConfigTitle: String,
-    val appDisplayNameLabel: String,
-    val packageNameLabel: String,
-    val screenColorLabel: String,
-    val orientationLabel: String,
-    val orientationAuto: String,
-    val orientationPortrait: String,
-    val orientationLandscape: String,
-    val appIconLabel: String,
-    val defaultWebForgeIcon: String,
-    val chooseCustomIcon: String,
-    val resetDefaultIcon: String,
-    val exportAndroidProjectZip: String,
-    val previewAppShell: String,
-    val pwaConfigTitle: String,
-    val pwaSubtitleDetail: String,
-    val exportPwaZip: String,
-    val injectPwaIntoHtml: String,
-    val qrCodeTitle: String,
-    val qrTargetUrlLabel: String,
-    val shareQrPng: String,
-    val saveQrPng: String,
-    val savedProjectsTitle: String,
-    val noSavedProjects: String,
-    val saveProjectNow: String,
-    val saveSnapshot: String,
-    val reopenProject: String,
-    val duplicateProject: String,
-    val deleteProject: String,
-    val historySnapshots: String,
-    val settingsTitle: String,
-    val languageSetting: String,
-    val themeSetting: String,
-    val darkTheme: String,
-    val lightTheme: String,
-    val amoledTheme: String,
-    val systemTheme: String,
-    val autoSaveSetting: String,
-    val autoSaveSubtitle: String,
-    val offlineModeSetting: String,
-    val offlineModeSubtitle: String,
-    val statusOnline: String,
-    val statusOffline: String,
-    val offlineDeployBlocked: String,
-    val tokenLabel: String,
-    val deploySuccessTitle: String,
-    val close: String,
-    val cancel: String,
-    val save: String,
-    val savedSuccess: String,
-    val exportedSuccess: String,
-    val copiedSuccess: String,
-    val activeProjectBadge: String,
-    val assetsCountLabel: String,
-    val splashPreviewLabel: String,
-    val onboardingSkip: String,
-    val onboardingNext: String,
-    val onboardingStart: String,
-    val fileManagerTitle: String,
-    val searchPlaceholder: String,
-    val replacePlaceholder: String,
-    val auditTitle: String,
-    val runAudit: String,
-    val aiGenerateHint: String,
-    val aiApplyDiff: String,
-    val aiDiscardDiff: String,
-    val backupExport: String,
-    val backupImport: String,
-    val clearTokens: String,
-    val clearAllData: String,
-    val freePublishTitle: String,
-    val freePublishSubtitle: String,
-    val freePublishButton: String,
-    val freePublishNoTokenNote: String,
-    val pasteInBoxTitle: String,
-    val buildDirectApkBtn: String,
-    val buildingApkMsg: String,
-    val shareApkBtn: String,
-    val apkBuiltSuccessMsg: String,
-    val sourceModeLabel: String,
-    val sourceHtmlMode: String,
-    val sourceUrlMode: String,
-    val sourceUrlInputLabel: String,
-    val splashSectionTitle: String,
-    val splashEnabledLabel: String,
-    val splashTitleLabel: String,
-    val splashSubtitleLabel: String,
-    val splashBgColorLabel: String,
-    val splashDurationLabel: String,
-    val enableZoomLabel: String,
-    val desktopModeLabel: String,
-    val showProgressBarLabel: String,
-    val showFloatingBarLabel: String,
-    val openExternalLinksLabel: String,
-    val iosDirectProfileBtn: String,
-    val iosDirectProfileNote: String,
-    val homeBuildApkTitle: String,
-    val homeBuildApkSubtitle: String,
-    val homeBuildIosTitle: String,
-    val homeBuildIosSubtitle: String,
-    val freeWebBuilderTitle: String,
-    val freeWebBuilderSubtitle: String,
-    val openWebBuilderBtn: String,
-    val exportAabProjectBtn: String,
-    val exportIosIpaBtn: String,
-    val appLockSectionTitle: String,
-    val appLockEnabledLabel: String,
-    val appLockPasswordLabel: String,
-    val appLockTitleLabel: String,
-    val adsSectionTitle: String,
-    val adsEnabledLabel: String,
-    val bottomNavBarLabel: String,
-    val blockAdsTrackersLabel: String,
-    val preventScreenshotsLabel: String,
-    val exitDialogLabel: String,
-    val freeStorePublishBtn: String,
-    val wrapLinesLabel: String,
-    // Crash & Offline AI
-    val crashReportTitle: String,
-    val crashReportSubtitle: String,
-    val crashCopiedMsg: String,
-    val restartAppAction: String,
-    val offlineBannerTitle: String,
-    val offlineBannerSubtitle: String,
-    val offlineAiDisabledMsg: String,
-    val queueForOnlineBtn: String,
-    val requestQueuedMsg: String,
-    val openOfflineCacheBtn: String,
-    val offlineHistoryTitle: String,
-    val queuedRequestsTab: String,
-    val cachedResponsesTab: String,
-    val noQueuedRequests: String,
-    val noCachedResponses: String,
-    val syncNowBtn: String,
-    val clearCacheBtn: String,
-    val statusPending: String,
-    val statusRunning: String,
-    val statusFailed: String,
-    val applyAction: String,
-    val cancelAction: String,
-    // Themes, Dynamic Color, Font Scale
-    val accentColorSetting: String,
-    val customColorBtn: String,
-    val customColorPickerTitle: String,
-    val dynamicColorSetting: String,
-    val dynamicColorSubtitle: String,
-    val fontScaleSetting: String,
-    val fontScaleSubtitle: String,
-    val wcagContrastLabel: String,
-    val colorHueLabel: String,
-    val colorSaturationLabel: String,
-    val colorBrightnessLabel: String,
-    val colorHexLabel: String,
-    // Admin Panel
-    val adminPanelTitle: String,
-    val adminPanelSubtitle: String,
-    val aiModelLabel: String,
-    val adminGoogleSignIn: String,
-    val adminChecking: String,
-    val adminUnauthorized: String,
-    val adminSignOut: String,
-    val adminEnterPassword: String,
-    val adminCreatePassword: String,
-    val adminPasswordLabel: String,
-    val adminConfirmPasswordLabel: String,
-    val adminUnlockBtn: String,
-    val adminCreateUnlockBtn: String,
-    val adminAiEnableTitle: String,
-    val adminAiEnableSubtitle: String,
-    val adminProxyUrlTitle: String,
-    val adminProxyUrlHint: String,
-    val testConnectionBtn: String,
-    val testingConnectionBtn: String,
-    val saveAdminSettingsBtn: String,
-    val savingAdminSettingsBtn: String,
-    val resetDefaultBtn: String,
-    // AI Studio Extra
-    val aiBuildAppTitle: String,
-    val aiChatTitle: String,
-    val aiIdentityTitle: String,
-    val aiFixBugs: String,
-    val aiResponsive: String,
-    val aiArabicRtl: String,
-    val aiDarkMode: String,
-    val aiBottomNav: String,
-    val aiSeoSpeed: String,
-    val aiWorkingMsg: String,
-    val retryAction: String,
-    val applyAndPreviewBtn: String,
-    val applyAndBuildApkBtn: String,
-    val aiSuggestNamesBtn: String,
-    val aiAutoDetectBtn: String,
-    val aiGenerateIconBtn: String,
-    val appOrSiteNameLabel: String,
-    val freeDomainOrUrlLabel: String,
-    val saveIdentityNowBtn: String,
-    val fullCustomizeAiBtn: String,
-    // Attribution, Projects, Onboarding, Extras
-    val attributionRightsText: String,
-    val contactDeveloperLabel: String,
-    val subscribeChannelsLabel: String,
-    val searchProjectsHint: String,
-    val sortRecent: String,
-    val sortName: String,
-    val sortFavorites: String,
-    val loadingProjectsMsg: String,
-    val previewQuickHint: String,
-    val fullscreenModeLabel: String,
-    val pullToRefreshLabel: String,
-    val keepScreenOnLabel: String,
-    val backBehaviorLabel: String,
-    val androidPermissionsLabel: String,
-    val advancedOptionsLabel: String,
-    val onboardingSlide1Title: String,
-    val onboardingSlide1Desc: String,
-    val onboardingSlide2Title: String,
-    val onboardingSlide2Desc: String,
-    val onboardingSlide3Title: String,
-    val onboardingSlide3Desc: String,
-    val onboardingSlide4Title: String,
-    val onboardingSlide4Desc: String,
-)
+class WebForgeStrings(
+    private val values: Map<String, String> = emptyMap(),
+) {
+    val appName: String get() = values["appName"] ?: "WebForge"
+    val appSubtitle: String get() = values["appSubtitle"] ?: "HTML → Website + App Studio"
+    val navHome: String get() = values["navHome"] ?: "Home"
+    val navEditor: String get() = values["navEditor"] ?: "Editor"
+    val navPreview: String get() = values["navPreview"] ?: "Preview"
+    val navExport: String get() = values["navExport"] ?: "Export"
+    val navProjects: String get() = values["navProjects"] ?: "Projects"
+    val newProject: String get() = values["newProject"] ?: "New Project"
+    val myProjects: String get() = values["myProjects"] ?: "My Projects"
+    val templatesTitle: String get() = values["templatesTitle"] ?: "Templates (20+)"
+    val toolsHubTitle: String get() = values["toolsHubTitle"] ?: "WebForge Tools"
+    val aiStudioTitle: String get() = values["aiStudioTitle"] ?: "Gemini AI Studio"
+    val projectNameLabel: String get() = values["projectNameLabel"] ?: "Project Name"
+    val pasteHtmlCode: String get() = values["pasteHtmlCode"] ?: "Paste HTML"
+    val uploadHtmlOrZip: String get() = values["uploadHtmlOrZip"] ?: "Upload .html / .zip"
+    val importFromUrl: String get() = values["importFromUrl"] ?: "Import URL"
+    val importFromGithub: String get() = values["importFromGithub"] ?: "Import GitHub Repo"
+    val convertAndPreview: String get() = values["convertAndPreview"] ?: "Convert ▶"
+    val publishWebsite: String get() = values["publishWebsite"] ?: "Publish Website"
+    val downloadBundle: String get() = values["downloadBundle"] ?: "Download Bundle"
+    val livePreview: String get() = values["livePreview"] ?: "Live Preview"
+    val exportTitle: String get() = values["exportTitle"] ?: "Export & Publish"
+    val phone: String get() = values["phone"] ?: "Phone"
+    val tablet: String get() = values["tablet"] ?: "Tablet"
+    val pc: String get() = values["pc"] ?: "PC"
+    val rotateScreen: String get() = values["rotateScreen"] ?: "Rotate"
+    val fullscreen: String get() = values["fullscreen"] ?: "Fullscreen"
+    val splitView: String get() = values["splitView"] ?: "Split"
+    val websiteCardTitle: String get() = values["websiteCardTitle"] ?: "Website (ZIP / Deploy)"
+    val websiteCardSubtitle: String get() = values["websiteCardSubtitle"] ?: "GitHub Pages • Netlify • Vercel • Cloudflare • Firebase"
+    val singleHtmlTitle: String get() = values["singleHtmlTitle"] ?: "Single Self-Contained HTML"
+    val singleHtmlSubtitle: String get() = values["singleHtmlSubtitle"] ?: "Inline CSS, JS & Base64 images in one .html file"
+    val androidApkCardTitle: String get() = values["androidApkCardTitle"] ?: "Direct Android APK Builder"
+    val androidApkCardSubtitle: String get() = values["androidApkCardSubtitle"] ?: "Build signed APK inside app (No GitHub, No Keys, Free)"
+    val iosDesktopTitle: String get() = values["iosDesktopTitle"] ?: "iOS App & Desktop Studio"
+    val iosDesktopSubtitle: String get() = values["iosDesktopSubtitle"] ?: "Direct iOS profile (.mobileconfig) + Xcode Swift + Electron"
+    val pwaCardTitle: String get() = values["pwaCardTitle"] ?: "Progressive Web App (PWA)"
+    val pwaCardSubtitle: String get() = values["pwaCardSubtitle"] ?: "Manifest + Service Worker + All Icon Sizes"
+    val storePackTitle: String get() = values["storePackTitle"] ?: "Store Publishing Pack"
+    val storePackSubtitle: String get() = values["storePackSubtitle"] ?: "512 Icon • Feature Graphic • Policies • AI Descriptions"
+    val qrCardTitle: String get() = values["qrCardTitle"] ?: "QR Code & Link"
+    val qrCardSubtitle: String get() = values["qrCardSubtitle"] ?: "Share & open on mobile instantly"
+    val toolsTitle: String get() = values["toolsTitle"] ?: "Code Tools"
+    val toolFormat: String get() = values["toolFormat"] ?: "Format"
+    val toolMinify: String get() = values["toolMinify"] ?: "Minify"
+    val toolFixLinks: String get() = values["toolFixLinks"] ?: "Fix Links"
+    val toolAutoSeo: String get() = values["toolAutoSeo"] ?: "SEO & Icon"
+    val toolEmmet: String get() = values["toolEmmet"] ?: "Emmet ⚡"
+    val toolLint: String get() = values["toolLint"] ?: "Lint Errors"
+    val copyCode: String get() = values["copyCode"] ?: "Copy"
+    val clearCode: String get() = values["clearCode"] ?: "Clear"
+    val starterTemplate: String get() = values["starterTemplate"] ?: "Starter"
+    val linesCount: String get() = values["linesCount"] ?: "lines"
+    val bytesSavedMsg: String get() = values["bytesSavedMsg"] ?: "Minified code, saved %d%% size"
+    val linksFixedMsg: String get() = values["linksFixedMsg"] ?: "Checked and normalized %d relative links"
+    val seoAddedMsg: String get() = values["seoAddedMsg"] ?: "Added viewport, SEO, Open Graph & favicon tags"
+    val formattedMsg: String get() = values["formattedMsg"] ?: "Code formatted and cleaned"
+    val pastedMsg: String get() = values["pastedMsg"] ?: "Code pasted from clipboard"
+    val clipboardEmptyMsg: String get() = values["clipboardEmptyMsg"] ?: "Clipboard is empty"
+    val reloadPreview: String get() = values["reloadPreview"] ?: "Reload"
+    val consoleTitle: String get() = values["consoleTitle"] ?: "JS Console"
+    val noConsoleLogs: String get() = values["noConsoleLogs"] ?: "No console logs or errors"
+    val directHostingDeploy: String get() = values["directHostingDeploy"] ?: "Direct Hosting Deploy & ZIP Export"
+    val deployNow: String get() = values["deployNow"] ?: "Deploy Now"
+    val deploying: String get() = values["deploying"] ?: "Deploying…"
+    val copyUrl: String get() = values["copyUrl"] ?: "Copy Link"
+    val openUrl: String get() = values["openUrl"] ?: "Open"
+    val shareZip: String get() = values["shareZip"] ?: "Share ZIP"
+    val saveZipToDevice: String get() = values["saveZipToDevice"] ?: "Save to Device"
+    val androidConfigTitle: String get() = values["androidConfigTitle"] ?: "Direct Android APK Studio"
+    val appDisplayNameLabel: String get() = values["appDisplayNameLabel"] ?: "App Name"
+    val packageNameLabel: String get() = values["packageNameLabel"] ?: "Package ID"
+    val screenColorLabel: String get() = values["screenColorLabel"] ?: "Splash & Status Color"
+    val orientationLabel: String get() = values["orientationLabel"] ?: "Orientation"
+    val orientationAuto: String get() = values["orientationAuto"] ?: "Auto"
+    val orientationPortrait: String get() = values["orientationPortrait"] ?: "Portrait"
+    val orientationLandscape: String get() = values["orientationLandscape"] ?: "Landscape"
+    val appIconLabel: String get() = values["appIconLabel"] ?: "App Icon"
+    val defaultWebForgeIcon: String get() = values["defaultWebForgeIcon"] ?: "Default WebForge Icon"
+    val chooseCustomIcon: String get() = values["chooseCustomIcon"] ?: "Custom Icon"
+    val resetDefaultIcon: String get() = values["resetDefaultIcon"] ?: "Reset Default"
+    val exportAndroidProjectZip: String get() = values["exportAndroidProjectZip"] ?: "Export Android Source Project (.zip)"
+    val previewAppShell: String get() = values["previewAppShell"] ?: "Preview App Shell"
+    val pwaConfigTitle: String get() = values["pwaConfigTitle"] ?: "Progressive Web App (PWA)"
+    val pwaSubtitleDetail: String get() = values["pwaSubtitleDetail"] ?: "Generates manifest, offline Service Worker & all icon sizes."
+    val exportPwaZip: String get() = values["exportPwaZip"] ?: "Export PWA Bundle (.zip)"
+    val injectPwaIntoHtml: String get() = values["injectPwaIntoHtml"] ?: "Inject PWA into HTML"
+    val qrCodeTitle: String get() = values["qrCodeTitle"] ?: "Share via QR Code"
+    val qrTargetUrlLabel: String get() = values["qrTargetUrlLabel"] ?: "Target URL"
+    val shareQrPng: String get() = values["shareQrPng"] ?: "Share QR"
+    val saveQrPng: String get() = values["saveQrPng"] ?: "Save PNG"
+    val savedProjectsTitle: String get() = values["savedProjectsTitle"] ?: "Saved Local Projects"
+    val noSavedProjects: String get() = values["noSavedProjects"] ?: "No saved projects yet."
+    val saveProjectNow: String get() = values["saveProjectNow"] ?: "Save Project"
+    val saveSnapshot: String get() = values["saveSnapshot"] ?: "Save Snapshot"
+    val reopenProject: String get() = values["reopenProject"] ?: "Open"
+    val duplicateProject: String get() = values["duplicateProject"] ?: "Duplicate"
+    val deleteProject: String get() = values["deleteProject"] ?: "Delete"
+    val historySnapshots: String get() = values["historySnapshots"] ?: "Version History"
+    val settingsTitle: String get() = values["settingsTitle"] ?: "Settings"
+    val languageSetting: String get() = values["languageSetting"] ?: "Language"
+    val themeSetting: String get() = values["themeSetting"] ?: "Theme"
+    val darkTheme: String get() = values["darkTheme"] ?: "Dark"
+    val lightTheme: String get() = values["lightTheme"] ?: "Light"
+    val amoledTheme: String get() = values["amoledTheme"] ?: "AMOLED Black"
+    val systemTheme: String get() = values["systemTheme"] ?: "System"
+    val autoSaveSetting: String get() = values["autoSaveSetting"] ?: "Auto-Save"
+    val autoSaveSubtitle: String get() = values["autoSaveSubtitle"] ?: "Automatically save changes locally"
+    val offlineModeSetting: String get() = values["offlineModeSetting"] ?: "Offline Mode"
+    val offlineModeSubtitle: String get() = values["offlineModeSubtitle"] ?: "Work locally offline"
+    val statusOnline: String get() = values["statusOnline"] ?: "Online"
+    val statusOffline: String get() = values["statusOffline"] ?: "Offline"
+    val offlineDeployBlocked: String get() = values["offlineDeployBlocked"] ?: "Cloud deploy is unavailable in Offline Mode."
+    val tokenLabel: String get() = values["tokenLabel"] ?: "Access Token"
+    val deploySuccessTitle: String get() = values["deploySuccessTitle"] ?: "Website Published!"
+    val close: String get() = values["close"] ?: "Close"
+    val cancel: String get() = values["cancel"] ?: "Cancel"
+    val save: String get() = values["save"] ?: "Save"
+    val savedSuccess: String get() = values["savedSuccess"] ?: "Saved locally"
+    val exportedSuccess: String get() = values["exportedSuccess"] ?: "Exported successfully"
+    val copiedSuccess: String get() = values["copiedSuccess"] ?: "Copied to clipboard"
+    val activeProjectBadge: String get() = values["activeProjectBadge"] ?: "Active"
+    val assetsCountLabel: String get() = values["assetsCountLabel"] ?: "files"
+    val splashPreviewLabel: String get() = values["splashPreviewLabel"] ?: "Splash Screen Preview"
+    val onboardingSkip: String get() = values["onboardingSkip"] ?: "Skip"
+    val onboardingNext: String get() = values["onboardingNext"] ?: "Next"
+    val onboardingStart: String get() = values["onboardingStart"] ?: "Start Building"
+    val fileManagerTitle: String get() = values["fileManagerTitle"] ?: "Project File Manager"
+    val searchPlaceholder: String get() = values["searchPlaceholder"] ?: "Search in code…"
+    val replacePlaceholder: String get() = values["replacePlaceholder"] ?: "Replace with…"
+    val auditTitle: String get() = values["auditTitle"] ?: "Comprehensive Site Audit"
+    val runAudit: String get() = values["runAudit"] ?: "Run Audit"
+    val aiGenerateHint: String get() = values["aiGenerateHint"] ?: "Describe the site or edit you want…"
+    val aiApplyDiff: String get() = values["aiApplyDiff"] ?: "Apply Changes"
+    val aiDiscardDiff: String get() = values["aiDiscardDiff"] ?: "Discard"
+    val backupExport: String get() = values["backupExport"] ?: "Export Full Backup"
+    val backupImport: String get() = values["backupImport"] ?: "Import Backup"
+    val clearTokens: String get() = values["clearTokens"] ?: "Clear Saved Tokens"
+    val clearAllData: String get() = values["clearAllData"] ?: "Clear All Projects & Data"
+    val freePublishTitle: String get() = values["freePublishTitle"] ?: "Publish Free Website (No Token)"
+    val freePublishSubtitle: String get() = values["freePublishSubtitle"] ?: "Instant live HTTPS link & QR from your HTML with zero signup"
+    val freePublishButton: String get() = values["freePublishButton"] ?: "Create Live Site Free (No Token)"
+    val freePublishNoTokenNote: String get() = values["freePublishNoTokenNote"] ?: "100% free instant web hosting with no account or token required."
+    val pasteInBoxTitle: String get() = values["pasteInBoxTitle"] ?: "Paste or Type HTML Code"
+    val buildDirectApkBtn: String get() = values["buildDirectApkBtn"] ?: "Build & Save APK Directly (Free, No Token)"
+    val buildingApkMsg: String get() = values["buildingApkMsg"] ?: "Building & signing APK on-device…"
+    val shareApkBtn: String get() = values["shareApkBtn"] ?: "Share APK"
+    val apkBuiltSuccessMsg: String get() = values["apkBuiltSuccessMsg"] ?: "Signed APK built successfully! Ready to install."
+    val sourceModeLabel: String get() = values["sourceModeLabel"] ?: "App Source"
+    val sourceHtmlMode: String get() = values["sourceHtmlMode"] ?: "HTML Code & Files"
+    val sourceUrlMode: String get() = values["sourceUrlMode"] ?: "Website URL"
+    val sourceUrlInputLabel: String get() = values["sourceUrlInputLabel"] ?: "Website URL (https://…)"
+    val splashSectionTitle: String get() = values["splashSectionTitle"] ?: "Splash Screen & App Controls"
+    val splashEnabledLabel: String get() = values["splashEnabledLabel"] ?: "Enable Launch Splash Screen"
+    val splashTitleLabel: String get() = values["splashTitleLabel"] ?: "Splash Title"
+    val splashSubtitleLabel: String get() = values["splashSubtitleLabel"] ?: "Splash Subtitle"
+    val splashBgColorLabel: String get() = values["splashBgColorLabel"] ?: "Splash Background Color"
+    val splashDurationLabel: String get() = values["splashDurationLabel"] ?: "Splash Duration"
+    val enableZoomLabel: String get() = values["enableZoomLabel"] ?: "Enable Pinch Zoom"
+    val desktopModeLabel: String get() = values["desktopModeLabel"] ?: "Desktop Browser Mode"
+    val showProgressBarLabel: String get() = values["showProgressBarLabel"] ?: "Show Top Loading Bar"
+    val showFloatingBarLabel: String get() = values["showFloatingBarLabel"] ?: "Floating Controls"
+    val openExternalLinksLabel: String get() = values["openExternalLinksLabel"] ?: "Open External Links in Browser"
+    val iosDirectProfileBtn: String get() = values["iosDirectProfileBtn"] ?: "Direct iOS App (.mobileconfig, No Xcode)"
+    val iosDirectProfileNote: String get() = values["iosDirectProfileNote"] ?: "Installable directly on iPhone/iPad without Xcode or tokens."
+    val homeBuildApkTitle: String get() = values["homeBuildApkTitle"] ?: "Build Android APK Directly"
+    val homeBuildApkSubtitle: String get() = values["homeBuildApkSubtitle"] ?: "No GitHub, no keys, no token — from HTML code or Website URL"
+    val homeBuildIosTitle: String get() = values["homeBuildIosTitle"] ?: "Create iPhone iOS App"
+    val homeBuildIosSubtitle: String get() = values["homeBuildIosSubtitle"] ?: "Direct iOS app profile or Xcode project from HTML or URL"
+    val freeWebBuilderTitle: String get() = values["freeWebBuilderTitle"] ?: "Free Online App Builder Websites"
+    val freeWebBuilderSubtitle: String get() = values["freeWebBuilderSubtitle"] ?: "Convert HTML code/files or URLs to Android & iOS via free portals"
+    val openWebBuilderBtn: String get() = values["openWebBuilderBtn"] ?: "Open Free Builder Portal"
+    val exportAabProjectBtn: String get() = values["exportAabProjectBtn"] ?: "Export Play Store (.aab + .apk Cloud Build)"
+    val exportIosIpaBtn: String get() = values["exportIosIpaBtn"] ?: "Build & Export iOS (.ipa) Package"
+    val appLockSectionTitle: String get() = values["appLockSectionTitle"] ?: "App Launch Password Lock"
+    val appLockEnabledLabel: String get() = values["appLockEnabledLabel"] ?: "Require Password on App Launch"
+    val appLockPasswordLabel: String get() = values["appLockPasswordLabel"] ?: "Unlock Password / PIN"
+    val appLockTitleLabel: String get() = values["appLockTitleLabel"] ?: "Lock Screen Title (Optional)"
+    val adsSectionTitle: String get() = values["adsSectionTitle"] ?: "Ads & Monetization"
+    val adsEnabledLabel: String get() = values["adsEnabledLabel"] ?: "Enable In-App Ads"
+    val bottomNavBarLabel: String get() = values["bottomNavBarLabel"] ?: "Bottom Navigation Bar (WebToApp)"
+    val blockAdsTrackersLabel: String get() = values["blockAdsTrackersLabel"] ?: "Built-in Ad & Tracker Blocker"
+    val preventScreenshotsLabel: String get() = values["preventScreenshotsLabel"] ?: "Prevent Screenshots (FLAG_SECURE)"
+    val exitDialogLabel: String get() = values["exitDialogLabel"] ?: "Confirm Exit Alert Dialog"
+    val freeStorePublishBtn: String get() = values["freeStorePublishBtn"] ?: "Free Google Play & App Store Publish Guide"
+    val wrapLinesLabel: String get() = values["wrapLinesLabel"] ?: "Wrap"
+    val crashReportTitle: String get() = values["crashReportTitle"] ?: "Error Report"
+    val crashReportSubtitle: String get() = values["crashReportSubtitle"] ?: "The app encountered an unexpected error in the previous session."
+    val crashCopiedMsg: String get() = values["crashCopiedMsg"] ?: "Error trace copied to clipboard ✓"
+    val restartAppAction: String get() = values["restartAppAction"] ?: "Restart App"
+    val offlineBannerTitle: String get() = values["offlineBannerTitle"] ?: "Offline Mode Active"
+    val offlineBannerSubtitle: String get() = values["offlineBannerSubtitle"] ?: "Editor, Preview, Templates & APK work offline."
+    val offlineAiDisabledMsg: String get() = values["offlineAiDisabledMsg"] ?: "Internet required for live AI. Queue request or browse last 20 cached responses."
+    val queueForOnlineBtn: String get() = values["queueForOnlineBtn"] ?: "Queue for Auto-Send"
+    val requestQueuedMsg: String get() = values["requestQueuedMsg"] ?: "Queued! Will run automatically when internet returns."
+    val openOfflineCacheBtn: String get() = values["openOfflineCacheBtn"] ?: "AI Cache & Queue"
+    val offlineHistoryTitle: String get() = values["offlineHistoryTitle"] ?: "Offline AI Cache & Queue"
+    val queuedRequestsTab: String get() = values["queuedRequestsTab"] ?: "Pending Queue"
+    val cachedResponsesTab: String get() = values["cachedResponsesTab"] ?: "Last 20 Responses"
+    val noQueuedRequests: String get() = values["noQueuedRequests"] ?: "No pending AI requests in queue."
+    val noCachedResponses: String get() = values["noCachedResponses"] ?: "No cached AI responses saved yet."
+    val syncNowBtn: String get() = values["syncNowBtn"] ?: "Sync Now"
+    val clearCacheBtn: String get() = values["clearCacheBtn"] ?: "Clear Cache"
+    val statusPending: String get() = values["statusPending"] ?: "Pending"
+    val statusRunning: String get() = values["statusRunning"] ?: "Running"
+    val statusFailed: String get() = values["statusFailed"] ?: "Failed"
+    val applyAction: String get() = values["applyAction"] ?: "Apply"
+    val cancelAction: String get() = values["cancelAction"] ?: "Cancel"
+    val accentColorSetting: String get() = values["accentColorSetting"] ?: "Accent Color"
+    val customColorBtn: String get() = values["customColorBtn"] ?: "Custom"
+    val customColorPickerTitle: String get() = values["customColorPickerTitle"] ?: "Custom Accent Color"
+    val dynamicColorSetting: String get() = values["dynamicColorSetting"] ?: "Dynamic Color (Material You)"
+    val dynamicColorSubtitle: String get() = values["dynamicColorSubtitle"] ?: "Match system wallpaper palette (Android 12+)"
+    val fontScaleSetting: String get() = values["fontScaleSetting"] ?: "App Text Scale"
+    val fontScaleSubtitle: String get() = values["fontScaleSubtitle"] ?: "Scale interface typography from 85% up to 200%"
+    val wcagContrastLabel: String get() = values["wcagContrastLabel"] ?: "WCAG Contrast"
+    val colorHueLabel: String get() = values["colorHueLabel"] ?: "Hue"
+    val colorSaturationLabel: String get() = values["colorSaturationLabel"] ?: "Saturation"
+    val colorBrightnessLabel: String get() = values["colorBrightnessLabel"] ?: "Brightness"
+    val colorHexLabel: String get() = values["colorHexLabel"] ?: "HEX Color (#RRGGBB)"
+    val adminPanelTitle: String get() = values["adminPanelTitle"] ?: "Admin Control Panel"
+    val adminPanelSubtitle: String get() = values["adminPanelSubtitle"] ?: "Configure proxy URL, AI model & cloud settings"
+    val aiModelLabel: String get() = values["aiModelLabel"] ?: "Gemini AI Model"
+    val adminGoogleSignIn: String get() = values["adminGoogleSignIn"] ?: "Sign in with Google"
+    val adminChecking: String get() = values["adminChecking"] ?: "Verifying admin access…"
+    val adminUnauthorized: String get() = values["adminUnauthorized"] ?: "This Google account is not authorized for admin controls."
+    val adminSignOut: String get() = values["adminSignOut"] ?: "Sign Out"
+    val adminEnterPassword: String get() = values["adminEnterPassword"] ?: "Enter Control Panel Password"
+    val adminCreatePassword: String get() = values["adminCreatePassword"] ?: "Create Control Panel Password"
+    val adminPasswordLabel: String get() = values["adminPasswordLabel"] ?: "Password"
+    val adminConfirmPasswordLabel: String get() = values["adminConfirmPasswordLabel"] ?: "Confirm Password"
+    val adminUnlockBtn: String get() = values["adminUnlockBtn"] ?: "Unlock Panel"
+    val adminCreateUnlockBtn: String get() = values["adminCreateUnlockBtn"] ?: "Save Password & Unlock"
+    val adminAiEnableTitle: String get() = values["adminAiEnableTitle"] ?: "Enable AI Service"
+    val adminAiEnableSubtitle: String get() = values["adminAiEnableSubtitle"] ?: "Toggle AI features for all app users"
+    val adminProxyUrlTitle: String get() = values["adminProxyUrlTitle"] ?: "Proxy Server URL"
+    val adminProxyUrlHint: String get() = values["adminProxyUrlHint"] ?: "Custom HTTPS URL (optional — overrides default)"
+    val testConnectionBtn: String get() = values["testConnectionBtn"] ?: "Test Connection"
+    val testingConnectionBtn: String get() = values["testingConnectionBtn"] ?: "Testing Connection…"
+    val saveAdminSettingsBtn: String get() = values["saveAdminSettingsBtn"] ?: "Save & Sync Admin Settings"
+    val savingAdminSettingsBtn: String get() = values["savingAdminSettingsBtn"] ?: "Saving & Syncing…"
+    val resetDefaultBtn: String get() = values["resetDefaultBtn"] ?: "Reset Default"
+    val aiBuildAppTitle: String get() = values["aiBuildAppTitle"] ?: "Build Website / App with AI"
+    val aiChatTitle: String get() = values["aiChatTitle"] ?: "Gemini Chat & Vision Fix"
+    val aiIdentityTitle: String get() = values["aiIdentityTitle"] ?: "Brand, Package & AI Icon"
+    val aiFixBugs: String get() = values["aiFixBugs"] ?: "Fix Bugs"
+    val aiResponsive: String get() = values["aiResponsive"] ?: "Responsive"
+    val aiArabicRtl: String get() = values["aiArabicRtl"] ?: "Arabic RTL"
+    val aiDarkMode: String get() = values["aiDarkMode"] ?: "Dark Mode"
+    val aiBottomNav: String get() = values["aiBottomNav"] ?: "Bottom Nav"
+    val aiSeoSpeed: String get() = values["aiSeoSpeed"] ?: "SEO & Speed"
+    val aiWorkingMsg: String get() = values["aiWorkingMsg"] ?: "Gemini is generating…"
+    val retryAction: String get() = values["retryAction"] ?: "Retry"
+    val applyAndPreviewBtn: String get() = values["applyAndPreviewBtn"] ?: "Apply & Live Preview ▶"
+    val applyAndBuildApkBtn: String get() = values["applyAndBuildApkBtn"] ?: "Apply & Build Android APK"
+    val aiSuggestNamesBtn: String get() = values["aiSuggestNamesBtn"] ?: "Suggest Name & Domain"
+    val aiAutoDetectBtn: String get() = values["aiAutoDetectBtn"] ?: "Auto-Detect"
+    val aiGenerateIconBtn: String get() = values["aiGenerateIconBtn"] ?: "Generate AI Icon"
+    val appOrSiteNameLabel: String get() = values["appOrSiteNameLabel"] ?: "App / Website Name"
+    val freeDomainOrUrlLabel: String get() = values["freeDomainOrUrlLabel"] ?: "Free Domain / Site URL"
+    val saveIdentityNowBtn: String get() = values["saveIdentityNowBtn"] ?: "Save Name, Package & Domain ✓"
+    val fullCustomizeAiBtn: String get() = values["fullCustomizeAiBtn"] ?: "Full Website Customization with AI ✨"
+    val attributionRightsText: String get() = values["attributionRightsText"] ?: "All rights reserved to Apk Plus Telegram Channel"
+    val contactDeveloperLabel: String get() = values["contactDeveloperLabel"] ?: "Developer: @Hamodi9005"
+    val subscribeChannelsLabel: String get() = values["subscribeChannelsLabel"] ?: "Official Telegram Channels"
+    val searchProjectsHint: String get() = values["searchProjectsHint"] ?: "Search projects…"
+    val sortRecent: String get() = values["sortRecent"] ?: "Recent"
+    val sortName: String get() = values["sortName"] ?: "Name"
+    val sortFavorites: String get() = values["sortFavorites"] ?: "Favorites"
+    val loadingProjectsMsg: String get() = values["loadingProjectsMsg"] ?: "Loading your projects…"
+    val previewQuickHint: String get() = values["previewQuickHint"] ?: "Instant live device test"
+    val fullscreenModeLabel: String get() = values["fullscreenModeLabel"] ?: "Fullscreen Immersive Mode"
+    val pullToRefreshLabel: String get() = values["pullToRefreshLabel"] ?: "Pull to Refresh"
+    val keepScreenOnLabel: String get() = values["keepScreenOnLabel"] ?: "Keep Screen On"
+    val backBehaviorLabel: String get() = values["backBehaviorLabel"] ?: "Back Button Behavior"
+    val androidPermissionsLabel: String get() = values["androidPermissionsLabel"] ?: "Android Permissions"
+    val advancedOptionsLabel: String get() = values["advancedOptionsLabel"] ?: "Advanced Options"
+    val onboardingSlide1Title: String get() = values["onboardingSlide1Title"] ?: "Turn HTML into Websites & Apps"
+    val onboardingSlide1Desc: String get() = values["onboardingSlide1Desc"] ?: "Paste code, open ZIP archives, or import from GitHub & live URLs."
+    val onboardingSlide2Title: String get() = values["onboardingSlide2Title"] ?: "AI Studio + 20 Offline Templates"
+    val onboardingSlide2Desc: String get() = values["onboardingSlide2Desc"] ?: "Generate full apps, inspect screenshots, or build 100% offline anytime."
+    val onboardingSlide3Title: String get() = values["onboardingSlide3Title"] ?: "Live Device Preview & Console"
+    val onboardingSlide3Desc: String get() = values["onboardingSlide3Desc"] ?: "Test in Phone, Tablet, and Desktop frames with real-time JS console inspection."
+    val onboardingSlide4Title: String get() = values["onboardingSlide4Title"] ?: "Export APK, iOS, PWA & Deploy"
+    val onboardingSlide4Desc: String get() = values["onboardingSlide4Desc"] ?: "Build signed APKs on-device, export iOS/PWA packs, or deploy live sites with QR codes."
 
-val FallbackEnglishStrings = WebForgeStrings(
-    appName = "WebForge",
-    appSubtitle = "HTML → Website + App Studio",
-    navHome = "Home",
-    navEditor = "Editor",
-    navPreview = "Preview",
-    navExport = "Export",
-    navProjects = "Projects",
-    newProject = "New Project",
-    myProjects = "My Projects",
-    templatesTitle = "Templates (20+)",
-    toolsHubTitle = "WebForge Tools",
-    aiStudioTitle = "Gemini AI Studio",
-    projectNameLabel = "Project Name",
-    pasteHtmlCode = "Paste HTML",
-    uploadHtmlOrZip = "Upload .html / .zip",
-    importFromUrl = "Import URL",
-    importFromGithub = "Import GitHub Repo",
-    convertAndPreview = "Convert ▶",
-    publishWebsite = "Publish Website",
-    downloadBundle = "Download Bundle",
-    livePreview = "Live Preview",
-    exportTitle = "Export & Publish",
-    phone = "Phone",
-    tablet = "Tablet",
-    pc = "PC",
-    rotateScreen = "Rotate",
-    fullscreen = "Fullscreen",
-    splitView = "Split",
-    websiteCardTitle = "Website (ZIP / Deploy)",
-    websiteCardSubtitle = "GitHub Pages • Netlify • Vercel • Cloudflare • Firebase",
-    singleHtmlTitle = "Single Self-Contained HTML",
-    singleHtmlSubtitle = "Inline CSS, JS & Base64 images in one .html file",
-    androidApkCardTitle = "Direct Android APK Builder",
-    androidApkCardSubtitle = "Build signed APK inside app (No GitHub, No Keys, Free)",
-    iosDesktopTitle = "iOS App & Desktop Studio",
-    iosDesktopSubtitle = "Direct iOS profile (.mobileconfig) + Xcode Swift + Electron",
-    pwaCardTitle = "Progressive Web App (PWA)",
-    pwaCardSubtitle = "Manifest + Service Worker + All Icon Sizes",
-    storePackTitle = "Store Publishing Pack",
-    storePackSubtitle = "512 Icon • Feature Graphic • Policies • AI Descriptions",
-    qrCardTitle = "QR Code & Link",
-    qrCardSubtitle = "Share & open on mobile instantly",
-    toolsTitle = "Code Tools",
-    toolFormat = "Format",
-    toolMinify = "Minify",
-    toolFixLinks = "Fix Links",
-    toolAutoSeo = "SEO & Icon",
-    toolEmmet = "Emmet ⚡",
-    toolLint = "Lint Errors",
-    copyCode = "Copy",
-    clearCode = "Clear",
-    starterTemplate = "Starter",
-    linesCount = "lines",
-    bytesSavedMsg = "Minified code, saved %d%% size",
-    linksFixedMsg = "Checked and normalized %d relative links",
-    seoAddedMsg = "Added viewport, SEO, Open Graph & favicon tags",
-    formattedMsg = "Code formatted and cleaned",
-    pastedMsg = "Code pasted from clipboard",
-    clipboardEmptyMsg = "Clipboard is empty",
-    reloadPreview = "Reload",
-    consoleTitle = "JS Console",
-    noConsoleLogs = "No console logs or errors",
-    directHostingDeploy = "Direct Hosting Deploy & ZIP Export",
-    deployNow = "Deploy Now",
-    deploying = "Deploying…",
-    copyUrl = "Copy Link",
-    openUrl = "Open",
-    shareZip = "Share ZIP",
-    saveZipToDevice = "Save to Device",
-    androidConfigTitle = "Direct Android APK Studio",
-    appDisplayNameLabel = "App Name",
-    packageNameLabel = "Package ID",
-    screenColorLabel = "Splash & Status Color",
-    orientationLabel = "Orientation",
-    orientationAuto = "Auto",
-    orientationPortrait = "Portrait",
-    orientationLandscape = "Landscape",
-    appIconLabel = "App Icon",
-    defaultWebForgeIcon = "Default WebForge Icon",
-    chooseCustomIcon = "Custom Icon",
-    resetDefaultIcon = "Reset Default",
-    exportAndroidProjectZip = "Export Android Source Project (.zip)",
-    previewAppShell = "Preview App Shell",
-    pwaConfigTitle = "Progressive Web App (PWA)",
-    pwaSubtitleDetail = "Generates manifest, offline Service Worker & all icon sizes.",
-    exportPwaZip = "Export PWA Bundle (.zip)",
-    injectPwaIntoHtml = "Inject PWA into HTML",
-    qrCodeTitle = "Share via QR Code",
-    qrTargetUrlLabel = "Target URL",
-    shareQrPng = "Share QR",
-    saveQrPng = "Save PNG",
-    savedProjectsTitle = "Saved Local Projects",
-    noSavedProjects = "No saved projects yet.",
-    saveProjectNow = "Save Project",
-    saveSnapshot = "Save Snapshot",
-    reopenProject = "Open",
-    duplicateProject = "Duplicate",
-    deleteProject = "Delete",
-    historySnapshots = "Version History",
-    settingsTitle = "Settings",
-    languageSetting = "Language",
-    themeSetting = "Theme",
-    darkTheme = "Dark",
-    lightTheme = "Light",
-    amoledTheme = "AMOLED Black",
-    systemTheme = "System",
-    autoSaveSetting = "Auto-Save",
-    autoSaveSubtitle = "Automatically save changes locally",
-    offlineModeSetting = "Offline Mode",
-    offlineModeSubtitle = "Work locally offline",
-    statusOnline = "Online",
-    statusOffline = "Offline",
-    offlineDeployBlocked = "Cloud deploy is unavailable in Offline Mode.",
-    tokenLabel = "Access Token",
-    deploySuccessTitle = "Website Published!",
-    close = "Close",
-    cancel = "Cancel",
-    save = "Save",
-    savedSuccess = "Saved locally",
-    exportedSuccess = "Exported successfully",
-    copiedSuccess = "Copied to clipboard",
-    activeProjectBadge = "Active",
-    assetsCountLabel = "files",
-    splashPreviewLabel = "Splash Screen Preview",
-    onboardingSkip = "Skip",
-    onboardingNext = "Next",
-    onboardingStart = "Start Building",
-    fileManagerTitle = "Project File Manager",
-    searchPlaceholder = "Search in code…",
-    replacePlaceholder = "Replace with…",
-    auditTitle = "Comprehensive Site Audit",
-    runAudit = "Run Audit",
-    aiGenerateHint = "Describe the site or edit you want…",
-    aiApplyDiff = "Apply Changes",
-    aiDiscardDiff = "Discard",
-    backupExport = "Export Full Backup",
-    backupImport = "Import Backup",
-    clearTokens = "Clear Saved Tokens",
-    clearAllData = "Clear All Projects & Data",
-    freePublishTitle = "Publish Free Website (No Token)",
-    freePublishSubtitle = "Instant live HTTPS link & QR from your HTML with zero signup",
-    freePublishButton = "Create Live Site Free (No Token)",
-    freePublishNoTokenNote = "100% free instant web hosting with no account or token required.",
-    pasteInBoxTitle = "Paste or Type HTML Code",
-    buildDirectApkBtn = "Build & Save APK Directly (Free, No Token)",
-    buildingApkMsg = "Building & signing APK on-device…",
-    shareApkBtn = "Share APK",
-    apkBuiltSuccessMsg = "Signed APK built successfully! Ready to install.",
-    sourceModeLabel = "App Source",
-    sourceHtmlMode = "HTML Code & Files",
-    sourceUrlMode = "Website URL",
-    sourceUrlInputLabel = "Website URL (https://…)",
-    splashSectionTitle = "Splash Screen & App Controls",
-    splashEnabledLabel = "Enable Launch Splash Screen",
-    splashTitleLabel = "Splash Title",
-    splashSubtitleLabel = "Splash Subtitle",
-    splashBgColorLabel = "Splash Background Color",
-    splashDurationLabel = "Splash Duration",
-    enableZoomLabel = "Enable Pinch Zoom",
-    desktopModeLabel = "Desktop Browser Mode",
-    showProgressBarLabel = "Show Top Loading Bar",
-    showFloatingBarLabel = "Floating Controls",
-    openExternalLinksLabel = "Open External Links in Browser",
-    iosDirectProfileBtn = "Direct iOS App (.mobileconfig, No Xcode)",
-    iosDirectProfileNote = "Installable directly on iPhone/iPad without Xcode or tokens.",
-    homeBuildApkTitle = "Build Android APK Directly",
-    homeBuildApkSubtitle = "No GitHub, no keys, no token — from HTML code or Website URL",
-    homeBuildIosTitle = "Create iPhone iOS App",
-    homeBuildIosSubtitle = "Direct iOS app profile or Xcode project from HTML or URL",
-    freeWebBuilderTitle = "Free Online App Builder Websites",
-    freeWebBuilderSubtitle = "Convert HTML code/files or URLs to Android & iOS via free portals",
-    openWebBuilderBtn = "Open Free Builder Portal",
-    exportAabProjectBtn = "Export Play Store (.aab + .apk Cloud Build)",
-    exportIosIpaBtn = "Build & Export iOS (.ipa) Package",
-    appLockSectionTitle = "App Launch Password Lock",
-    appLockEnabledLabel = "Require Password on App Launch",
-    appLockPasswordLabel = "Unlock Password / PIN",
-    appLockTitleLabel = "Lock Screen Title (Optional)",
-    adsSectionTitle = "Ads & Monetization",
-    adsEnabledLabel = "Enable In-App Ads",
-    bottomNavBarLabel = "Bottom Navigation Bar (WebToApp)",
-    blockAdsTrackersLabel = "Built-in Ad & Tracker Blocker",
-    preventScreenshotsLabel = "Prevent Screenshots (FLAG_SECURE)",
-    exitDialogLabel = "Confirm Exit Alert Dialog",
-    freeStorePublishBtn = "Free Google Play & App Store Publish Guide",
-    wrapLinesLabel = "Wrap",
-    crashReportTitle = "Error Report",
-    crashReportSubtitle = "The app encountered an unexpected error in the previous session.",
-    crashCopiedMsg = "Error trace copied to clipboard ✓",
-    restartAppAction = "Restart App",
-    offlineBannerTitle = "Offline Mode Active",
-    offlineBannerSubtitle = "Editor, Preview, Templates & APK work offline.",
-    offlineAiDisabledMsg = "Internet required for live AI. Queue request or browse last 20 cached responses.",
-    queueForOnlineBtn = "Queue for Auto-Send",
-    requestQueuedMsg = "Queued! Will run automatically when internet returns.",
-    openOfflineCacheBtn = "AI Cache & Queue",
-    offlineHistoryTitle = "Offline AI Cache & Queue",
-    queuedRequestsTab = "Pending Queue",
-    cachedResponsesTab = "Last 20 Responses",
-    noQueuedRequests = "No pending AI requests in queue.",
-    noCachedResponses = "No cached AI responses saved yet.",
-    syncNowBtn = "Sync Now",
-    clearCacheBtn = "Clear Cache",
-    statusPending = "Pending",
-    statusRunning = "Running",
-    statusFailed = "Failed",
-    applyAction = "Apply",
-    cancelAction = "Cancel",
-    accentColorSetting = "Accent Color",
-    customColorBtn = "Custom",
-    customColorPickerTitle = "Custom Accent Color",
-    dynamicColorSetting = "Dynamic Color (Material You)",
-    dynamicColorSubtitle = "Match system wallpaper palette (Android 12+)",
-    fontScaleSetting = "App Text Scale",
-    fontScaleSubtitle = "Scale interface typography from 85% up to 200%",
-    wcagContrastLabel = "WCAG Contrast",
-    colorHueLabel = "Hue",
-    colorSaturationLabel = "Saturation",
-    colorBrightnessLabel = "Brightness",
-    colorHexLabel = "HEX Color (#RRGGBB)",
-    adminPanelTitle = "Admin Control Panel",
-    adminPanelSubtitle = "Configure proxy URL, AI model & cloud settings",
-    aiModelLabel = "Gemini AI Model",
-    adminGoogleSignIn = "Sign in with Google",
-    adminChecking = "Verifying admin access…",
-    adminUnauthorized = "This Google account is not authorized for admin controls.",
-    adminSignOut = "Sign Out",
-    adminEnterPassword = "Enter Control Panel Password",
-    adminCreatePassword = "Create Control Panel Password",
-    adminPasswordLabel = "Password",
-    adminConfirmPasswordLabel = "Confirm Password",
-    adminUnlockBtn = "Unlock Panel",
-    adminCreateUnlockBtn = "Save Password & Unlock",
-    adminAiEnableTitle = "Enable AI Service",
-    adminAiEnableSubtitle = "Toggle AI features for all app users",
-    adminProxyUrlTitle = "Proxy Server URL",
-    adminProxyUrlHint = "Custom HTTPS URL (optional — overrides default)",
-    testConnectionBtn = "Test Connection",
-    testingConnectionBtn = "Testing Connection…",
-    saveAdminSettingsBtn = "Save & Sync Admin Settings",
-    savingAdminSettingsBtn = "Saving & Syncing…",
-    resetDefaultBtn = "Reset Default",
-    aiBuildAppTitle = "Build Website / App with AI",
-    aiChatTitle = "Gemini Chat & Vision Fix",
-    aiIdentityTitle = "Brand, Package & AI Icon",
-    aiFixBugs = "Fix Bugs",
-    aiResponsive = "Responsive",
-    aiArabicRtl = "Arabic RTL",
-    aiDarkMode = "Dark Mode",
-    aiBottomNav = "Bottom Nav",
-    aiSeoSpeed = "SEO & Speed",
-    aiWorkingMsg = "Gemini is generating…",
-    retryAction = "Retry",
-    applyAndPreviewBtn = "Apply & Live Preview ▶",
-    applyAndBuildApkBtn = "Apply & Build Android APK",
-    aiSuggestNamesBtn = "Suggest Name & Domain",
-    aiAutoDetectBtn = "Auto-Detect",
-    aiGenerateIconBtn = "Generate AI Icon",
-    appOrSiteNameLabel = "App / Website Name",
-    freeDomainOrUrlLabel = "Free Domain / Site URL",
-    saveIdentityNowBtn = "Save Name, Package & Domain ✓",
-    fullCustomizeAiBtn = "Full Website Customization with AI ✨",
-    attributionRightsText = "All rights reserved to Apk Plus Telegram Channel",
-    contactDeveloperLabel = "Developer: @Hamodi9005",
-    subscribeChannelsLabel = "Official Telegram Channels",
-    searchProjectsHint = "Search projects…",
-    sortRecent = "Recent",
-    sortName = "Name",
-    sortFavorites = "Favorites",
-    loadingProjectsMsg = "Loading your projects…",
-    previewQuickHint = "Instant live device test",
-    fullscreenModeLabel = "Fullscreen Immersive Mode",
-    pullToRefreshLabel = "Pull to Refresh",
-    keepScreenOnLabel = "Keep Screen On",
-    backBehaviorLabel = "Back Button Behavior",
-    androidPermissionsLabel = "Android Permissions",
-    advancedOptionsLabel = "Advanced Options",
-    onboardingSlide1Title = "Turn HTML into Websites & Apps",
-    onboardingSlide1Desc = "Paste code, open ZIP archives, or import from GitHub & live URLs.",
-    onboardingSlide2Title = "AI Studio + 20 Offline Templates",
-    onboardingSlide2Desc = "Generate full apps, inspect screenshots, or build 100% offline anytime.",
-    onboardingSlide3Title = "Live Device Preview & Console",
-    onboardingSlide3Desc = "Test in Phone, Tablet, and Desktop frames with real-time JS console inspection.",
-    onboardingSlide4Title = "Export APK, iOS, PWA & Deploy",
-    onboardingSlide4Desc = "Build signed APKs on-device, export iOS/PWA packs, or deploy live sites with QR codes.",
-)
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is WebForgeStrings && values == other.values)
+
+    override fun hashCode(): Int = values.hashCode()
+}
+
+val FallbackEnglishStrings = WebForgeStrings(emptyMap())
 
 val LocalStrings = staticCompositionLocalOf { FallbackEnglishStrings }
+
+private val rawAssetMapCache = ConcurrentHashMap<String, Map<String, String>>()
+private val resolvedStringsCache = ConcurrentHashMap<String, WebForgeStrings>()
+
+private fun normalizeLangCode(language: AppLanguage): String =
+    if (language.code == "in") "id" else language.code
+
+private fun loadJsonMapFromAssets(context: Context, code: String): Map<String, String> {
+    rawAssetMapCache[code]?.let { return it }
+    val appCtx = context.applicationContext ?: context
+    val parsed = runCatching {
+        appCtx.assets.open("i18n/$code.json").bufferedReader(Charsets.UTF_8).use { reader ->
+            val jsonText = reader.readText()
+            val obj = JSONObject(jsonText)
+            val result = HashMap<String, String>(obj.length())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k, "")
+                if (v.isNotEmpty()) {
+                    result[k] = v
+                }
+            }
+            result.toMap()
+        }
+    }.getOrDefault(emptyMap())
+
+    if (parsed.isNotEmpty()) {
+        rawAssetMapCache[code] = parsed
+    }
+    return parsed
+}
 
 fun localizedContext(context: Context, language: AppLanguage): Context {
     return runCatching {
@@ -600,299 +349,32 @@ fun localizedContext(context: Context, language: AppLanguage): Context {
 }
 
 fun stringsFor(context: Context, language: AppLanguage): WebForgeStrings {
-    val res = localizedContext(context, language).resources
-    fun s(id: Int, fallback: String = ""): String =
-        runCatching { res.getString(id) }.getOrElse {
-            runCatching { context.resources.getString(id) }.getOrDefault(fallback)
-        }
+    val code = normalizeLangCode(language)
+    resolvedStringsCache[code]?.let { return it }
+
     return try {
-        WebForgeStrings(
-        appName = s(R.string.app_name),
-        appSubtitle = s(R.string.app_subtitle),
-        navHome = s(R.string.nav_home),
-        navEditor = s(R.string.nav_editor),
-        navPreview = s(R.string.nav_preview),
-        navExport = s(R.string.nav_export),
-        navProjects = s(R.string.nav_projects),
-        newProject = s(R.string.new_project),
-        myProjects = s(R.string.my_projects),
-        templatesTitle = s(R.string.templates_title),
-        toolsHubTitle = s(R.string.tools_hub_title),
-        aiStudioTitle = s(R.string.ai_studio_title),
-        projectNameLabel = s(R.string.project_name_label),
-        pasteHtmlCode = s(R.string.paste_html_code),
-        uploadHtmlOrZip = s(R.string.upload_html_or_zip),
-        importFromUrl = s(R.string.import_from_url),
-        importFromGithub = s(R.string.import_from_github),
-        convertAndPreview = s(R.string.convert_and_preview),
-        publishWebsite = s(R.string.publish_website),
-        downloadBundle = s(R.string.download_bundle),
-        livePreview = s(R.string.live_preview),
-        exportTitle = s(R.string.export_title),
-        phone = s(R.string.phone),
-        tablet = s(R.string.tablet),
-        pc = s(R.string.pc),
-        rotateScreen = s(R.string.rotate_screen),
-        fullscreen = s(R.string.fullscreen),
-        splitView = s(R.string.split_view),
-        websiteCardTitle = s(R.string.website_card_title),
-        websiteCardSubtitle = s(R.string.website_card_subtitle),
-        singleHtmlTitle = s(R.string.single_html_title),
-        singleHtmlSubtitle = s(R.string.single_html_subtitle),
-        androidApkCardTitle = s(R.string.android_apk_card_title),
-        androidApkCardSubtitle = s(R.string.android_apk_card_subtitle),
-        iosDesktopTitle = s(R.string.ios_desktop_title),
-        iosDesktopSubtitle = s(R.string.ios_desktop_subtitle),
-        pwaCardTitle = s(R.string.pwa_card_title),
-        pwaCardSubtitle = s(R.string.pwa_card_subtitle),
-        storePackTitle = s(R.string.store_pack_title),
-        storePackSubtitle = s(R.string.store_pack_subtitle),
-        qrCardTitle = s(R.string.qr_card_title),
-        qrCardSubtitle = s(R.string.qr_card_subtitle),
-        toolsTitle = s(R.string.tools_title),
-        toolFormat = s(R.string.tool_format),
-        toolMinify = s(R.string.tool_minify),
-        toolFixLinks = s(R.string.tool_fix_links),
-        toolAutoSeo = s(R.string.tool_auto_seo),
-        toolEmmet = s(R.string.tool_emmet),
-        toolLint = s(R.string.tool_lint),
-        copyCode = s(R.string.copy_code),
-        clearCode = s(R.string.clear_code),
-        starterTemplate = s(R.string.starter_template),
-        linesCount = s(R.string.lines_count),
-        bytesSavedMsg = s(R.string.bytes_saved_msg),
-        linksFixedMsg = s(R.string.links_fixed_msg),
-        seoAddedMsg = s(R.string.seo_added_msg),
-        formattedMsg = s(R.string.formatted_msg),
-        pastedMsg = s(R.string.pasted_msg),
-        clipboardEmptyMsg = s(R.string.clipboard_empty_msg),
-        reloadPreview = s(R.string.reload_preview),
-        consoleTitle = s(R.string.console_title),
-        noConsoleLogs = s(R.string.no_console_logs),
-        directHostingDeploy = s(R.string.direct_hosting_deploy),
-        deployNow = s(R.string.deploy_now),
-        deploying = s(R.string.deploying),
-        copyUrl = s(R.string.copy_url),
-        openUrl = s(R.string.open_url),
-        shareZip = s(R.string.share_zip),
-        saveZipToDevice = s(R.string.save_zip_to_device),
-        androidConfigTitle = s(R.string.android_config_title),
-        appDisplayNameLabel = s(R.string.app_display_name_label),
-        packageNameLabel = s(R.string.package_name_label),
-        screenColorLabel = s(R.string.screen_color_label),
-        orientationLabel = s(R.string.orientation_label),
-        orientationAuto = s(R.string.orientation_auto),
-        orientationPortrait = s(R.string.orientation_portrait),
-        orientationLandscape = s(R.string.orientation_landscape),
-        appIconLabel = s(R.string.app_icon_label),
-        defaultWebForgeIcon = s(R.string.default_webforge_icon),
-        chooseCustomIcon = s(R.string.choose_custom_icon),
-        resetDefaultIcon = s(R.string.reset_default_icon),
-        exportAndroidProjectZip = s(R.string.export_android_project_zip),
-        previewAppShell = s(R.string.preview_app_shell),
-        pwaConfigTitle = s(R.string.pwa_config_title),
-        pwaSubtitleDetail = s(R.string.pwa_subtitle_detail),
-        exportPwaZip = s(R.string.export_pwa_zip),
-        injectPwaIntoHtml = s(R.string.inject_pwa_into_html),
-        qrCodeTitle = s(R.string.qr_code_title),
-        qrTargetUrlLabel = s(R.string.qr_target_url_label),
-        shareQrPng = s(R.string.share_qr_png),
-        saveQrPng = s(R.string.save_qr_png),
-        savedProjectsTitle = s(R.string.saved_projects_title),
-        noSavedProjects = s(R.string.no_saved_projects),
-        saveProjectNow = s(R.string.save_project_now),
-        saveSnapshot = s(R.string.save_snapshot),
-        reopenProject = s(R.string.reopen_project),
-        duplicateProject = s(R.string.duplicate_project),
-        deleteProject = s(R.string.delete_project),
-        historySnapshots = s(R.string.history_snapshots),
-        settingsTitle = s(R.string.settings_title),
-        languageSetting = s(R.string.language_setting),
-        themeSetting = s(R.string.theme_setting),
-        darkTheme = s(R.string.dark_theme),
-        lightTheme = s(R.string.light_theme),
-        amoledTheme = s(R.string.amoled_theme),
-        systemTheme = s(R.string.system_theme),
-        autoSaveSetting = s(R.string.auto_save_setting),
-        autoSaveSubtitle = s(R.string.auto_save_subtitle),
-        offlineModeSetting = s(R.string.offline_mode_setting),
-        offlineModeSubtitle = s(R.string.offline_mode_subtitle),
-        statusOnline = s(R.string.status_online),
-        statusOffline = s(R.string.status_offline),
-        offlineDeployBlocked = s(R.string.offline_deploy_blocked),
-        tokenLabel = s(R.string.token_label),
-        deploySuccessTitle = s(R.string.deploy_success_title),
-        close = s(R.string.close),
-        cancel = s(R.string.cancel),
-        save = s(R.string.save),
-        savedSuccess = s(R.string.saved_success),
-        exportedSuccess = s(R.string.exported_success),
-        copiedSuccess = s(R.string.copied_success),
-        activeProjectBadge = s(R.string.active_project_badge),
-        assetsCountLabel = s(R.string.assets_count_label),
-        splashPreviewLabel = s(R.string.splash_preview_label),
-        onboardingSkip = s(R.string.onboarding_skip),
-        onboardingNext = s(R.string.onboarding_next),
-        onboardingStart = s(R.string.onboarding_start),
-        fileManagerTitle = s(R.string.file_manager_title),
-        searchPlaceholder = s(R.string.search_placeholder),
-        replacePlaceholder = s(R.string.replace_placeholder),
-        auditTitle = s(R.string.audit_title),
-        runAudit = s(R.string.run_audit),
-        aiGenerateHint = s(R.string.ai_generate_hint),
-        aiApplyDiff = s(R.string.ai_apply_diff),
-        aiDiscardDiff = s(R.string.ai_discard_diff),
-        backupExport = s(R.string.backup_export),
-        backupImport = s(R.string.backup_import),
-        clearTokens = s(R.string.clear_tokens),
-        clearAllData = s(R.string.clear_all_data),
-        freePublishTitle = s(R.string.free_publish_title),
-        freePublishSubtitle = s(R.string.free_publish_subtitle),
-        freePublishButton = s(R.string.free_publish_button),
-        freePublishNoTokenNote = s(R.string.free_publish_no_token_note),
-        pasteInBoxTitle = s(R.string.paste_in_box_title),
-        buildDirectApkBtn = s(R.string.build_direct_apk_btn),
-        buildingApkMsg = s(R.string.building_apk_msg),
-        shareApkBtn = s(R.string.share_apk_btn),
-        apkBuiltSuccessMsg = s(R.string.apk_built_success_msg),
-        sourceModeLabel = s(R.string.source_mode_label),
-        sourceHtmlMode = s(R.string.source_html_mode),
-        sourceUrlMode = s(R.string.source_url_mode),
-        sourceUrlInputLabel = s(R.string.source_url_input_label),
-        splashSectionTitle = s(R.string.splash_section_title),
-        splashEnabledLabel = s(R.string.splash_enabled_label),
-        splashTitleLabel = s(R.string.splash_title_label),
-        splashSubtitleLabel = s(R.string.splash_subtitle_label),
-        splashBgColorLabel = s(R.string.splash_bg_color_label),
-        splashDurationLabel = s(R.string.splash_duration_label),
-        enableZoomLabel = s(R.string.enable_zoom_label),
-        desktopModeLabel = s(R.string.desktop_mode_label),
-        showProgressBarLabel = s(R.string.show_progress_bar_label),
-        showFloatingBarLabel = s(R.string.show_floating_bar_label),
-        openExternalLinksLabel = s(R.string.open_external_links_label),
-        iosDirectProfileBtn = s(R.string.ios_direct_profile_btn),
-        iosDirectProfileNote = s(R.string.ios_direct_profile_note),
-        homeBuildApkTitle = s(R.string.home_build_apk_title),
-        homeBuildApkSubtitle = s(R.string.home_build_apk_subtitle),
-        homeBuildIosTitle = s(R.string.home_build_ios_title),
-        homeBuildIosSubtitle = s(R.string.home_build_ios_subtitle),
-        freeWebBuilderTitle = s(R.string.free_web_builder_title),
-        freeWebBuilderSubtitle = s(R.string.free_web_builder_subtitle),
-        openWebBuilderBtn = s(R.string.open_web_builder_btn),
-        exportAabProjectBtn = s(R.string.export_aab_project_btn),
-        exportIosIpaBtn = s(R.string.export_ios_ipa_btn),
-        appLockSectionTitle = s(R.string.app_lock_section_title),
-        appLockEnabledLabel = s(R.string.app_lock_enabled_label),
-        appLockPasswordLabel = s(R.string.app_lock_password_label),
-        appLockTitleLabel = s(R.string.app_lock_title_label),
-        adsSectionTitle = s(R.string.ads_section_title),
-        adsEnabledLabel = s(R.string.ads_enabled_label),
-        bottomNavBarLabel = s(R.string.bottom_nav_bar_label),
-        blockAdsTrackersLabel = s(R.string.block_ads_trackers_label),
-        preventScreenshotsLabel = s(R.string.prevent_screenshots_label),
-        exitDialogLabel = s(R.string.exit_dialog_label),
-        freeStorePublishBtn = s(R.string.free_store_publish_btn),
-        wrapLinesLabel = s(R.string.wrap_lines_label),
-        crashReportTitle = s(R.string.crash_report_title),
-        crashReportSubtitle = s(R.string.crash_report_subtitle),
-        crashCopiedMsg = s(R.string.crash_copied_msg),
-        restartAppAction = s(R.string.restart_app_action),
-        offlineBannerTitle = s(R.string.offline_banner_title),
-        offlineBannerSubtitle = s(R.string.offline_banner_subtitle),
-        offlineAiDisabledMsg = s(R.string.offline_ai_disabled_msg),
-        queueForOnlineBtn = s(R.string.queue_for_online_btn),
-        requestQueuedMsg = s(R.string.request_queued_msg),
-        openOfflineCacheBtn = s(R.string.open_offline_cache_btn),
-        offlineHistoryTitle = s(R.string.offline_history_title),
-        queuedRequestsTab = s(R.string.queued_requests_tab),
-        cachedResponsesTab = s(R.string.cached_responses_tab),
-        noQueuedRequests = s(R.string.no_queued_requests),
-        noCachedResponses = s(R.string.no_cached_responses),
-        syncNowBtn = s(R.string.sync_now_btn),
-        clearCacheBtn = s(R.string.clear_cache_btn),
-        statusPending = s(R.string.status_pending),
-        statusRunning = s(R.string.status_running),
-        statusFailed = s(R.string.status_failed),
-        applyAction = s(R.string.apply_action),
-        cancelAction = s(R.string.cancel),
-        accentColorSetting = s(R.string.accent_color_setting),
-        customColorBtn = s(R.string.custom_color_btn),
-        customColorPickerTitle = s(R.string.custom_color_picker_title),
-        dynamicColorSetting = s(R.string.dynamic_color_setting),
-        dynamicColorSubtitle = s(R.string.dynamic_color_subtitle),
-        fontScaleSetting = s(R.string.font_scale_setting),
-        fontScaleSubtitle = s(R.string.font_scale_subtitle),
-        wcagContrastLabel = s(R.string.wcag_contrast_label),
-        colorHueLabel = s(R.string.color_hue_label),
-        colorSaturationLabel = s(R.string.color_saturation_label),
-        colorBrightnessLabel = s(R.string.color_brightness_label),
-        colorHexLabel = s(R.string.color_hex_label),
-        adminPanelTitle = s(R.string.admin_panel_title),
-        adminPanelSubtitle = s(R.string.admin_panel_subtitle),
-        aiModelLabel = s(R.string.ai_model_label),
-        adminGoogleSignIn = s(R.string.admin_google_signin),
-        adminChecking = s(R.string.admin_checking),
-        adminUnauthorized = s(R.string.admin_unauthorized),
-        adminSignOut = s(R.string.admin_sign_out),
-        adminEnterPassword = s(R.string.admin_enter_password),
-        adminCreatePassword = s(R.string.admin_create_password),
-        adminPasswordLabel = s(R.string.admin_password_label),
-        adminConfirmPasswordLabel = s(R.string.admin_confirm_password_label),
-        adminUnlockBtn = s(R.string.admin_unlock_btn),
-        adminCreateUnlockBtn = s(R.string.admin_create_unlock_btn),
-        adminAiEnableTitle = s(R.string.admin_ai_enable_title),
-        adminAiEnableSubtitle = s(R.string.admin_ai_enable_subtitle),
-        adminProxyUrlTitle = s(R.string.admin_proxy_url_title),
-        adminProxyUrlHint = s(R.string.admin_proxy_url_hint),
-        testConnectionBtn = s(R.string.test_connection_btn),
-        testingConnectionBtn = s(R.string.testing_connection_btn),
-        saveAdminSettingsBtn = s(R.string.save_admin_settings_btn),
-        savingAdminSettingsBtn = s(R.string.saving_admin_settings_btn),
-        resetDefaultBtn = s(R.string.reset_default_btn),
-        aiBuildAppTitle = s(R.string.ai_build_app_title),
-        aiChatTitle = s(R.string.ai_chat_title),
-        aiIdentityTitle = s(R.string.ai_identity_title),
-        aiFixBugs = s(R.string.ai_fix_bugs),
-        aiResponsive = s(R.string.ai_responsive),
-        aiArabicRtl = s(R.string.ai_arabic_rtl),
-        aiDarkMode = s(R.string.ai_dark_mode),
-        aiBottomNav = s(R.string.ai_bottom_nav),
-        aiSeoSpeed = s(R.string.ai_seo_speed),
-        aiWorkingMsg = s(R.string.ai_working_msg),
-        retryAction = s(R.string.retry_action),
-        applyAndPreviewBtn = s(R.string.apply_and_preview_btn),
-        applyAndBuildApkBtn = s(R.string.apply_and_build_apk_btn),
-        aiSuggestNamesBtn = s(R.string.ai_suggest_names_btn),
-        aiAutoDetectBtn = s(R.string.ai_auto_detect_btn),
-        aiGenerateIconBtn = s(R.string.ai_generate_icon_btn),
-        appOrSiteNameLabel = s(R.string.app_or_site_name_label),
-        freeDomainOrUrlLabel = s(R.string.free_domain_or_url_label),
-        saveIdentityNowBtn = s(R.string.save_identity_now_btn),
-        fullCustomizeAiBtn = s(R.string.full_customize_ai_btn),
-        attributionRightsText = s(R.string.attribution_rights_text),
-        contactDeveloperLabel = s(R.string.contact_developer_label),
-        subscribeChannelsLabel = s(R.string.subscribe_channels_label),
-        searchProjectsHint = s(R.string.search_projects_hint),
-        sortRecent = s(R.string.sort_recent),
-        sortName = s(R.string.sort_name),
-        sortFavorites = s(R.string.sort_favorites),
-        loadingProjectsMsg = s(R.string.loading_projects_msg),
-        previewQuickHint = s(R.string.preview_quick_hint),
-        fullscreenModeLabel = s(R.string.fullscreen_mode_label),
-        pullToRefreshLabel = s(R.string.pull_to_refresh_label),
-        keepScreenOnLabel = s(R.string.keep_screen_on_label),
-        backBehaviorLabel = s(R.string.back_behavior_label),
-        androidPermissionsLabel = s(R.string.android_permissions_label),
-        advancedOptionsLabel = s(R.string.advanced_options_label),
-        onboardingSlide1Title = s(R.string.onboarding_slide1_title),
-        onboardingSlide1Desc = s(R.string.onboarding_slide1_desc),
-        onboardingSlide2Title = s(R.string.onboarding_slide2_title),
-        onboardingSlide2Desc = s(R.string.onboarding_slide2_desc),
-        onboardingSlide3Title = s(R.string.onboarding_slide3_title),
-        onboardingSlide3Desc = s(R.string.onboarding_slide3_desc),
-        onboardingSlide4Title = s(R.string.onboarding_slide4_title),
-        onboardingSlide4Desc = s(R.string.onboarding_slide4_desc),
-        )
+        val targetMap = loadJsonMapFromAssets(context, code)
+        val enMap = if (code == "en") targetMap else loadJsonMapFromAssets(context, "en")
+        val arMap = if (code == "ar") targetMap else loadJsonMapFromAssets(context, "ar")
+
+        if (targetMap.isEmpty() && enMap.isEmpty() && arMap.isEmpty()) {
+            return FallbackEnglishStrings
+        }
+
+        val merged = HashMap<String, String>(maxOf(targetMap.size, enMap.size, arMap.size))
+        for ((k, v) in arMap) {
+            if (v.isNotEmpty()) merged[k] = v
+        }
+        for ((k, v) in enMap) {
+            if (v.isNotEmpty()) merged[k] = v
+        }
+        for ((k, v) in targetMap) {
+            if (v.isNotEmpty()) merged[k] = v
+        }
+
+        val result = WebForgeStrings(merged)
+        resolvedStringsCache[code] = result
+        result
     } catch (_: Throwable) {
         FallbackEnglishStrings
     }

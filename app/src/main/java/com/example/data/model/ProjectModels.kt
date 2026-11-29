@@ -132,6 +132,47 @@ enum class AppSourceMode(val key: String) {
     }
 }
 
+data class AppAdsConfig(
+    val adsEnabled: Boolean = false,
+    val admobAppId: String = "",
+    val admobBannerId: String = "",
+    val admobInterstitialId: String = "",
+    val metaAudienceBannerId: String = "",
+    val unityGameId: String = "",
+    val appLovinSdkKey: String = "",
+    val customHtmlAdScript: String = "",
+    val adPlacementBottomBanner: Boolean = true,
+)
+
+data class WebToAppExtrasConfig(
+    val appLockEnabled: Boolean = false,
+    val appLockPassword: String = "",
+    val appLockTitle: String = "",
+    val blockAdsTrackers: Boolean = false,
+    val preventScreenshots: Boolean = false,
+    val bottomNavBarEnabled: Boolean = false,
+    val exitDialogEnabled: Boolean = false,
+    val deepLinkScheme: String = "",
+    val aboutAppText: String = "",
+)
+
+data class AiExtensionUiState(
+    val aiIdentitySuggestion: AiIdentitySuggestion? = null,
+    val isGeneratingIdentity: Boolean = false,
+    val isGeneratingAiIcon: Boolean = false,
+    val aiGeneratedIconPreviewBase64: String? = null,
+    val aiIconOptions: List<String> = emptyList(),
+    val selectedAiIconIndex: Int = 0,
+    val aiIconAdaptivePreviewBytes: ByteArray? = null,
+    val canUndoWebsiteCustomize: Boolean = false,
+    val subdomainChecks: Map<String, SubdomainCheckResult> = emptyMap(),
+    val isCheckingSubdomains: Boolean = false,
+    val aiCodeReviewResult: AiCodeReviewResult? = null,
+    val isRunningAiReview: Boolean = false,
+    val generatedMarketingCopy: String? = null,
+    val generatedLegalHtml: String? = null,
+)
+
 data class AppExportConfig(
     val appName: String = "My Web App",
     val packageName: String = "com.webforge.mywebapp",
@@ -164,34 +205,34 @@ data class AppExportConfig(
     val customDomain: String = "",
     val twaHost: String = "",
     val twaSha256: String = "",
-    val admobAppId: String = "",
-    // Password Lock on Launch
-    val appLockEnabled: Boolean = false,
-    val appLockPassword: String = "",
-    val appLockTitle: String = "",
-    // Multi-Network Ads Monetization (Android & iOS)
-    val adsEnabled: Boolean = false,
-    val admobBannerId: String = "",
-    val admobInterstitialId: String = "",
-    val metaAudienceBannerId: String = "",
-    val unityGameId: String = "",
-    val appLovinSdkKey: String = "",
-    val customHtmlAdScript: String = "",
-    val adPlacementBottomBanner: Boolean = true,
-    // WebToApp Native Features
-    val blockAdsTrackers: Boolean = false,
-    val preventScreenshots: Boolean = false,
-    val bottomNavBarEnabled: Boolean = false,
-    val exitDialogEnabled: Boolean = false,
-    val deepLinkScheme: String = "",
-    val aboutAppText: String = "",
     // Full Website & Identity Properties
     val siteSlug: String = "",
     val shareImageUrl: String = "",
     val siteLang: String = "",
     val siteDir: String = "",
     val faviconUrl: String = "",
-)
+    val ads: AppAdsConfig = AppAdsConfig(),
+    val webToApp: WebToAppExtrasConfig = WebToAppExtrasConfig(),
+) {
+    val admobAppId: String get() = ads.admobAppId
+    val appLockEnabled: Boolean get() = webToApp.appLockEnabled
+    val appLockPassword: String get() = webToApp.appLockPassword
+    val appLockTitle: String get() = webToApp.appLockTitle
+    val adsEnabled: Boolean get() = ads.adsEnabled
+    val admobBannerId: String get() = ads.admobBannerId
+    val admobInterstitialId: String get() = ads.admobInterstitialId
+    val metaAudienceBannerId: String get() = ads.metaAudienceBannerId
+    val unityGameId: String get() = ads.unityGameId
+    val appLovinSdkKey: String get() = ads.appLovinSdkKey
+    val customHtmlAdScript: String get() = ads.customHtmlAdScript
+    val adPlacementBottomBanner: Boolean get() = ads.adPlacementBottomBanner
+    val blockAdsTrackers: Boolean get() = webToApp.blockAdsTrackers
+    val preventScreenshots: Boolean get() = webToApp.preventScreenshots
+    val bottomNavBarEnabled: Boolean get() = webToApp.bottomNavBarEnabled
+    val exitDialogEnabled: Boolean get() = webToApp.exitDialogEnabled
+    val deepLinkScheme: String get() = webToApp.deepLinkScheme
+    val aboutAppText: String get() = webToApp.aboutAppText
+}
 
 data class ConsoleEntry(
     val level: String,
