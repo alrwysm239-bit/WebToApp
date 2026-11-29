@@ -321,4 +321,39 @@ class ExampleRobolectricTest {
         assertEquals("Beranda", id.navHome)
         assertTrue(com.example.ui.i18n.WebForgeStrings::class.java.declaredConstructors.maxOf { it.parameterCount } <= 3)
     }
+
+    @Test
+    fun `webForgeColorSchemes provide high contrast text tokens across dark amoled and light modes`() {
+        val darkScheme = com.example.ui.theme.buildWebForgeColorScheme(
+            useDark = true,
+            isAmoled = false,
+            primarySeed = com.example.ui.theme.WebForgePrimary,
+            secondarySeed = com.example.ui.theme.WebForgeAccent,
+            tertiarySeed = com.example.ui.theme.WebForgeSuccess,
+        )
+        assertTrue(com.example.ui.theme.relativeLuminance(darkScheme.onBackground) > 0.7f)
+        assertTrue(com.example.ui.theme.relativeLuminance(darkScheme.onSurface) > 0.7f)
+        assertTrue(com.example.ui.theme.contrastRatio(darkScheme.onBackground, darkScheme.background) >= 7.0f)
+        assertTrue(com.example.ui.theme.contrastRatio(darkScheme.onSurface, darkScheme.surface) >= 7.0f)
+
+        val amoledScheme = com.example.ui.theme.buildWebForgeColorScheme(
+            useDark = true,
+            isAmoled = true,
+            primarySeed = com.example.ui.theme.WebForgePrimary,
+            secondarySeed = com.example.ui.theme.WebForgeAccent,
+            tertiarySeed = com.example.ui.theme.WebForgeSuccess,
+        )
+        assertTrue(com.example.ui.theme.relativeLuminance(amoledScheme.onBackground) > 0.7f)
+        assertTrue(com.example.ui.theme.contrastRatio(amoledScheme.onSurface, amoledScheme.surface) >= 7.0f)
+
+        val lightScheme = com.example.ui.theme.buildWebForgeColorScheme(
+            useDark = false,
+            isAmoled = false,
+            primarySeed = com.example.ui.theme.WebForgePrimary,
+            secondarySeed = com.example.ui.theme.WebForgeAccent,
+            tertiarySeed = com.example.ui.theme.WebForgeSuccess,
+        )
+        assertTrue(com.example.ui.theme.relativeLuminance(lightScheme.onBackground) < 0.1f)
+        assertTrue(com.example.ui.theme.contrastRatio(lightScheme.onSurface, lightScheme.surface) >= 7.0f)
+    }
 }

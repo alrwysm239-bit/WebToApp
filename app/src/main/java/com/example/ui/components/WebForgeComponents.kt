@@ -28,11 +28,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -42,6 +45,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -239,13 +243,18 @@ fun GlowingFrameCard(
         Brush.linearGradient(listOf(ext.cardBorder, ext.cardBorder))
     }
 
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(containerColor)
-            .border(width = 1.5.dp, brush = borderBrush, shape = shape),
-        content = content,
-    )
+    val resolvedContentColor = MaterialTheme.colorScheme.contentColorFor(containerColor)
+        .takeOrElse { MaterialTheme.colorScheme.onSurface }
+
+    CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(containerColor)
+                .border(width = 1.5.dp, brush = borderBrush, shape = shape),
+            content = content,
+        )
+    }
 }
 
 @Composable
