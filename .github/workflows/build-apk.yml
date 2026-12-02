@@ -388,6 +388,44 @@ jobs:
           sed -i -E 's/versionCode = [0-9]+/versionCode = ${{ github.run_number }}/' app/build.gradle.kts
           sed -i -E 's/versionName = "[^"]*"/versionName = "1.0.${{ github.run_number }}"/' app/build.gradle.kts
 
+      # FEATURE: rebuild the exported-app shell. The apps that WebForge exports
+      # run on a precompiled shell (assets/apk_template/classes.dex). Fixes made
+      # to app/shell_template/**/*.java (downloads, WebView...) only reach the
+      # exported apps if that dex is rebuilt. If anything fails here, the dex that
+      # is already in the repo is kept, so this step can never break the build.
+      - name: Rebuild shell dex from shell_template
+        run: |
+          set +e
+          SRC=app/shell_template
+          DEX=app/src/main/assets/apk_template/classes.dex
+          if [ ! -d "$SRC" ]; then
+            echo "No shell_template folder, keeping bundled classes.dex"
+            exit 0
+          fi
+          PLATFORM=$(ls -d "$ANDROID_HOME"/platforms/android-*/ 2>/dev/null | sort -V | tail -1)
+          ANDROID_JAR="${PLATFORM}android.jar"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
+          echo "android.jar: $ANDROID_JAR"
+          echo "build-tools: $BT"
+          rm -rf /tmp/shell
+          mkdir -p /tmp/shell/classes /tmp/shell/dex
+          find "$SRC" -name '*.java' > /tmp/shell/sources.txt
+          echo "Java sources:"
+          cat /tmp/shell/sources.txt
+          javac -nowarn -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d /tmp/shell/classes @/tmp/shell/sources.txt 2>&1 | tail -60
+          if [ ! -f /tmp/shell/classes/com/webforge/shell/MainActivity.class ]; then
+            echo "::warning::Shell source did not compile, keeping the bundled classes.dex (downloads fix will NOT be active)"
+            exit 0
+          fi
+          "$BT/d8" --release --min-api 21 --lib "$ANDROID_JAR" --output /tmp/shell/dex $(find /tmp/shell/classes -name '*.class') 2>&1 | tail -60
+          if [ -f /tmp/shell/dex/classes.dex ]; then
+            cp /tmp/shell/dex/classes.dex "$DEX"
+            echo "classes.dex rebuilt from shell source: $(stat -c%s "$DEX") bytes"
+          else
+            echo "::warning::d8 failed, keeping the bundled classes.dex"
+          fi
+          exit 0
+
       - name: Build release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/keystore/ks.jks
