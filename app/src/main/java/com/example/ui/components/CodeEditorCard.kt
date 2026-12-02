@@ -47,6 +47,9 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.UnfoldLess
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,12 +75,15 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.CodeIssue
 import com.example.data.model.EditorTheme
+import com.example.data.model.ProjectAsset
+import com.example.domain.CodeLinterAndAudit
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.MonoFontFamily
@@ -130,6 +136,11 @@ fun CodeEditorCard(
     onExpandEmmet: (String) -> Unit = {},
     onPasteFromToolbar: () -> Unit = {},
     isRtlUi: Boolean = true,
+    entryHtml: String = code,
+    assets: List<ProjectAsset> = emptyList(),
+    selectedAssetPath: String? = null,
+    onSelectAssetTab: (String?) -> Unit = {},
+    onReplaceAllAcrossProject: (find: String, replace: String, ignoreCase: Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val ext = LocalWebForgeColors.current
@@ -138,13 +149,23 @@ fun CodeEditorCard(
     val isHugeFile = code.length > HUGE_FILE_PREVIEW_THRESHOLD
     val isFastMode = code.length > SYNTAX_HIGHLIGHT_MAX_CHARS
 
-    val displayedCode = remember(code, isHugeFile) {
+    var showFoldBar by remember { mutableStateOf(false) }
+    var collapsedBlockIds by remember(selectedAssetPath) { mutableStateOf(emptySet<String>()) }
+
+    val foldBlocks = remember(code, showFoldBar, isHugeFile) {
+        if (isHugeFile || (!showFoldBar && collapsedBlockIds.isEmpty())) emptyList()
+        else CodeLinterAndAudit.extractCodeBlocks(code)
+    }
+
+    val foldedResult = remember(code, foldBlocks, collapsedBlockIds, isHugeFile) {
         if (isHugeFile) {
-            code.take(HUGE_FILE_PREVIEW_SLICE)
+            com.example.domain.FoldedCodeResult(code.take(HUGE_FILE_PREVIEW_SLICE), emptyMap())
         } else {
-            code
+            CodeLinterAndAudit.applyFolding(code, foldBlocks, collapsedBlockIds)
         }
     }
+
+    val displayedCode = foldedResult.displayText
     val isReadOnlyPreviewSlice = isHugeFile
 
     val autoWrapSuggested = remember(displayedCode.length) {
@@ -154,6 +175,8 @@ fun CodeEditorCard(
     var isEditorLoading by remember { mutableStateOf(code.length > 8_000) }
 
     var showSearchReplace by remember { mutableStateOf(false) }
+    var searchAllFiles by remember { mutableStateOf(false) }
+    var searchIgnoreCase by remember { mutableStateOf(true) }
     var showEmmetBar by remember { mutableStateOf(false) }
     var showLintPanel by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -161,6 +184,12 @@ fun CodeEditorCard(
     var emmetQuery by remember { mutableStateOf("div.card>h2+p") }
     var holderRef by remember { mutableStateOf<NativeCodeHolder?>(null) }
 
+    val multiFileMatches = remember(searchQuery, searchAllFiles, searchIgnoreCase, entryHtml, assets) {
+        if (!searchAllFiles || searchQuery.isBlank()) emptyList()
+        else CodeLinterAndAudit.searchAcrossFiles(entryHtml, assets, searchQuery, ignoreCase = searchIgnoreCase)
+    }
+
+    val latestFoldMarkerMap by rememberUpdatedState(foldedResult.markerToOriginal)
     val latestOnCodeChange by rememberUpdatedState(onCodeChange)
     val latestIsReadOnlySlice by rememberUpdatedState(isReadOnlyPreviewSlice)
 
@@ -382,6 +411,31 @@ fun CodeEditorCard(
             }
 
             Surface(
+                onClick = { showFoldBar = !showFoldBar },
+                shape = RoundedCornerShape(10.dp),
+                color = if (showFoldBar || collapsedBlockIds.isNotEmpty()) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, if (collapsedBlockIds.isNotEmpty()) ext.accent else ext.cardBorder),
+                modifier = Modifier.testTag("toggle_code_folding"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (collapsedBlockIds.isNotEmpty()) Icons.Rounded.UnfoldMore else Icons.Rounded.UnfoldLess,
+                        contentDescription = null,
+                        tint = ext.accent,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = if (isRtlUi) "طيّ" else "Fold",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+
+            Surface(
                 onClick = { showSearchReplace = !showSearchReplace },
                 shape = RoundedCornerShape(10.dp),
                 color = if (showSearchReplace) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface,
@@ -465,6 +519,58 @@ fun CodeEditorCard(
             }
         }
 
+        AnimatedVisibility(visible = showFoldBar && !isHugeFile) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, ext.cardBorder),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isRtlUi) "طيّ وتوسيع الكتل البرمجية (${foldBlocks.size})" else "Code Folding Blocks (${foldBlocks.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.accent,
+                        )
+                        if (collapsedBlockIds.isNotEmpty()) {
+                            TextButton(onClick = { collapsedBlockIds = emptySet() }) {
+                                Text(if (isRtlUi) "توسيع الكل" else "Expand All", color = ext.success)
+                            }
+                        }
+                    }
+                    if (foldBlocks.isEmpty()) {
+                        Text(
+                            text = if (isRtlUi) "لا توجد كتل <head>/<style>/<script>/<section> طويلة للطي" else "No multi-line <head>/<style>/<script>/<section> blocks detected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            foldBlocks.forEach { blk ->
+                                val collapsed = blk.id in collapsedBlockIds
+                                FilterChip(
+                                    selected = collapsed,
+                                    onClick = {
+                                        collapsedBlockIds = if (collapsed) collapsedBlockIds - blk.id else collapsedBlockIds + blk.id
+                                    },
+                                    label = { Text(if (collapsed) "▸ ${blk.label}" else "▾ ${blk.label}") },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(visible = showSearchReplace) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -473,6 +579,28 @@ fun CodeEditorCard(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = !searchAllFiles,
+                            onClick = { searchAllFiles = false },
+                            label = { Text(if (isRtlUi) "هذا الملف" else "This File") },
+                        )
+                        FilterChip(
+                            selected = searchAllFiles,
+                            onClick = { searchAllFiles = true },
+                            label = { Text(if (isRtlUi) "كل الملفات (${assets.size + 1})" else "All Files (${assets.size + 1})") },
+                            modifier = Modifier.testTag("search_scope_all_files"),
+                        )
+                        FilterChip(
+                            selected = !searchIgnoreCase,
+                            onClick = { searchIgnoreCase = !searchIgnoreCase },
+                            label = { Text("Aa") },
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = searchQuery,
@@ -491,15 +619,68 @@ fun CodeEditorCard(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    if (searchAllFiles && searchQuery.isNotBlank()) {
+                        Text(
+                            text = if (isRtlUi) "النتائج المطابقة: ${multiFileMatches.size}" else "Matches found: ${multiFileMatches.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (multiFileMatches.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                multiFileMatches.take(8).forEach { hit ->
+                                    Surface(
+                                        onClick = {
+                                            collapsedBlockIds = emptySet()
+                                            onSelectAssetTab(if (hit.isEntry) null else hit.filePath)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.background,
+                                        border = BorderStroke(1.dp, ext.cardBorder),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "${hit.filePath}:L${hit.line}",
+                                                style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp),
+                                                color = ext.accent,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                text = hit.preview,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                         TextButton(
                             onClick = {
                                 if (searchQuery.isNotEmpty()) {
-                                    onCodeChange(code.replace(searchQuery, replaceQuery, ignoreCase = false))
+                                    if (searchAllFiles) {
+                                        collapsedBlockIds = emptySet()
+                                        onReplaceAllAcrossProject(searchQuery, replaceQuery, searchIgnoreCase)
+                                    } else {
+                                        onCodeChange(code.replace(searchQuery, replaceQuery, ignoreCase = searchIgnoreCase))
+                                    }
                                 }
                             },
+                            modifier = Modifier.testTag("editor_replace_all_btn"),
                         ) {
-                            Text("Replace All")
+                            Text(
+                                if (searchAllFiles) (if (isRtlUi) "استبدال بكل الملفات" else "Replace All (Project)")
+                                else (if (isRtlUi) "استبدال الكل" else "Replace All"),
+                            )
                         }
                     }
                 }
@@ -693,7 +874,11 @@ fun CodeEditorCard(
                                         val newStr = s?.toString().orEmpty()
                                         if (newStr != holder.lastKnownText) {
                                             holder.lastKnownText = newStr
-                                            latestOnCodeChange(newStr)
+                                            val restored = CodeLinterAndAudit.restoreFoldedText(
+                                                editedDisplayText = newStr,
+                                                markerToOriginal = latestFoldMarkerMap,
+                                            )
+                                            latestOnCodeChange(restored)
                                         }
                                     }
                                     holder.pendingEmit = emitTask

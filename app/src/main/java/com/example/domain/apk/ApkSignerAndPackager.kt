@@ -44,9 +44,14 @@ object ApkSignerAndPackager {
         entries: List<ZipInputEntry>,
         appSignerName: String = "WebForge Studio",
         keyStoreDir: File? = null,
+        customIdentity: CustomKeystoreManager.SigningIdentity? = null,
     ): ByteArray {
         val uniqueEntries = entries.associateBy { it.name }.values.toList()
-        val (keyPair, certDer) = loadOrCreateSigningIdentity(keyStoreDir, appSignerName)
+        val (keyPair, certDer) = if (customIdentity != null) {
+            customIdentity.keyPair to customIdentity.certDer
+        } else {
+            loadOrCreateSigningIdentity(keyStoreDir, appSignerName)
+        }
 
         val mfText = buildManifestMf(uniqueEntries)
         val mfBytes = mfText.toByteArray(Charsets.UTF_8)
@@ -359,6 +364,9 @@ object ApkSignerAndPackager {
                 derExplicitTag(0, signedData),
         )
     }
+
+    fun inspectOrCreateDefaultIdentity(dir: File?): Pair<KeyPair, ByteArray> =
+        loadOrCreateSigningIdentity(dir, "WebForge Studio")
 
     private fun loadOrCreateSigningIdentity(dir: File?, cn: String): Pair<KeyPair, ByteArray> {
         if (dir != null) {

@@ -25,15 +25,20 @@ import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -183,7 +188,25 @@ fun TemplatesBrowserSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
-            Text(strings.templatesTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(strings.templatesTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Surface(
+                    color = ext.accent.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50.dp),
+                ) {
+                    Text(
+                        text = "${TemplateCatalog.allTemplates.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ext.accent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
             Spacer(Modifier.height(10.dp))
 
             OutlinedTextField(
@@ -222,22 +245,16 @@ fun TemplatesBrowserSheet(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(tpl.accentHex)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = (if (isRtl) tpl.titleAr else tpl.titleEn).take(1),
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        TemplateThumbnailImage(
+                            templateId = tpl.id,
+                            title = if (isRtl) tpl.titleAr else tpl.titleEn,
+                            html = tpl.html,
+                            accentHex = tpl.accentHex,
+                            modifier = Modifier.size(width = 72.dp, height = 52.dp),
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -278,11 +295,18 @@ fun TemplatesBrowserSheet(
 fun FileManagerSheet(
     assets: List<ProjectAsset>,
     selectedPath: String?,
+    unusedAssetPaths: Set<String> = emptySet(),
+    isRtl: Boolean = true,
     onSelectFile: (String?) -> Unit,
     onCreateFile: (String) -> Unit,
     onRenameFile: (oldPath: String, newPath: String) -> Unit,
     onDeleteFile: (String) -> Unit,
     onAttachLocalFile: () -> Unit,
+    onAttachImageFile: () -> Unit = onAttachLocalFile,
+    onAttachFontFile: () -> Unit = onAttachLocalFile,
+    onDetectUnused: () -> Unit = {},
+    onDeleteUnused: () -> Unit = {},
+    onCompressAssetWebP: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -321,21 +345,78 @@ fun FileManagerSheet(
                             newFilePath = ""
                         }
                     },
-                    modifier = Modifier.testTag("create_file_button"),
+                    modifier = Modifier.size(48.dp).testTag("create_file_button"),
                 ) {
                     Icon(Icons.Rounded.Add, "Create", tint = ext.success)
                 }
             }
 
             Spacer(Modifier.height(8.dp))
-            OutlinedGlowButton(
-                text = strings.uploadHtmlOrZip,
-                icon = Icons.Rounded.AttachFile,
-                onClick = onAttachLocalFile,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = onAttachImageFile,
+                    leadingIcon = { Icon(Icons.Rounded.Image, null, Modifier.size(16.dp), tint = ext.accent) },
+                    label = { Text(if (isRtl) "صورة (images/)" else "Image (images/)") },
+                    modifier = Modifier.testTag("fm_upload_image_chip"),
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onAttachFontFile,
+                    leadingIcon = { Icon(Icons.Rounded.FontDownload, null, Modifier.size(16.dp), tint = ext.softViolet) },
+                    label = { Text(if (isRtl) "خط (fonts/)" else "Font (fonts/)") },
+                    modifier = Modifier.testTag("fm_upload_font_chip"),
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onAttachLocalFile,
+                    leadingIcon = { Icon(Icons.Rounded.AttachFile, null, Modifier.size(16.dp), tint = ext.success) },
+                    label = { Text(if (isRtl) "ملف عام" else "Any File") },
+                    modifier = Modifier.testTag("fm_upload_file_chip"),
+                )
+            }
 
-            Spacer(Modifier.height(12.dp))
+            if (assets.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = unusedAssetPaths.isNotEmpty(),
+                        onClick = onDetectUnused,
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(16.dp), tint = ext.warning) },
+                        label = {
+                            Text(
+                                if (isRtl) "فحص غير المستخدمة" else "Detect Unused",
+                            )
+                        },
+                        modifier = Modifier.testTag("fm_detect_unused_chip"),
+                    )
+                    if (unusedAssetPaths.isNotEmpty()) {
+                        FilterChip(
+                            selected = true,
+                            onClick = onDeleteUnused,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.CleaningServices, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                            },
+                            label = {
+                                Text(
+                                    text = if (isRtl) "حذف غير المستخدم (${unusedAssetPaths.size})"
+                                    else "Delete Unused (${unusedAssetPaths.size})",
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            modifier = Modifier.testTag("fm_delete_unused_chip"),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
             Surface(
                 onClick = {
                     onSelectFile(null)
@@ -355,6 +436,11 @@ fun FileManagerSheet(
 
             assets.forEach { asset ->
                 val isSelected = selectedPath == asset.path
+                val isUnused = asset.path in unusedAssetPaths
+                val isCompressibleImage = asset.mimeType.startsWith("image/", ignoreCase = true) &&
+                    !asset.mimeType.contains("webp", ignoreCase = true) &&
+                    !asset.mimeType.contains("svg", ignoreCase = true) &&
+                    !asset.base64Content.isNullOrBlank()
                 Surface(
                     onClick = {
                         if (asset.isText) {
@@ -363,8 +449,19 @@ fun FileManagerSheet(
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.background,
-                    border = BorderStroke(1.dp, if (isSelected) ext.accent else ext.cardBorder),
+                    color = when {
+                        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                        isUnused -> ext.warning.copy(alpha = 0.1f)
+                        else -> MaterialTheme.colorScheme.background
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            isSelected -> ext.accent
+                            isUnused -> ext.warning.copy(alpha = 0.65f)
+                            else -> ext.cardBorder
+                        },
+                    ),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 ) {
                     Row(
@@ -372,17 +469,59 @@ fun FileManagerSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(asset.path, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text("${asset.mimeType} • ${asset.sizeBytes} B", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = asset.path,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (isUnused) {
+                                    Surface(
+                                        color = ext.warning.copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (isRtl) "غير مستخدم" else "Unused",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.warning,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "${asset.mimeType} • ${asset.sizeBytes} B",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        IconButton(onClick = {
-                            renamingAsset = asset.path
-                            renameInput = asset.path
-                        }) {
+                        if (isCompressibleImage) {
+                            TextButton(
+                                onClick = { onCompressAssetWebP(asset.path) },
+                                modifier = Modifier.testTag("compress_webp_${asset.path}"),
+                            ) {
+                                Icon(Icons.Rounded.Compress, null, tint = ext.success, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("WebP", color = ext.success, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                renamingAsset = asset.path
+                                renameInput = asset.path
+                            },
+                            modifier = Modifier.size(48.dp),
+                        ) {
                             Icon(Icons.Rounded.DriveFileRenameOutline, "Rename", tint = ext.accent, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = { onDeleteFile(asset.path) }) {
-                            Icon(Icons.Rounded.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                        IconButton(
+                            onClick = { onDeleteFile(asset.path) },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
                         }
                     }
                 }

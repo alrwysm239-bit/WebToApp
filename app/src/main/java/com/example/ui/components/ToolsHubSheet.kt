@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Assessment
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Collections
@@ -56,7 +57,9 @@ fun ToolsHubSheet(
     isRtl: Boolean,
     auditReport: AuditReport?,
     lastWebPResult: WebPConversionResult?,
+    isFixingAuditWithAi: Boolean = false,
     onRunAudit: () -> Unit,
+    onFixAuditWithAi: () -> Unit = {},
     onPickImageForWebP: (quality: Int) -> Unit,
     onAddWebPToAssets: () -> Unit,
     onExportIconSplashPack: (saveToDevice: Boolean) -> Unit,
@@ -157,6 +160,23 @@ fun ToolsHubSheet(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
+                        }
+                        if (auditReport.findings.any { !it.passed }) {
+                            Spacer(Modifier.height(10.dp))
+                            GradientButton(
+                                text = if (isFixingAuditWithAi) {
+                                    if (isRtl) "جاري الإصلاح..." else "Fixing issues..."
+                                } else {
+                                    if (isRtl) "✨ أصلحها بالذكاء الاصطناعي" else "✨ Fix Issues with AI"
+                                },
+                                icon = Icons.Rounded.AutoAwesome,
+                                brush = MintCtaBrush,
+                                contentColor = Color(0xFF0C0A20),
+                                enabled = !isFixingAuditWithAi,
+                                onClick = onFixAuditWithAi,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "fix_audit_with_ai_button",
+                            )
                         }
                     }
                 }

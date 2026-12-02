@@ -77,7 +77,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.GeminiConfig
+import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
 import com.example.data.model.AppLanguage
+import com.example.data.model.DiffLine
+import com.example.data.model.DiffType
 import com.example.data.model.EditorTheme
 import com.example.data.model.ProjectSnapshot
 import com.example.data.model.ProjectSort
@@ -89,10 +97,13 @@ import com.example.ui.components.ColorPickerDialog
 import com.example.ui.components.GlowingFrameCard
 import com.example.ui.components.GradientButton
 import com.example.ui.components.OutlinedGlowButton
+import com.example.ui.components.ProjectThumbnailImage
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.WebForgeAccentPresets
 import com.example.ui.theme.accessibleOnColor
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -114,7 +125,11 @@ fun ProjectsSettingsScreen(
     onDeleteProject: (Long) -> Unit,
     onRestoreSnapshot: (Long) -> Unit,
     onExportBackup: (saveToDevice: Boolean) -> Unit,
+    onExportBackupZip: (saveToDevice: Boolean) -> Unit = onExportBackup,
     onImportBackup: () -> Unit,
+    onShareProjectZip: (Long) -> Unit = {},
+    onCopyProjectShareLink: (Long) -> Unit = {},
+    onLoadSnapshotDiff: suspend (Long) -> Pair<String, List<DiffLine>>? = { null },
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onAccentPresetChange: (Int) -> Unit,
@@ -135,6 +150,8 @@ fun ProjectsSettingsScreen(
     val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
     val context = LocalContext.current
+    val isRtl = state.settings.language.isRtl
+    val coroutineScope = rememberCoroutineScope()
     val formatter = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()) }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -142,6 +159,8 @@ fun ProjectsSettingsScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var showAdminPanel by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
+    var shareTargetProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var snapshotDiffData by remember { mutableStateOf<Triple<Long, String, List<DiffLine>>?>(null) }
 
     val displayedProjects = remember(savedProjects, searchQuery, sortBy) {
         val filtered = savedProjects.filter {
@@ -184,21 +203,31 @@ fun ProjectsSettingsScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // JSON Backup Export / Import
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // ZIP & JSON Multi-Project Backup Export / Import
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedGlowButton(
-                    text = strings.backupExport,
+                    text = if (isRtl) "نسخ احتياطي .zip" else "Backup .zip",
+                    icon = Icons.Rounded.Download,
+                    onClick = { onExportBackupZip(true) },
+                    modifier = Modifier.weight(1f),
+                    testTag = "backup_export_zip_button",
+                )
+                OutlinedGlowButton(
+                    text = if (isRtl) "نسخة .json" else "Backup .json",
                     icon = Icons.Rounded.Download,
                     onClick = { onExportBackup(true) },
                     modifier = Modifier.weight(1f),
-                )
-                OutlinedGlowButton(
-                    text = strings.backupImport,
-                    icon = Icons.Rounded.UploadFile,
-                    onClick = onImportBackup,
-                    modifier = Modifier.weight(1f),
+                    testTag = "backup_export_json_button",
                 )
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedGlowButton(
+                text = if (isRtl) "استعادة نسخة احتياطية (.zip أو .json)" else "Restore Backup (.zip / .json)",
+                icon = Icons.Rounded.UploadFile,
+                onClick = onImportBackup,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "backup_import_button",
+            )
 
             Spacer(modifier = Modifier.height(18.dp))
 
@@ -289,6 +318,14 @@ fun ProjectsSettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    ProjectThumbnailImage(
+                                        projectId = project.id,
+                                        projectName = project.name,
+                                        initialPath = project.thumbnailPath,
+                                        updatedAt = project.updatedAt,
+                                        modifier = Modifier.size(64.dp, 48.dp),
+                                    )
+                                    Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
@@ -312,12 +349,18 @@ fun ProjectsSettingsScreen(
                                             }
                                         }
                                         Text(
-                                            text = "${formatter.format(Date(project.updatedAt))} • ${project.assetCount + 1} ${strings.assetsCountLabel}",
+                                            text = "${formatter.format(Date(project.updatedAt))} • ${project.assetCount + 1} ${strings.assetsCountLabel} • ${project.htmlSizeBytes} B",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                     Row {
+                                        IconButton(
+                                            onClick = { shareTargetProject = project },
+                                            modifier = Modifier.size(48.dp).testTag("share_project_${project.id}"),
+                                        ) {
+                                            Icon(Icons.Rounded.Share, if (isRtl) "مشاركة" else "Share", tint = ext.accent, modifier = Modifier.size(18.dp))
+                                        }
                                         IconButton(
                                             onClick = { onToggleFavorite(project.id, project.isFavorite) },
                                             modifier = Modifier.size(48.dp),
@@ -396,6 +439,21 @@ fun ProjectsSettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                            TextButton(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val loaded = onLoadSnapshotDiff(snap.id)
+                                        if (loaded != null) {
+                                            snapshotDiffData = Triple(snap.id, loaded.first, loaded.second)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("compare_snapshot_${snap.id}"),
+                            ) {
+                                Icon(Icons.Rounded.CompareArrows, null, Modifier.size(16.dp), tint = ext.softViolet)
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (isRtl) "مقارنة" else "Diff", color = ext.softViolet)
                             }
                             TextButton(onClick = { onRestoreSnapshot(snap.id) }) {
                                 Icon(Icons.Rounded.Restore, null, Modifier.size(16.dp), tint = ext.accent)
@@ -812,6 +870,133 @@ fun ProjectsSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) { Text(strings.cancel) }
+            },
+        )
+    }
+
+    shareTargetProject?.let { proj ->
+        AlertDialog(
+            onDismissRequest = { shareTargetProject = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (isRtl) "مشاركة المشروع: ${proj.name}" else "Share Project: ${proj.name}",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isRtl) {
+                            "صدّر هذا المشروع كملف .zip أو انسخ رابط مشاركة فوري يفتح المشروع مباشرة على أي جهاز فيه WebForge."
+                        } else {
+                            "Export this project as a portable .zip archive or copy a direct share link to open on another device."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    GradientButton(
+                        text = if (isRtl) "مشاركة / إرسال ملف .zip" else "Share Project (.zip)",
+                        icon = Icons.Rounded.Share,
+                        onClick = {
+                            val id = proj.id
+                            shareTargetProject = null
+                            onShareProjectZip(id)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "share_project_zip_btn",
+                    )
+                    OutlinedGlowButton(
+                        text = if (isRtl) "نسخ رابط المشاركة الفوري" else "Copy Direct Share Link",
+                        icon = Icons.Rounded.Link,
+                        onClick = {
+                            val id = proj.id
+                            shareTargetProject = null
+                            onCopyProjectShareLink(id)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "copy_project_link_btn",
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { shareTargetProject = null }) {
+                    Text(strings.cancel)
+                }
+            },
+        )
+    }
+
+    snapshotDiffData?.let { (snapId, label, lines) ->
+        AlertDialog(
+            onDismissRequest = { snapshotDiffData = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (isRtl) "مقارنة اللقطة ($label) مع الكود الحالي" else "Diff: Snapshot ($label) vs Current",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val added = lines.count { it.type == DiffType.ADDED }
+                    val removed = lines.count { it.type == DiffType.REMOVED }
+                    Text(
+                        text = if (isRtl) "+$added سطر مضاف • -$removed سطر محذوف" else "+$added added • -$removed removed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    lines.take(400).forEach { line ->
+                        val bgColor = when (line.type) {
+                            DiffType.ADDED -> ext.success.copy(alpha = 0.16f)
+                            DiffType.REMOVED -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                            DiffType.UNCHANGED -> Color.Transparent
+                        }
+                        val txtColor = when (line.type) {
+                            DiffType.ADDED -> ext.success
+                            DiffType.REMOVED -> MaterialTheme.colorScheme.error
+                            DiffType.UNCHANGED -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val prefix = when (line.type) {
+                            DiffType.ADDED -> "+ "
+                            DiffType.REMOVED -> "- "
+                            DiffType.UNCHANGED -> "  "
+                        }
+                        Text(
+                            text = "$prefix${line.text}",
+                            style = TextStyle(fontFamily = MonoFontFamily, fontSize = 11.sp, color = txtColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(bgColor)
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        snapshotDiffData = null
+                        onRestoreSnapshot(snapId)
+                    },
+                    modifier = Modifier.testTag("diff_restore_snapshot_btn"),
+                ) {
+                    Text(if (isRtl) "استعادة هذه اللقطة" else "Restore Snapshot", color = ext.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { snapshotDiffData = null }) {
+                    Text(strings.cancel)
+                }
             },
         )
     }

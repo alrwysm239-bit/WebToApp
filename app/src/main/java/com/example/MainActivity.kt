@@ -59,10 +59,13 @@ import com.example.ui.theme.WebForgeTheme
 
 class MainActivity : ComponentActivity() {
 
+    private var currentIntent by mutableStateOf<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         runCatching { CrashReporter.install(application) }
 
         super.onCreate(savedInstanceState)
+        currentIntent = intent
 
         // Never initialize Firebase / App Check / Firestore before the first screen is drawn.
         runCatching { GeminiConfig.init(applicationContext) }
@@ -92,9 +95,15 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             } else {
-                WebForgeApp(launchIntent = intent)
+                WebForgeApp(launchIntent = currentIntent)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        currentIntent = intent
     }
 }
 

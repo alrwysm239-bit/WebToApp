@@ -32,6 +32,9 @@ interface ProjectDao {
     @Query("SELECT * FROM project_history WHERE projectId = :projectId ORDER BY createdAt DESC LIMIT 25")
     fun observeHistoryForProject(projectId: Long): Flow<List<ProjectHistoryEntity>>
 
+    @Query("SELECT * FROM project_history WHERE projectId = :projectId ORDER BY createdAt DESC")
+    suspend fun getHistoryForProjectOnce(projectId: Long): List<ProjectHistoryEntity>
+
     @Query("SELECT * FROM project_history WHERE id = :snapshotId LIMIT 1")
     suspend fun getSnapshotById(snapshotId: Long): ProjectHistoryEntity?
 

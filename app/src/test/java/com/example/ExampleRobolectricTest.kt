@@ -356,4 +356,63 @@ class ExampleRobolectricTest {
         assertTrue(com.example.ui.theme.relativeLuminance(lightScheme.onBackground) < 0.1f)
         assertTrue(com.example.ui.theme.contrastRatio(lightScheme.onSurface, lightScheme.surface) >= 7.0f)
     }
+
+    @Test
+    fun `built apk embeds exact user html sha256 and projectRepository cleans up thumbnails`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val customHtml = "<!DOCTYPE html><html lang='ar'><body><h1>مشروعي الخاص 9876</h1></body></html>"
+        val cfg = AppExportConfig(
+            appName = "مشروعي",
+            packageName = "com.test.mycustomapp",
+            sourceMode = AppSourceMode.HTML,
+        )
+        val expectedSha = com.example.domain.ExportIntegrityVerifier.sha256Hex(customHtml)
+        val apkBytes = OnDeviceApkBuilder.buildSignedApk(
+            context = context,
+            projectName = "مشروعي",
+            html = customHtml,
+            assets = emptyList(),
+            config = cfg,
+        )
+        val verified = com.example.domain.ExportIntegrityVerifier.verifyArchiveEntrySha256(
+            archiveBytes = apkBytes,
+            entryPath = "assets/www/index.html",
+            expectedHtml = customHtml,
+            label = "APK",
+        )
+        assertTrue(verified.isSuccess)
+        assertEquals(expectedSha, verified.getOrNull())
+
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.local.WebForgeDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        try {
+            val repo = com.example.data.repository.ProjectRepository(db.projectDao(), context)
+            val id = repo.saveProject(
+                id = 0L,
+                name = "Test Thumb Project",
+                htmlContent = customHtml,
+                assets = emptyList(),
+                config = cfg,
+                publishedUrl = null,
+                lastProvider = null,
+                isFavorite = false,
+            )
+            val thumb = com.example.domain.ProjectThumbnailGenerator.thumbnailFile(context, id)
+            thumb.parentFile?.mkdirs()
+            thumb.writeBytes(byteArrayOf(1, 2, 3, 4))
+            assertTrue(thumb.exists())
+
+            val list = repo.allProjects.first()
+            val summary = list.first { it.id == id }
+            assertEquals(customHtml.toByteArray(Charsets.UTF_8).size, summary.htmlSizeBytes)
+            assertEquals(thumb.absolutePath, summary.thumbnailPath)
+
+            repo.deleteProject(id)
+            assertTrue("Deleting project must delete its thumbnail file", !thumb.exists())
+        } finally {
+            db.close()
+        }
+    }
 }

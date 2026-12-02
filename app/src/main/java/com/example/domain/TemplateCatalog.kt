@@ -204,6 +204,78 @@ object TemplateCatalog {
                 accentHex = 0xFF00C6FF,
                 html = docsTemplate(),
             ),
+            TemplateItem(
+                id = "event_hall",
+                categoryAr = "أعمال", categoryEn = "Business",
+                titleAr = "مؤتمر وحجز تذاكر", titleEn = "Event & Ticket RSVP",
+                descriptionAr = "صفحة فعالية مع جدول الجلسات وحجز المقاعد",
+                descriptionEn = "Conference schedule & live seat RSVP",
+                accentHex = 0xFF7B4DFF,
+                html = eventHallTemplate(),
+            ),
+            TemplateItem(
+                id = "booking_appointments",
+                categoryAr = "أعمال", categoryEn = "Business",
+                titleAr = "حجز مواعيد وخدمات", titleEn = "Appointment Booking",
+                descriptionAr = "اختيار الوقت وتأكيد حجز الموعد مباشرة",
+                descriptionEn = "Interactive appointment time-slot picker",
+                accentHex = 0xFF00B4D8,
+                html = bookingAppointmentsTemplate(),
+            ),
+            TemplateItem(
+                id = "courses_academy",
+                categoryAr = "محتوى", categoryEn = "Content",
+                titleAr = "منصة دورات تعليمية", titleEn = "Courses Academy",
+                descriptionAr = "كتالوج دورات تدريبية مع التسجيل الفوري",
+                descriptionEn = "Interactive e-learning course catalog",
+                accentHex = 0xFF34E0A1,
+                html = coursesAcademyTemplate(),
+            ),
+            TemplateItem(
+                id = "budget_tracker",
+                categoryAr = "تطبيقات", categoryEn = "Apps",
+                titleAr = "محفظة وميزانية", titleEn = "Budget Tracker",
+                descriptionAr = "تتبع الدخل والمصروفات وحساب الرصيد الصافي",
+                descriptionEn = "Personal income & expense tracker",
+                accentHex = 0xFF00C6FF,
+                html = budgetTrackerTemplate(),
+            ),
+            TemplateItem(
+                id = "pomodoro_focus",
+                categoryAr = "تطبيقات", categoryEn = "Apps",
+                titleAr = "مؤقت التركيز بومودورو", titleEn = "Pomodoro Timer",
+                descriptionAr = "مؤقت تركيز 25 دقيقة للعمل والدراسة",
+                descriptionEn = "25-minute focus timer & reset control",
+                accentHex = 0xFFFF5C7C,
+                html = pomodoroFocusTemplate(),
+            ),
+            TemplateItem(
+                id = "unit_currency_converter",
+                categoryAr = "تطبيقات", categoryEn = "Apps",
+                titleAr = "محول عملات ووحدات", titleEn = "Currency Converter",
+                descriptionAr = "تحويل فوري للعملات والمسافات بدون إنترنت",
+                descriptionEn = "Instant offline currency & unit converter",
+                accentHex = 0xFFFFB020,
+                html = unitCurrencyConverterTemplate(),
+            ),
+            TemplateItem(
+                id = "salon_spa",
+                categoryAr = "تجارة", categoryEn = "Commerce",
+                titleAr = "صالون وعناية", titleEn = "Beauty Salon & Spa",
+                descriptionAr = "قائمة خدمات الصالون والأسعار مع حجز فوري",
+                descriptionEn = "Salon service menu & instant booking",
+                accentHex = 0xFFE91E63,
+                html = salonSpaTemplate(),
+            ),
+            TemplateItem(
+                id = "weather_forecast",
+                categoryAr = "تطبيقات", categoryEn = "Apps",
+                titleAr = "حالة الطقس اليومية", titleEn = "Weather Forecast",
+                descriptionAr = "عرض درجات الحرارة وتبديل المدن مباشرة",
+                descriptionEn = "Interactive city weather & conditions UI",
+                accentHex = 0xFF2196F3,
+                html = weatherForecastTemplate(),
+            ),
         )
     }
 
@@ -463,5 +535,133 @@ object TemplateCatalog {
               <pre style="background:#0C0A20;padding:14px;border-radius:12px;direction:ltr;color:#34E0A1;overflow:auto;">curl -X POST https://api.example.com/v1/deploy</pre>
             </div>
         """.trimIndent(),
+    )
+
+    private fun eventHallTemplate(): String = baseShell(
+        title = "قمة التقنية والابتكار",
+        body = """
+            <div class="card" style="text-align:center;margin-bottom:16px;background:linear-gradient(135deg,#1C1840,#5B3DF5);">
+              <h1>🎤 قمة الابتكار الرقمي 2026</h1>
+              <p class="muted" style="color:#E2E6FF;margin:8px 0 14px;">الرياض • 14 نوفمبر • 3 مسارات تقنية مباشرة</p>
+              <button class="btn" onclick="rsvp()">احجز مقعدك المجاني (<span id="seats">48</span> متاح)</button>
+              <p id="rsvpStatus" style="margin-top:8px;color:#34E0A1;font-weight:700;"></p>
+            </div>
+            <div class="grid">
+              <div class="card"><h3>09:30 ص</h3><p class="muted">مستقبل تطبيقات الويب والذكاء الاصطناعي</p></div>
+              <div class="card"><h3>12:00 م</h3><p class="muted">ورشة تحويل المواقع إلى تطبيقات جوال</p></div>
+            </div>
+        """.trimIndent(),
+        extraJs = "let s=48;function rsvp(){if(s>0){s--;document.getElementById('seats').textContent=s;document.getElementById('rsvpStatus').textContent='تم تأكيد حجز تذكرتك بنجاح! 🎟️';}}",
+    )
+
+    private fun bookingAppointmentsTemplate(): String = baseShell(
+        title = "حجز المواعيد",
+        body = """
+            <div class="card" style="max-width:480px;margin:0 auto;">
+              <h2 style="color:#00C6FF;">🩺 احجز موعدك الآن</h2>
+              <p class="muted" style="margin:6px 0 14px;">اختر الوقت المناسب للتأكيد الفوري</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+                <button class="btn" style="background:#252054;" onclick="pickSlot('10:00 ص')">10:00 ص</button>
+                <button class="btn" style="background:#252054;" onclick="pickSlot('01:30 م')">01:30 م</button>
+                <button class="btn" style="background:#252054;" onclick="pickSlot('05:00 م')">05:00 م</button>
+              </div>
+              <input id="ptName" placeholder="الاسم الكامل" style="width:100%;padding:12px;border-radius:10px;border:1px solid #332D6E;background:#0C0A20;color:#fff;margin-bottom:10px;">
+              <button class="btn" style="width:100%;" onclick="confirmSlot()">تأكيد الموعد</button>
+              <p id="slotMsg" style="margin-top:10px;color:#34E0A1;font-weight:700;"></p>
+            </div>
+        """.trimIndent(),
+        extraJs = "let slot='10:00 ص';function pickSlot(t){slot=t;document.getElementById('slotMsg').textContent='تم اختيار الساعة: '+t;}function confirmSlot(){const n=document.getElementById('ptName').value||'ضيفنا العزيز';document.getElementById('slotMsg').textContent='تم حجز موعد '+n+' الساعة '+slot+' ✓';}",
+    )
+
+    private fun coursesAcademyTemplate(): String = baseShell(
+        title = "أكاديمية التعلم",
+        body = """
+            <h2 style="margin-bottom:12px;">🎓 الدورات التدريبية</h2>
+            <div class="grid">
+              <div class="card"><h3>تطوير الويب الحديث</h3><p class="muted">18 درساً • تفاعلي</p><br><button class="btn" onclick="enroll(this)">ابدأ التعلم</button></div>
+              <div class="card"><h3>تصميم واجهات UI/UX</h3><p class="muted">12 درساً • شهادة معتمدة</p><br><button class="btn" onclick="enroll(this)">ابدأ التعلم</button></div>
+              <div class="card"><h3>برمجة تطبيقات الجوال</h3><p class="muted">24 درساً • مشاريع عملية</p><br><button class="btn" onclick="enroll(this)">ابدأ التعلم</button></div>
+            </div>
+        """.trimIndent(),
+        extraJs = "function enroll(btn){btn.textContent='مسجل ✓ (10% مكتمل)';btn.style.background='#34E0A1';btn.style.color='#0C0A20';}",
+    )
+
+    private fun budgetTrackerTemplate(): String = baseShell(
+        title = "متتبع الميزانية",
+        body = """
+            <div class="card" style="max-width:460px;margin:0 auto;">
+              <span class="muted">الرصيد الصافي</span>
+              <h1 id="bal" style="color:#34E0A1;font-size:36px;margin:6px 0 14px;">2,500 ر.س</h1>
+              <div style="display:flex;gap:8px;margin-bottom:10px;">
+                <input id="amt" type="number" placeholder="المبلغ" style="flex:1;padding:12px;border-radius:10px;border:1px solid #332D6E;background:#0C0A20;color:#fff;">
+                <button class="btn" onclick="addTx(1)">+ دخل</button>
+                <button class="btn" style="background:#FF5C7C;" onclick="addTx(-1)">- مصروف</button>
+              </div>
+              <ul id="txList" style="list-style:none;font-size:14px;color:#A5A3C6;"></ul>
+            </div>
+        """.trimIndent(),
+        extraJs = "let total=2500;function addTx(sign){const v=Number(document.getElementById('amt').value);if(!v)return;total+=v*sign;document.getElementById('bal').textContent=total.toLocaleString()+' ر.س';const li=document.createElement('li');li.textContent=(sign>0?'▲ دخل +':'▼ مصروف -')+v+' ر.س';document.getElementById('txList').prepend(li);document.getElementById('amt').value='';}",
+    )
+
+    private fun pomodoroFocusTemplate(): String = baseShell(
+        title = "مؤقت التركيز",
+        body = """
+            <div class="card" style="max-width:400px;margin:0 auto;text-align:center;">
+              <h2>🍅 جلسة تركيز بومودورو</h2>
+              <h1 id="pomo" style="font-size:52px;color:#00C6FF;margin:18px 0;">25:00</h1>
+              <div style="display:flex;gap:10px;justify-content:center;">
+                <button class="btn" onclick="startPomo()">بدء</button>
+                <button class="btn" style="background:#252054;" onclick="resetPomo()">إعادة ضبط</button>
+              </div>
+            </div>
+        """.trimIndent(),
+        extraJs = "let sec=1500,iv=null;function renderPomo(){let m=Math.floor(sec/60),s=sec%60;document.getElementById('pomo').textContent=String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');}function startPomo(){if(iv)return;iv=setInterval(()=>{if(sec>0){sec--;renderPomo();}else{clearInterval(iv);iv=null;}},1000);}function resetPomo(){clearInterval(iv);iv=null;sec=1500;renderPomo();}",
+    )
+
+    private fun unitCurrencyConverterTemplate(): String = baseShell(
+        title = "محول العملات والوحدات",
+        body = """
+            <div class="card" style="max-width:420px;margin:0 auto;">
+              <h2 style="color:#FFB020;margin-bottom:12px;">💱 محول سريع (أوفلاين)</h2>
+              <input id="val" type="number" value="100" oninput="conv()" style="width:100%;padding:12px;border-radius:10px;border:1px solid #332D6E;background:#0C0A20;color:#fff;margin-bottom:10px;">
+              <select id="rate" onchange="conv()" style="width:100%;padding:12px;border-radius:10px;border:1px solid #332D6E;background:#0C0A20;color:#fff;margin-bottom:14px;">
+                <option value="3.75">دولار USD ← ريال سعودي SAR (3.75)</option>
+                <option value="0.92">دولار USD ← يورو EUR (0.92)</option>
+                <option value="0.62137">كيلومتر ← ميل (0.621)</option>
+              </select>
+              <h2 id="out" style="color:#34E0A1;text-align:center;">375.00</h2>
+            </div>
+        """.trimIndent(),
+        extraJs = "function conv(){const v=Number(document.getElementById('val').value||0);const r=Number(document.getElementById('rate').value);document.getElementById('out').textContent=(v*r).toFixed(2);}",
+    )
+
+    private fun salonSpaTemplate(): String = baseShell(
+        title = "صالون وعناية",
+        body = """
+            <h2 style="margin-bottom:12px;">💅 خدمات الصالون والسبا</h2>
+            <div class="grid">
+              <div class="card"><h3>جلسة عناية بالبشرة</h3><p style="color:#00C6FF;font-weight:700;">180 ر.س</p><br><button class="btn" onclick="bookService('العناية بالبشرة')">احجزي الآن</button></div>
+              <div class="card"><h3>تصفيف ومكياج سهرة</h3><p style="color:#34E0A1;font-weight:700;">320 ر.س</p><br><button class="btn" onclick="bookService('تصفيف ومكياج')">احجزي الآن</button></div>
+            </div>
+            <p id="salonMsg" style="margin-top:12px;color:#34E0A1;font-weight:700;"></p>
+        """.trimIndent(),
+        extraJs = "function bookService(s){document.getElementById('salonMsg').textContent='تم إرسال طلب حجز: '+s+' ✓';}",
+    )
+
+    private fun weatherForecastTemplate(): String = baseShell(
+        title = "حالة الطقس",
+        body = """
+            <div class="card" style="max-width:440px;margin:0 auto;text-align:center;">
+              <div style="display:flex;gap:8px;justify-content:center;margin-bottom:14px;">
+                <button class="btn" onclick="setCity('الرياض',31,'☀️ مشمس وصافٍ')">الرياض</button>
+                <button class="btn" style="background:#252054;" onclick="setCity('دبي',33,'🌤️ غائم جزئياً')">دبي</button>
+                <button class="btn" style="background:#252054;" onclick="setCity('القاهرة',26,'🌬️ نسيم لطيف')">القاهرة</button>
+              </div>
+              <h2 id="city">الرياض</h2>
+              <h1 id="temp" style="font-size:54px;color:#00C6FF;margin:8px 0;">31°C</h1>
+              <p id="cond" class="muted">☀️ مشمس وصافٍ • الرطوبة 22%</p>
+            </div>
+        """.trimIndent(),
+        extraJs = "function setCity(c,t,d){document.getElementById('city').textContent=c;document.getElementById('temp').textContent=t+'°C';document.getElementById('cond').textContent=d;}",
     )
 }

@@ -928,6 +928,37 @@ class GeminiStudioAssistant {
         }.getOrDefault(baseTemplate)
     }
 
+    suspend fun fixAuditIssuesWithAi(
+        currentCode: String,
+        findingsSummary: String,
+        appName: String,
+        preferArabic: Boolean,
+    ): String {
+        val langNote = if (preferArabic) {
+            "Preserve original language/UI copy, keep or add Arabic RTL accessibility where appropriate."
+        } else {
+            "Preserve original language and visual layout while fixing every audit issue cleanly."
+        }
+        val prompt = """
+            You are a senior frontend & web performance engineer. Fix all failing Website Audit issues listed below inside the HTML5 file for "$appName".
+            Ensure:
+            - <!DOCTYPE html>, <html lang="...">, responsive <meta name="viewport">, <title>, <meta name="description">, Open Graph tags
+            - Alt attributes on all <img> elements
+            - https:// instead of http:// for external URLs
+            - Non-blocking scripts (defer/async) and no unsafe eval()
+            $langNote
+            Return ONLY the complete repaired HTML5 starting with <!DOCTYPE html>. No markdown fences, no commentary.
+
+            FAILING AUDIT FINDINGS:
+            $findingsSummary
+
+            HTML TO FIX:
+            ${currentCode.take(24000)}
+        """.trimIndent()
+        val resp = GeminiRest.generate(prompt)
+        return stripCodeFence(resp.text.orEmpty())
+    }
+
     private fun stripCodeFence(text: String): String {
         val trimmed = text.trim()
         if (!trimmed.startsWith("```")) return trimmed

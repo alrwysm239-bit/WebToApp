@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.content.Context
 import com.example.data.local.ProjectDao
 import com.example.data.local.ProjectEntity
 import com.example.data.local.ProjectHistoryEntity
@@ -10,6 +11,9 @@ import com.example.data.model.HostingProvider
 import com.example.data.model.ProjectAsset
 import com.example.data.model.ProjectSnapshot
 import com.example.data.model.ProjectSummary
+import com.example.domain.ProjectThumbnailGenerator
+import com.example.domain.RestoredZipProject
+import com.example.domain.ZipArchiveManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -27,7 +31,10 @@ data class LoadedProject(
     val updatedAt: Long,
 )
 
-class ProjectRepository(private val dao: ProjectDao) {
+class ProjectRepository(
+    private val dao: ProjectDao,
+    private val context: Context? = null,
+) {
 
     val allProjects: Flow<List<ProjectSummary>> = dao.observeAllProjects().map { entities ->
         entities.map { entity ->
@@ -40,6 +47,8 @@ class ProjectRepository(private val dao: ProjectDao) {
                 publishedUrl = entity.publishedUrl,
                 lastProvider = HostingProvider.fromKey(entity.lastProviderKey),
                 isFavorite = entity.isFavorite,
+                htmlSizeBytes = entity.htmlContent.toByteArray(Charsets.UTF_8).size,
+                thumbnailPath = ProjectThumbnailGenerator.existingThumbnailPath(context, entity.id),
             )
         }
     }
@@ -113,6 +122,9 @@ class ProjectRepository(private val dao: ProjectDao) {
         return row.htmlContent to decodeAssets(row.assetsJson)
     }
 
+    suspend fun getSnapshotEntity(snapshotId: Long): ProjectHistoryEntity? =
+        dao.getSnapshotById(snapshotId)
+
     suspend fun duplicateProject(projectId: Long): Long? {
         val original = dao.getProjectById(projectId) ?: return null
         val copy = original.copy(
@@ -128,11 +140,13 @@ class ProjectRepository(private val dao: ProjectDao) {
     suspend fun deleteProject(projectId: Long) {
         dao.deleteHistoryForProject(projectId)
         dao.deleteProjectById(projectId)
+        ProjectThumbnailGenerator.deleteThumbnail(context, projectId)
     }
 
     suspend fun clearAllProjects() {
         dao.deleteAllHistory()
         dao.deleteAllProjects()
+        ProjectThumbnailGenerator.clearAllThumbnails(context)
     }
 
     suspend fun exportBackupJson(): String {
@@ -183,6 +197,94 @@ class ProjectRepository(private val dao: ProjectDao) {
         return imported
     }
 
+    suspend fun exportBackupZipBytes(): ByteArray {
+        val all = dao.getAllProjectsOnce()
+        val historyMap = linkedMapOf<Long, List<ProjectHistoryEntity>>()
+        all.forEach { p ->
+            val snaps = dao.getHistoryForProjectOnce(p.id)
+            if (snaps.isNotEmpty()) historyMap[p.id] = snaps
+        }
+        return ZipArchiveManager.buildMultiProjectBackupZip(
+            projects = all,
+            historyByProject = historyMap,
+            decodeAssetsFn = ::decodeAssets,
+        )
+    }
+
+    suspend fun importBackupZipBytes(zipBytes: ByteArray): Int {
+        val restored = ZipArchiveManager.parseBackupOrProjectZip(zipBytes)
+        var imported = 0
+        restored.forEach { item ->
+            val assetsJson = encodeAssets(item.assets)
+            val newId = dao.upsertProject(
+                ProjectEntity(
+                    id = 0L,
+                    name = item.name,
+                    htmlContent = item.htmlContent,
+                    assetsJson = assetsJson,
+                    appConfigJson = item.appConfigJson,
+                    publishedUrl = item.publishedUrl,
+                    lastProviderKey = item.lastProviderKey,
+                    isFavorite = item.isFavorite,
+                    updatedAt = item.updatedAt,
+                ),
+            )
+            item.history.forEach { snap ->
+                dao.insertHistory(
+                    ProjectHistoryEntity(
+                        projectId = newId,
+                        label = snap.label,
+                        htmlContent = snap.htmlContent,
+                        assetsJson = snap.assetsJson,
+                        createdAt = snap.createdAt,
+                    ),
+                )
+            }
+            imported++
+        }
+        return imported
+    }
+
+    suspend fun exportSingleProjectShareZip(projectId: Long): Pair<String, ByteArray>? {
+        val entity = dao.getProjectById(projectId) ?: return null
+        val assets = decodeAssets(entity.assetsJson)
+        val zipBytes = ZipArchiveManager.buildSingleProjectShareZip(
+            name = entity.name,
+            htmlContent = entity.htmlContent,
+            assets = assets,
+            assetsJson = entity.assetsJson,
+            appConfigJson = entity.appConfigJson,
+            publishedUrl = entity.publishedUrl,
+        )
+        return entity.name to zipBytes
+    }
+
+    suspend fun buildShareLinkForProject(projectId: Long): String? {
+        val entity = dao.getProjectById(projectId) ?: return null
+        return ZipArchiveManager.encodeProjectShareUri(
+            name = entity.name,
+            htmlContent = entity.htmlContent,
+            appConfigJson = entity.appConfigJson,
+        )
+    }
+
+    suspend fun importSharedProject(restored: RestoredZipProject): Long {
+        val assetsJson = encodeAssets(restored.assets)
+        return dao.upsertProject(
+            ProjectEntity(
+                id = 0L,
+                name = restored.name,
+                htmlContent = restored.htmlContent,
+                assetsJson = assetsJson,
+                appConfigJson = restored.appConfigJson,
+                publishedUrl = restored.publishedUrl,
+                lastProviderKey = restored.lastProviderKey,
+                isFavorite = restored.isFavorite,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
     private fun ProjectEntity.toLoadedProject(): LoadedProject = LoadedProject(
         id = id,
         name = name,
@@ -195,7 +297,7 @@ class ProjectRepository(private val dao: ProjectDao) {
         updatedAt = updatedAt,
     )
 
-    private fun encodeConfig(config: AppExportConfig): String = JSONObject().apply {
+    internal fun encodeConfig(config: AppExportConfig): String = JSONObject().apply {
         put("appName", config.appName)
         put("packageName", config.packageName)
         put("versionName", config.versionName)
@@ -250,6 +352,12 @@ class ProjectRepository(private val dao: ProjectDao) {
         put("siteLang", config.siteLang)
         put("siteDir", config.siteDir)
         put("faviconUrl", config.faviconUrl)
+        put("biometricLockEnabled", config.biometricLockEnabled)
+        put("localNotificationsEnabled", config.localNotificationsEnabled)
+        put("shareTargetEnabled", config.shareTargetEnabled)
+        put("printPdfEnabled", config.printPdfEnabled)
+        put("offlinePageCacheEnabled", config.offlinePageCacheEnabled)
+        put("customOfflineHtml", config.customOfflineHtml)
     }.toString()
 
     private fun decodeConfig(json: String, fallbackName: String): AppExportConfig {
@@ -322,6 +430,12 @@ class ProjectRepository(private val dao: ProjectDao) {
                     exitDialogEnabled = obj.optBoolean("exitDialogEnabled", false),
                     deepLinkScheme = obj.optString("deepLinkScheme", ""),
                     aboutAppText = obj.optString("aboutAppText", ""),
+                    biometricLockEnabled = obj.optBoolean("biometricLockEnabled", false),
+                    localNotificationsEnabled = obj.optBoolean("localNotificationsEnabled", false),
+                    shareTargetEnabled = obj.optBoolean("shareTargetEnabled", false),
+                    printPdfEnabled = obj.optBoolean("printPdfEnabled", false),
+                    offlinePageCacheEnabled = obj.optBoolean("offlinePageCacheEnabled", false),
+                    customOfflineHtml = obj.optString("customOfflineHtml", ""),
                 ),
             )
         }.getOrDefault(AppExportConfig(appName = fallbackName))

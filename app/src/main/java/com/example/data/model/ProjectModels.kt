@@ -154,6 +154,12 @@ data class WebToAppExtrasConfig(
     val exitDialogEnabled: Boolean = false,
     val deepLinkScheme: String = "",
     val aboutAppText: String = "",
+    val biometricLockEnabled: Boolean = false,
+    val localNotificationsEnabled: Boolean = false,
+    val shareTargetEnabled: Boolean = false,
+    val printPdfEnabled: Boolean = false,
+    val offlinePageCacheEnabled: Boolean = false,
+    val customOfflineHtml: String = "",
 )
 
 data class AiExtensionUiState(
@@ -232,6 +238,12 @@ data class AppExportConfig(
     val exitDialogEnabled: Boolean get() = webToApp.exitDialogEnabled
     val deepLinkScheme: String get() = webToApp.deepLinkScheme
     val aboutAppText: String get() = webToApp.aboutAppText
+    val biometricLockEnabled: Boolean get() = webToApp.biometricLockEnabled
+    val localNotificationsEnabled: Boolean get() = webToApp.localNotificationsEnabled
+    val shareTargetEnabled: Boolean get() = webToApp.shareTargetEnabled
+    val printPdfEnabled: Boolean get() = webToApp.printPdfEnabled
+    val offlinePageCacheEnabled: Boolean get() = webToApp.offlinePageCacheEnabled
+    val customOfflineHtml: String get() = webToApp.customOfflineHtml
 }
 
 data class ConsoleEntry(
@@ -249,6 +261,32 @@ data class ProjectSummary(
     val publishedUrl: String?,
     val lastProvider: HostingProvider?,
     val isFavorite: Boolean = false,
+    val htmlSizeBytes: Int = htmlLength,
+    val thumbnailPath: String? = null,
+)
+
+enum class ExportKind {
+    WEBSITE_ZIP,
+    PWA_ZIP,
+    SINGLE_HTML,
+    DIRECT_APK,
+    ANDROID_CAPACITOR_ZIP,
+    IOS_IPA,
+    IOS_WEBCLIP,
+    IOS_XCODE_ZIP,
+    ELECTRON_DESKTOP_ZIP,
+}
+
+data class PendingExportConfirmation(
+    val kind: ExportKind,
+    val saveViaSaf: Boolean,
+    val projectName: String,
+    val formatLabel: String,
+    val entryHtmlSizeBytes: Int,
+    val entryHtmlPreview80: String,
+    val entryHtmlSha256: String,
+    val isUrlMode: Boolean = false,
+    val sourceUrl: String = "",
 )
 
 data class ProjectSnapshot(

@@ -123,6 +123,7 @@ fun EditorScreen(
     onSaveProject: () -> Unit,
     onConsoleLog: (String, String) -> Unit,
     onCopiedFeedback: () -> Unit,
+    onReplaceAllAcrossProject: (find: String, replace: String, ignoreCase: Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -316,6 +317,11 @@ fun EditorScreen(
                 onExpandEmmet = onExpandEmmet,
                 onPasteFromToolbar = ::handleSmartPaste,
                 isRtlUi = state.settings.language.isRtl,
+                entryHtml = state.htmlContent,
+                assets = state.assets,
+                selectedAssetPath = state.selectedAssetPath,
+                onSelectAssetTab = onSelectAssetTab,
+                onReplaceAllAcrossProject = onReplaceAllAcrossProject,
             )
 
             AnimatedVisibility(visible = splitViewEnabled) {

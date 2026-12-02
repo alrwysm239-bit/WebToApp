@@ -33,15 +33,19 @@ import com.example.data.model.AiIdentitySuggestion
 import com.example.data.model.AiTaskState
 import com.example.data.model.AppExportConfig
 import com.example.data.model.AppLanguage
+import com.example.data.model.AppSourceMode
 import com.example.data.model.AttachedDocumentPayload
 import com.example.data.model.AuditReport
 import com.example.data.model.CodeIssue
 import com.example.data.model.ConsoleEntry
 import com.example.data.model.DeployState
 import com.example.data.model.DeviceFrame
+import com.example.data.model.DiffLine
 import com.example.data.model.EditorTheme
+import com.example.data.model.ExportKind
 import com.example.data.model.HostingProvider
 import com.example.data.model.IdentityNameItem
+import com.example.data.model.PendingExportConfirmation
 import com.example.data.model.PendingVisionAttachment
 import com.example.data.model.ProjectAsset
 import com.example.data.model.ProjectSnapshot
@@ -53,18 +57,26 @@ import com.example.data.repository.AiOfflineRepository
 import com.example.data.repository.ProjectRepository
 import com.example.domain.AssetAndStoreGenerator
 import com.example.domain.CodeLinterAndAudit
+import com.example.domain.ExportIntegrityVerifier
+import com.example.domain.ExportReadinessChecker
+import com.example.domain.ExportReadinessReport
 import com.example.domain.HostingDeployer
 import com.example.domain.HtmlToolkit
+import com.example.domain.ProjectThumbnailGenerator
 import com.example.domain.QrCodeGenerator
+import com.example.domain.ReadinessFixType
 import com.example.domain.SiteIdentityMetadata
 import com.example.domain.WebImporter
 import com.example.domain.WebPConversionResult
 import com.example.domain.ZipArchiveManager
+import com.example.domain.apk.CustomKeystoreManager
 import com.example.domain.apk.OnDeviceApkBuilder
 import com.example.ui.i18n.stringsFor
 import com.example.work.AiOfflineSyncWorker
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -121,7 +133,18 @@ data class WebForgeUiState(
     val pendingDocumentAttachment: AttachedDocumentPayload? = null,
     val aiExt: AiExtensionUiState = AiExtensionUiState(),
     val isProjectsLoading: Boolean = true,
+    val pendingExportConfirmation: PendingExportConfirmation? = null,
+    val keystoreInfo: CustomKeystoreManager.SavedKeystoreInfo = CustomKeystoreManager.SavedKeystoreInfo(),
+    val unusedAssetPaths: Set<String> = emptySet(),
+    val isFixingAuditWithAi: Boolean = false,
 ) {
+    fun readinessReport(): ExportReadinessReport = ExportReadinessChecker.evaluate(
+        projectName = projectName,
+        html = effectiveEntryHtml,
+        assets = assets,
+        config = appConfig,
+        keystoreInfo = keystoreInfo,
+    )
     val aiIdentitySuggestion: AiIdentitySuggestion? get() = aiExt.aiIdentitySuggestion
     val isGeneratingIdentity: Boolean get() = aiExt.isGeneratingIdentity
     val isGeneratingAiIcon: Boolean get() = aiExt.isGeneratingAiIcon
@@ -188,7 +211,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     private val context: Context = application.applicationContext
     private val settingsRepo = SettingsRepository(context)
     private val database = WebForgeDatabase.getInstance(context)
-    private val projectRepo = ProjectRepository(database.projectDao())
+    private val projectRepo = ProjectRepository(database.projectDao(), context)
     private val offlineAiRepo = AiOfflineRepository(database.aiOfflineDao())
     private val aiChatRepo = AiChatRepository(database.aiChatDao())
     private val deployer = HostingDeployer()
@@ -232,14 +255,17 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val undoStack = ArrayDeque<String>()
-    private val redoStack = ArrayDeque<String>()
+    private val undoStacksByFile = mutableMapOf<String, ArrayDeque<String>>()
+    private val redoStacksByFile = mutableMapOf<String, ArrayDeque<String>>()
     private var websiteCustomizeUndoHtml: String? = null
     private var activeAiJob: Job? = null
     private var activeStreamingText: String = ""
     private var autoSaveJob: Job? = null
+    private var thumbnailJob: Job? = null
     private var lintJob: Job? = null
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
+    private var projectEpoch: Long = 0L
+    private val saveMutex = Mutex()
 
     private sealed interface LastAiRequest {
         data class GenerateSite(val prompt: String, val mobileAppMode: Boolean) : LastAiRequest
@@ -257,6 +283,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     init {
         runCatching { GeminiConfig.init(context) }
         observeConnectivity()
+        refreshKeystoreInfo()
 
         viewModelScope.launch(backgroundErrorHandler) {
             settingsRepo.settingsFlow
@@ -314,39 +341,59 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
 
+                val initEpoch = projectEpoch
+
                 if (initialSettings.lastProjectId > 0L) {
                     val loaded = withContext(Dispatchers.IO) {
                         runCatching { projectRepo.loadProject(initialSettings.lastProjectId) }.getOrNull()
                     }
+                    if (projectEpoch != initEpoch) return@launch
                     if (loaded != null) {
+                        clearAllUndoRedoStacks()
+                        websiteCustomizeUndoHtml = null
                         _uiState.update {
+                            if (projectEpoch != initEpoch) return@update it
                             it.copy(
                                 activeProjectId = loaded.id,
                                 projectName = loaded.name,
                                 htmlContent = loaded.htmlContent,
                                 assets = loaded.assets,
+                                selectedAssetPath = null,
                                 appConfig = loaded.appConfig,
                                 publishedUrl = loaded.publishedUrl,
                                 lastProvider = loaded.lastProvider,
                                 isFavorite = loaded.isFavorite,
+                                canUndo = false,
+                                canRedo = false,
                                 previewRevision = it.previewRevision + 1,
                             )
                         }
                         scheduleLintDetection(loaded.htmlContent)
+                        if (ProjectThumbnailGenerator.existingThumbnailPath(context, loaded.id) == null) {
+                            scheduleThumbnailRender(loaded.id, loaded.htmlContent)
+                        }
                         return@launch
                     }
                 }
 
+                if (projectEpoch != initEpoch) return@launch
                 val starterHtml = HtmlToolkit.defaultStarterHtml(initialSettings.language.isRtl)
                 val starterName = if (initialSettings.language.isRtl) "موقعي التفاعلي" else "My Interactive Site"
-                _uiState.update {
-                    it.copy(
+                _uiState.update { cur ->
+                    val untouched = cur.activeProjectId == 0L &&
+                        cur.assets.isEmpty() &&
+                        (cur.htmlContent == HtmlToolkit.defaultStarterHtml(true) ||
+                            cur.htmlContent == HtmlToolkit.defaultStarterHtml(false))
+                    if (projectEpoch != initEpoch || !untouched) cur
+                    else cur.copy(
                         projectName = starterName,
                         htmlContent = starterHtml,
-                        appConfig = it.appConfig.copy(appName = starterName),
+                        appConfig = cur.appConfig.copy(appName = starterName),
                     )
                 }
-                scheduleLintDetection(starterHtml)
+                if (projectEpoch == initEpoch) {
+                    scheduleLintDetection(_uiState.value.htmlContent)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -426,14 +473,22 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun fileUndoKey(selectedAssetPath: String?): String = selectedAssetPath ?: "__entry__"
+
+    private fun clearAllUndoRedoStacks() {
+        undoStacksByFile.clear()
+        redoStacksByFile.clear()
+    }
+
     fun updateCode(newCode: String, recordUndo: Boolean = true) {
         val state = _uiState.value
+        val key = fileUndoKey(state.selectedAssetPath)
+        val fileUndo = undoStacksByFile.getOrPut(key) { ArrayDeque() }
+        val fileRedo = redoStacksByFile.getOrPut(key) { ArrayDeque() }
         val previous = state.currentEditorCode
         if (recordUndo && previous != newCode) {
-            val maxUndo = if (newCode.length > 80_000) 5 else 25
-            while (undoStack.size >= maxUndo) undoStack.removeFirst()
-            undoStack.addLast(previous)
-            redoStack.clear()
+            fileUndo.addLast(previous)
+            fileRedo.clear()
         }
 
         val selected = state.selectedAssetPath
@@ -466,8 +521,8 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     appConfig = nextConfig,
                     htmlContent = newCode,
                     previewRevision = st.previewRevision + 1,
-                    canUndo = undoStack.isNotEmpty(),
-                    canRedo = redoStack.isNotEmpty(),
+                    canUndo = fileUndo.isNotEmpty(),
+                    canRedo = fileRedo.isNotEmpty(),
                 )
             }
             scheduleLintDetection(newCode)
@@ -481,8 +536,8 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 st.copy(
                     assets = updatedAssets,
                     previewRevision = st.previewRevision + 1,
-                    canUndo = undoStack.isNotEmpty(),
-                    canRedo = redoStack.isNotEmpty(),
+                    canUndo = fileUndo.isNotEmpty(),
+                    canRedo = fileRedo.isNotEmpty(),
                 )
             }
         }
@@ -490,25 +545,36 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun undoCode() {
-        if (undoStack.isEmpty()) return
+        val key = fileUndoKey(_uiState.value.selectedAssetPath)
+        val fileUndo = undoStacksByFile[key] ?: return
+        if (fileUndo.isEmpty()) return
+        val fileRedo = redoStacksByFile.getOrPut(key) { ArrayDeque() }
         val current = _uiState.value.currentEditorCode
-        redoStack.addLast(current)
-        val prev = undoStack.removeLast()
+        fileRedo.addLast(current)
+        val prev = fileUndo.removeLast()
         updateCode(prev, recordUndo = false)
     }
 
     fun redoCode() {
-        if (redoStack.isEmpty()) return
+        val key = fileUndoKey(_uiState.value.selectedAssetPath)
+        val fileRedo = redoStacksByFile[key] ?: return
+        if (fileRedo.isEmpty()) return
+        val fileUndo = undoStacksByFile.getOrPut(key) { ArrayDeque() }
         val current = _uiState.value.currentEditorCode
-        undoStack.addLast(current)
-        val next = redoStack.removeLast()
+        fileUndo.addLast(current)
+        val next = fileRedo.removeLast()
         updateCode(next, recordUndo = false)
     }
 
     fun selectAssetTab(path: String?) {
-        undoStack.clear()
-        redoStack.clear()
-        _uiState.update { it.copy(selectedAssetPath = path, canUndo = false, canRedo = false) }
+        val key = fileUndoKey(path)
+        _uiState.update {
+            it.copy(
+                selectedAssetPath = path,
+                canUndo = !undoStacksByFile[key].isNullOrEmpty(),
+                canRedo = !redoStacksByFile[key].isNullOrEmpty(),
+            )
+        }
     }
 
     // Multi-file manager operations
@@ -567,20 +633,95 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         scheduleAutoSave()
     }
 
-    fun addAssetFromUri(uri: Uri) {
+    fun addAssetFromUri(uri: Uri, folderPrefix: String = "") {
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { ZipArchiveManager.readAssetFromUri(context, uri) }
+                withContext(Dispatchers.IO) { ZipArchiveManager.readAssetFromUri(context, uri, folderPrefix) }
             }.onSuccess { asset ->
                 _uiState.update { st ->
                     val filtered = st.assets.filterNot { it.path.equals(asset.path, true) }
-                    st.copy(assets = filtered + asset, previewRevision = st.previewRevision + 1)
+                    st.copy(
+                        assets = filtered + asset,
+                        unusedAssetPaths = emptySet(),
+                        previewRevision = st.previewRevision + 1,
+                    )
                 }
                 scheduleAutoSave()
                 emitMessage("${asset.path} ✓")
             }.onFailure { err ->
                 emitMessage(err.localizedMessage ?: "Failed to add file")
             }
+        }
+    }
+
+    fun detectUnusedAssets() {
+        val st = _uiState.value
+        val unused = ZipArchiveManager.findUnusedAssetPaths(st.effectiveEntryHtml, st.assets)
+        _uiState.update { it.copy(unusedAssetPaths = unused) }
+        val isAr = st.settings.language.isRtl
+        emitMessage(
+            if (unused.isEmpty()) {
+                if (isAr) "جميع الملفات مستخدمة ✓" else "All project assets are referenced ✓"
+            } else {
+                if (isAr) "تم اكتشاف ${unused.size} ملف غير مستخدم" else "Found ${unused.size} unused asset(s)"
+            },
+        )
+    }
+
+    fun deleteUnusedAssets() {
+        val st = _uiState.value
+        val unused = st.unusedAssetPaths.ifEmpty {
+            ZipArchiveManager.findUnusedAssetPaths(st.effectiveEntryHtml, st.assets)
+        }
+        if (unused.isEmpty()) return
+        _uiState.update { cur ->
+            val nextSelected = if (cur.selectedAssetPath in unused) null else cur.selectedAssetPath
+            cur.copy(
+                assets = cur.assets.filterNot { it.path in unused },
+                unusedAssetPaths = emptySet(),
+                selectedAssetPath = nextSelected,
+                previewRevision = cur.previewRevision + 1,
+            )
+        }
+        scheduleAutoSave()
+        val isAr = st.settings.language.isRtl
+        emitMessage(if (isAr) "تم حذف ${unused.size} ملف غير مستخدم ✓" else "Deleted ${unused.size} unused asset(s) ✓")
+    }
+
+    fun compressProjectAssetToWebP(assetPath: String, quality: Int = 80) {
+        viewModelScope.launch {
+            val st = _uiState.value
+            val target = st.assets.firstOrNull { it.path == assetPath } ?: return@launch
+            val conversion = withContext(Dispatchers.Default) {
+                ZipArchiveManager.compressProjectAssetToWebP(target, quality)
+            }
+            if (conversion == null) {
+                emitMessage(if (st.settings.language.isRtl) "تعذر تحويل هذا الملف إلى WebP" else "Cannot convert this asset to WebP")
+                return@launch
+            }
+            val (rewrittenHtml, rewrittenAssets) = withContext(Dispatchers.Default) {
+                val swapped = st.assets.map { a ->
+                    if (a.path == conversion.oldPath) conversion.newAsset else a
+                }.distinctBy { it.path.lowercase(Locale.US) }
+                ZipArchiveManager.rewriteAssetPathReferences(
+                    entryHtml = st.htmlContent,
+                    assets = swapped,
+                    oldPath = conversion.oldPath,
+                    newPath = conversion.newAsset.path,
+                )
+            }
+            _uiState.update { cur ->
+                cur.copy(
+                    htmlContent = rewrittenHtml,
+                    assets = rewrittenAssets,
+                    unusedAssetPaths = emptySet(),
+                    previewRevision = cur.previewRevision + 1,
+                )
+            }
+            scheduleAutoSave()
+            val savedPct = ((conversion.originalBytes - conversion.compressedBytes).coerceAtLeast(0) * 100) /
+                conversion.originalBytes.coerceAtLeast(1)
+            emitMessage("${conversion.newAsset.path} (-$savedPct%) ✓")
         }
     }
 
@@ -631,7 +772,13 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun applyTemplate(template: TemplateItem) {
-        val isAr = _uiState.value.settings.language.isRtl
+        val prev = _uiState.value
+        flushPreviousStateBeforeSwitch(prev)
+        projectEpoch++
+        autoSaveJob?.cancel()
+        clearAllUndoRedoStacks()
+        websiteCustomizeUndoHtml = null
+        val isAr = prev.settings.language.isRtl
         val name = if (isAr) template.titleAr else template.titleEn
         val pkg = HtmlToolkit.generateAutoPackageName(template.id, "webforge", false)
         _uiState.update {
@@ -642,16 +789,32 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 assets = emptyList(),
                 selectedAssetPath = null,
                 publishedUrl = null,
+                isFavorite = false,
+                canUndo = false,
+                canRedo = false,
+                aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false),
+                pendingExportConfirmation = null,
                 appConfig = AppExportConfig(appName = name, packageName = pkg, siteSlug = HtmlToolkit.slugify(name)),
                 previewRevision = it.previewRevision + 1,
             )
         }
         scheduleLintDetection(template.html)
-        scheduleAutoSave()
+        val switchEpoch = projectEpoch
+        viewModelScope.launch {
+            if (projectEpoch == switchEpoch) {
+                flushProjectToRoom("Template: $name")
+            }
+        }
     }
 
     fun createBlankNewProject() {
-        val isAr = _uiState.value.settings.language.isRtl
+        val prev = _uiState.value
+        flushPreviousStateBeforeSwitch(prev)
+        projectEpoch++
+        autoSaveJob?.cancel()
+        clearAllUndoRedoStacks()
+        websiteCustomizeUndoHtml = null
+        val isAr = prev.settings.language.isRtl
         val html = HtmlToolkit.defaultStarterHtml(isAr)
         val name = if (isAr) "مشروع جديد" else "New Project"
         _uiState.update {
@@ -663,6 +826,10 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 selectedAssetPath = null,
                 publishedUrl = null,
                 isFavorite = false,
+                canUndo = false,
+                canRedo = false,
+                aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false),
+                pendingExportConfirmation = null,
                 appConfig = AppExportConfig(appName = name),
                 previewRevision = it.previewRevision + 1,
             )
@@ -674,10 +841,15 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun importFileFromUri(uri: Uri) {
         viewModelScope.launch {
+            flushPreviousStateBeforeSwitch(_uiState.value)
             _uiState.update { it.copy(isImporting = true) }
             runCatching {
                 withContext(Dispatchers.IO) { ZipArchiveManager.importFromUri(context, uri) }
             }.onSuccess { imported ->
+                projectEpoch++
+                autoSaveJob?.cancel()
+                clearAllUndoRedoStacks()
+                websiteCustomizeUndoHtml = null
                 val meta = imported.detectedMetadata
                 _uiState.update {
                     it.copy(
@@ -688,6 +860,11 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                         assets = imported.assets,
                         selectedAssetPath = null,
                         publishedUrl = null,
+                        isFavorite = false,
+                        canUndo = false,
+                        canRedo = false,
+                        aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false),
+                        pendingExportConfirmation = null,
                         appConfig = it.appConfig.copy(
                             appName = imported.suggestedName,
                             packageName = meta.existingPackageName ?: meta.suggestedPackageName,
@@ -706,7 +883,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 scheduleLintDetection(imported.entryHtml)
-                saveCurrentProjectInternal("Imported file")
+                flushProjectToRoom("Imported file")
                 emitMessage("${imported.suggestedName} (${imported.assets.size + 1} ${strings().assetsCountLabel})")
             }.onFailure { err ->
                 _uiState.update { it.copy(isImporting = false) }
@@ -721,9 +898,15 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
+            flushPreviousStateBeforeSwitch(_uiState.value)
             _uiState.update { it.copy(isImporting = true) }
             runCatching { WebImporter.importFromUrl(url) }
                 .onSuccess { res ->
+                    projectEpoch++
+                    autoSaveJob?.cancel()
+                    clearAllUndoRedoStacks()
+                    websiteCustomizeUndoHtml = null
+                    val meta = HtmlToolkit.extractSiteMetadata(res.entryHtml, res.suggestedName)
                     _uiState.update {
                         it.copy(
                             isImporting = false,
@@ -732,12 +915,25 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                             htmlContent = res.entryHtml,
                             assets = emptyList(),
                             selectedAssetPath = null,
-                            appConfig = it.appConfig.copy(appName = res.suggestedName),
+                            publishedUrl = null,
+                            isFavorite = false,
+                            canUndo = false,
+                            canRedo = false,
+                            aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false),
+                            pendingExportConfirmation = null,
+                            appConfig = it.appConfig.copy(
+                                appName = res.suggestedName,
+                                packageName = meta.existingPackageName ?: meta.suggestedPackageName,
+                                splashTitle = res.suggestedName,
+                                seoDescription = meta.description.ifBlank { it.appConfig.seoDescription },
+                                themeColorHex = meta.themeColorHex.ifBlank { it.appConfig.themeColorHex },
+                                siteSlug = meta.suggestedDomainSlug.ifBlank { it.appConfig.siteSlug },
+                            ),
                             previewRevision = it.previewRevision + 1,
                         )
                     }
                     scheduleLintDetection(res.entryHtml)
-                    saveCurrentProjectInternal("Imported URL")
+                    flushProjectToRoom("Imported URL")
                     emitMessage("${res.suggestedName} ✓")
                 }
                 .onFailure { err ->
@@ -753,9 +949,15 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
+            flushPreviousStateBeforeSwitch(_uiState.value)
             _uiState.update { it.copy(isImporting = true) }
             runCatching { WebImporter.importFromGitHubRepo(owner, repo, branch, token) }
                 .onSuccess { res ->
+                    projectEpoch++
+                    autoSaveJob?.cancel()
+                    clearAllUndoRedoStacks()
+                    websiteCustomizeUndoHtml = null
+                    val meta = HtmlToolkit.extractSiteMetadata(res.entryHtml, res.suggestedName, res.assets)
                     _uiState.update {
                         it.copy(
                             isImporting = false,
@@ -764,12 +966,25 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                             htmlContent = res.entryHtml,
                             assets = res.assets,
                             selectedAssetPath = null,
-                            appConfig = it.appConfig.copy(appName = res.suggestedName),
+                            publishedUrl = null,
+                            isFavorite = false,
+                            canUndo = false,
+                            canRedo = false,
+                            aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false),
+                            pendingExportConfirmation = null,
+                            appConfig = it.appConfig.copy(
+                                appName = res.suggestedName,
+                                packageName = meta.existingPackageName ?: meta.suggestedPackageName,
+                                splashTitle = res.suggestedName,
+                                seoDescription = meta.description.ifBlank { it.appConfig.seoDescription },
+                                themeColorHex = meta.themeColorHex.ifBlank { it.appConfig.themeColorHex },
+                                siteSlug = meta.suggestedDomainSlug.ifBlank { it.appConfig.siteSlug },
+                            ),
                             previewRevision = it.previewRevision + 1,
                         )
                     }
                     scheduleLintDetection(res.entryHtml)
-                    saveCurrentProjectInternal("Imported GitHub")
+                    flushProjectToRoom("Imported GitHub")
                     emitMessage("${res.suggestedName} (${res.assets.size + 1} ${strings().assetsCountLabel})")
                 }
                 .onFailure { err ->
@@ -878,6 +1093,278 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(auditReport = report) }
     }
 
+    fun fixAuditIssuesWithAi() {
+        val st = _uiState.value
+        if (st.isFixingAuditWithAi) return
+        val currentHtml = st.effectiveEntryHtml
+        val currentReport = st.auditReport ?: CodeLinterAndAudit.auditWebsite(currentHtml, st.assets)
+        val failingSummary = currentReport.findings.filter { !it.passed }
+            .joinToString("\n") { "- [${it.category}] ${it.titleEn}: ${it.detailEn}" }
+        val appName = st.appConfig.appName.ifBlank { st.projectName }
+        val preferAr = st.settings.language.isRtl
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isFixingAuditWithAi = true) }
+            val fixedHtml = runCatching {
+                val deterministic = withContext(Dispatchers.Default) {
+                    CodeLinterAndAudit.applyAllDeterministicAuditFixes(
+                        rawHtml = currentHtml,
+                        appName = appName,
+                        assets = st.assets,
+                        themeColorHex = st.appConfig.themeColorHex,
+                        seoDescription = st.appConfig.seoDescription,
+                    )
+                }
+                if (!st.isEffectiveOffline && failingSummary.isNotBlank()) {
+                    val aiResult = runCatching {
+                        geminiAssistant.fixAuditIssuesWithAi(
+                            currentCode = deterministic,
+                            findingsSummary = failingSummary,
+                            appName = appName,
+                            preferArabic = preferAr,
+                        )
+                    }.getOrNull()
+                    if (!aiResult.isNullOrBlank() && aiResult.contains("<html", ignoreCase = true)) {
+                        aiResult
+                    } else {
+                        deterministic
+                    }
+                } else {
+                    deterministic
+                }
+            }.getOrElse {
+                CodeLinterAndAudit.applyAllDeterministicAuditFixes(
+                    rawHtml = currentHtml,
+                    appName = appName,
+                    assets = st.assets,
+                    themeColorHex = st.appConfig.themeColorHex,
+                    seoDescription = st.appConfig.seoDescription,
+                )
+            }
+
+            if (fixedHtml.isNotBlank()) {
+                commitAiGeneratedHtml(fixedHtml, "Audit Fixed", preferNameUpdate = false)
+            }
+            val nextReport = CodeLinterAndAudit.auditWebsite(_uiState.value.htmlContent, _uiState.value.assets)
+            _uiState.update { it.copy(isFixingAuditWithAi = false, auditReport = nextReport) }
+            emitMessage(
+                if (preferAr) "تم إصلاح مشاكل الفحص (${nextReport.overallScore}/100) ✓"
+                else "Audit issues fixed (${nextReport.overallScore}/100) ✓",
+            )
+        }
+    }
+
+    fun replaceAcrossAllFiles(find: String, replace: String, ignoreCase: Boolean): Int {
+        if (find.isEmpty()) return 0
+        val st = _uiState.value
+        val (nextEntry, nextAssets, totalCount) = CodeLinterAndAudit.replaceAcrossFiles(
+            entryHtml = st.htmlContent,
+            assets = st.assets,
+            find = find,
+            replace = replace,
+            ignoreCase = ignoreCase,
+        )
+        if (totalCount == 0) {
+            emitMessage(if (st.settings.language.isRtl) "لا توجد نتائج مطابقة" else "No matches found")
+            return 0
+        }
+        if (nextEntry != st.htmlContent) {
+            val undo = undoStacksByFile.getOrPut(fileUndoKey(null)) { ArrayDeque() }
+            undo.addLast(st.htmlContent)
+            redoStacksByFile[fileUndoKey(null)]?.clear()
+        }
+        st.assets.zip(nextAssets).forEach { (oldAsset, newAsset) ->
+            if (oldAsset.textContent != null && newAsset.textContent != oldAsset.textContent) {
+                val undo = undoStacksByFile.getOrPut(fileUndoKey(oldAsset.path)) { ArrayDeque() }
+                undo.addLast(oldAsset.textContent)
+                redoStacksByFile[fileUndoKey(oldAsset.path)]?.clear()
+            }
+        }
+        val activeKey = fileUndoKey(st.selectedAssetPath)
+        _uiState.update { cur ->
+            cur.copy(
+                htmlContent = nextEntry,
+                assets = nextAssets,
+                previewRevision = cur.previewRevision + 1,
+                canUndo = !undoStacksByFile[activeKey].isNullOrEmpty(),
+                canRedo = !redoStacksByFile[activeKey].isNullOrEmpty(),
+            )
+        }
+        scheduleLintDetection(nextEntry)
+        scheduleAutoSave()
+        val isAr = st.settings.language.isRtl
+        emitMessage(
+            if (isAr) "تم استبدال $totalCount موضع عبر جميع الملفات ✓"
+            else "Replaced $totalCount match(es) across project files ✓",
+        )
+        return totalCount
+    }
+
+    fun applyReadinessFix(fixType: ReadinessFixType) {
+        val st = _uiState.value
+        val isAr = st.settings.language.isRtl
+        when (fixType) {
+            ReadinessFixType.FIX_APP_NAME -> {
+                val meta = HtmlToolkit.extractSiteMetadata(st.effectiveEntryHtml, st.projectName, st.assets)
+                val clean = if (!isDefaultPlaceholderName(meta.detectedName)) {
+                    meta.detectedName
+                } else {
+                    if (isAr) "تطبيق الويب" else "WebApp Studio"
+                }
+                updateProjectName(clean)
+                emitMessage("$clean ✓")
+            }
+            ReadinessFixType.FIX_PACKAGE_NAME -> {
+                val pkg = HtmlToolkit.generateAutoPackageName(
+                    st.appConfig.appName.ifBlank { st.projectName },
+                    "webforge",
+                    false,
+                )
+                updateAppConfig { it.copy(packageName = pkg) }
+                emitMessage("$pkg ✓")
+            }
+            ReadinessFixType.FIX_VERSION -> {
+                updateAppConfig { cfg ->
+                    cfg.copy(
+                        versionName = cfg.versionName.ifBlank { "1.0.0" },
+                        versionCode = cfg.versionCode.coerceAtLeast(1),
+                    )
+                }
+            }
+            ReadinessFixType.FIX_VIEWPORT_SEO -> injectSeoViewportAndIcon()
+            ReadinessFixType.FIX_HTTPS -> {
+                val upgraded = CodeLinterAndAudit.applyCodeFix(
+                    st.htmlContent,
+                    "UPGRADE_HTTPS",
+                    st.appConfig.appName,
+                )
+                updateCode(upgraded)
+                emitMessage(if (isAr) "تم ترقية الروابط إلى HTTPS ✓" else "Upgraded HTTP links to HTTPS ✓")
+            }
+            ReadinessFixType.OPEN_ICON_PICKER, ReadinessFixType.NONE -> Unit
+        }
+    }
+
+    fun applyAllReadinessFixes() {
+        val report = _uiState.value.readinessReport()
+        report.items.forEach { item ->
+            if (item.fixType != ReadinessFixType.NONE && item.fixType != ReadinessFixType.OPEN_ICON_PICKER) {
+                applyReadinessFix(item.fixType)
+            }
+        }
+    }
+
+    // Custom Keystore Vault (Feature 2)
+    fun refreshKeystoreInfo() {
+        viewModelScope.launch(backgroundErrorHandler) {
+            val info = withContext(Dispatchers.IO) { CustomKeystoreManager.getStatusInfo(context) }
+            _uiState.update { it.copy(keystoreInfo = info) }
+        }
+    }
+
+    fun importCustomKeystoreBytes(
+        bytes: ByteArray,
+        storePassword: String,
+        alias: String,
+        keyPassword: String,
+    ) {
+        viewModelScope.launch {
+            val isAr = _uiState.value.settings.language.isRtl
+            withContext(Dispatchers.IO) {
+                CustomKeystoreManager.importAndSaveKeystore(
+                    context = context,
+                    keystoreBytes = bytes,
+                    storePassword = storePassword,
+                    requestedAlias = alias.trim().takeIf { it.isNotEmpty() },
+                    keyPassword = keyPassword.ifEmpty { storePassword },
+                    enableImmediately = true,
+                )
+            }.onSuccess { info ->
+                _uiState.update { it.copy(keystoreInfo = info) }
+                emitMessage(
+                    if (isAr) "تم استيراد مفتاح التوقيع (${info.alias}) وحفظه بأمان ✓"
+                    else "Custom keystore (${info.alias}) imported & encrypted ✓",
+                )
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Invalid keystore or password")
+            }
+        }
+    }
+
+    fun generateCustomJks(
+        alias: String,
+        commonName: String,
+        organization: String,
+        country: String,
+        validityYears: Int,
+        storePassword: String,
+        keyPassword: String,
+    ) {
+        viewModelScope.launch {
+            val isAr = _uiState.value.settings.language.isRtl
+            withContext(Dispatchers.IO) {
+                CustomKeystoreManager.generateAndSaveNewJks(
+                    context = context,
+                    alias = alias,
+                    commonName = commonName,
+                    organization = organization,
+                    country = country,
+                    validityYears = validityYears,
+                    storePassword = storePassword,
+                    keyPassword = keyPassword,
+                )
+            }.onSuccess { (info, jksBytes) ->
+                _uiState.update { it.copy(keystoreInfo = info) }
+                emitMessage(
+                    if (isAr) "تم إنشاء وتفعيل شهادة JKS (${info.alias}) ✓"
+                    else "Generated & activated JKS (${info.alias}) ✓",
+                )
+                dispatchExport(
+                    fileName = "${HtmlToolkit.slugify(alias.ifBlank { "release" })}.jks",
+                    mimeType = "application/octet-stream",
+                    bytes = jksBytes,
+                    saveViaSaf = true,
+                )
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Keystore generation failed")
+            }
+        }
+    }
+
+    fun toggleUseCustomSigning(enabled: Boolean) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                CustomKeystoreManager.setUseCustomSigning(context, enabled)
+            }.onSuccess { info ->
+                _uiState.update { it.copy(keystoreInfo = info) }
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Failed to update signing setting")
+            }
+        }
+    }
+
+    fun clearCustomKeystore() {
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) { CustomKeystoreManager.clearCustomKeystore(context) }
+            _uiState.update { it.copy(keystoreInfo = info) }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تمت إزالة المفتاح المخصص والعودة للمفتاح الافتراضي" else "Custom keystore removed")
+        }
+    }
+
+    fun exportCustomJks(saveViaSaf: Boolean) {
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) { CustomKeystoreManager.exportSavedKeystoreBytes(context) }
+            if (bytes == null) {
+                val isAr = _uiState.value.settings.language.isRtl
+                emitMessage(if (isAr) "لا يوجد مفتاح JKS محفوظ للتنزيل" else "No custom keystore saved")
+                return@launch
+            }
+            val alias = _uiState.value.keystoreInfo.alias.ifBlank { "release" }
+            dispatchExport("$alias.jks", "application/octet-stream", bytes, saveViaSaf)
+        }
+    }
+
     // Preview
     fun selectDeviceFrame(frame: DeviceFrame) = _uiState.update { it.copy(selectedDevice = frame) }
     fun togglePreviewOrientation() = _uiState.update { it.copy(isLandscapePreview = !it.isLandscapePreview) }
@@ -902,26 +1389,197 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun resetDefaultIcon() = updateAppConfig { it.copy(customIconBase64 = null) }
 
+    // Pre-Export Preview & Confirmation
+    fun requestExportWebsiteZip(includePwa: Boolean, saveViaSaf: Boolean) {
+        requestExportWithPreview(if (includePwa) ExportKind.PWA_ZIP else ExportKind.WEBSITE_ZIP, saveViaSaf)
+    }
+
+    fun requestExportSingleHtml(saveViaSaf: Boolean) {
+        requestExportWithPreview(ExportKind.SINGLE_HTML, saveViaSaf)
+    }
+
+    fun requestBuildDirectApk(saveViaSaf: Boolean) {
+        if (_uiState.value.isBuildingApk) return
+        requestExportWithPreview(ExportKind.DIRECT_APK, saveViaSaf)
+    }
+
+    fun requestExportAndroidWebViewProject(saveViaSaf: Boolean) {
+        requestExportWithPreview(ExportKind.ANDROID_CAPACITOR_ZIP, saveViaSaf)
+    }
+
+    fun requestExportIosIpa(saveViaSaf: Boolean) {
+        requestExportWithPreview(ExportKind.IOS_IPA, saveViaSaf)
+    }
+
+    fun requestExportIosWebClip(saveViaSaf: Boolean) {
+        requestExportWithPreview(ExportKind.IOS_WEBCLIP, saveViaSaf)
+    }
+
+    fun requestExportIosCapacitorZip(saveViaSaf: Boolean) {
+        requestExportWithPreview(ExportKind.IOS_XCODE_ZIP, saveViaSaf)
+    }
+
+    fun requestExportElectronDesktopZip(saveViaSaf: Boolean) {
+        requestExportWithPreview(ExportKind.ELECTRON_DESKTOP_ZIP, saveViaSaf)
+    }
+
+    fun requestExportWithPreview(kind: ExportKind, saveViaSaf: Boolean) {
+        viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
+            buildPendingExportConfirmation(kind, saveViaSaf)
+                .onSuccess { pending ->
+                    _uiState.update { it.copy(pendingExportConfirmation = pending) }
+                }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "لا يمكن تجهيز التصدير لمشروع فارغ")
+                }
+        }
+    }
+
+    fun dismissPendingExport() {
+        _uiState.update { it.copy(pendingExportConfirmation = null) }
+    }
+
+    fun confirmPendingExport() {
+        val pending = _uiState.value.pendingExportConfirmation ?: return
+        _uiState.update { it.copy(pendingExportConfirmation = null) }
+        when (pending.kind) {
+            ExportKind.WEBSITE_ZIP -> exportWebsiteZip(includePwa = false, saveViaSaf = pending.saveViaSaf)
+            ExportKind.PWA_ZIP -> exportWebsiteZip(includePwa = true, saveViaSaf = pending.saveViaSaf)
+            ExportKind.SINGLE_HTML -> exportSingleSelfContainedHtml(saveViaSaf = pending.saveViaSaf)
+            ExportKind.DIRECT_APK -> buildDirectApk(saveViaSaf = pending.saveViaSaf)
+            ExportKind.ANDROID_CAPACITOR_ZIP -> exportAndroidWebViewProject(saveViaSaf = pending.saveViaSaf)
+            ExportKind.IOS_IPA -> exportIosIpa(saveViaSaf = pending.saveViaSaf)
+            ExportKind.IOS_WEBCLIP -> exportIosWebClip(saveViaSaf = pending.saveViaSaf)
+            ExportKind.IOS_XCODE_ZIP -> exportIosCapacitorZip(saveViaSaf = pending.saveViaSaf)
+            ExportKind.ELECTRON_DESKTOP_ZIP -> exportElectronDesktopZip(saveViaSaf = pending.saveViaSaf)
+        }
+    }
+
+    private suspend fun buildPendingExportConfirmation(
+        kind: ExportKind,
+        saveViaSaf: Boolean,
+    ): Result<PendingExportConfirmation> = withContext(Dispatchers.Default) {
+        runCatching {
+            val st = _uiState.value
+            val isAr = st.settings.language.isRtl
+            val displayProjectName = st.appConfig.appName.ifBlank { st.projectName }.trim().ifBlank { st.projectName }
+            val formatLabel = when (kind) {
+                ExportKind.WEBSITE_ZIP -> if (isAr) "ملف موقع (.zip)" else "Website (.zip)"
+                ExportKind.PWA_ZIP -> if (isAr) "حزمة PWA (.zip)" else "PWA Bundle (.zip)"
+                ExportKind.SINGLE_HTML -> if (isAr) "ملف HTML واحد" else "Single HTML"
+                ExportKind.DIRECT_APK -> if (isAr) "تطبيق أندرويد APK" else "Android APK"
+                ExportKind.ANDROID_CAPACITOR_ZIP -> if (isAr) "مشروع أندرويد Capacitor (.zip)" else "Android Capacitor (.zip)"
+                ExportKind.IOS_IPA -> if (isAr) "حزمة iOS (.ipa)" else "iOS (.ipa)"
+                ExportKind.IOS_WEBCLIP -> if (isAr) "ملف تثبيت iOS (.mobileconfig)" else "iOS WebClip (.mobileconfig)"
+                ExportKind.IOS_XCODE_ZIP -> if (isAr) "مشروع Xcode iOS (.zip)" else "iOS Xcode (.zip)"
+                ExportKind.ELECTRON_DESKTOP_ZIP -> if (isAr) "تطبيق سطح مكتب Electron (.zip)" else "Electron Desktop (.zip)"
+            }
+            val supportsUrlMode = kind == ExportKind.DIRECT_APK ||
+                kind == ExportKind.IOS_IPA ||
+                kind == ExportKind.IOS_WEBCLIP ||
+                kind == ExportKind.IOS_XCODE_ZIP
+            val isUrlMode = supportsUrlMode &&
+                st.appConfig.sourceMode == AppSourceMode.URL &&
+                st.appConfig.sourceUrl.isNotBlank()
+
+            if (isUrlMode) {
+                val cleanUrl = st.appConfig.sourceUrl.trim().let {
+                    if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it"
+                }
+                PendingExportConfirmation(
+                    kind = kind,
+                    saveViaSaf = saveViaSaf,
+                    projectName = displayProjectName,
+                    formatLabel = formatLabel,
+                    entryHtmlSizeBytes = 0,
+                    entryHtmlPreview80 = cleanUrl.take(80),
+                    entryHtmlSha256 = ExportIntegrityVerifier.sha256Hex(cleanUrl),
+                    isUrlMode = true,
+                    sourceUrl = cleanUrl,
+                )
+            } else {
+                val entryHtml = st.effectiveEntryHtml
+                require(entryHtml.isNotBlank()) { "لا يمكن التصدير لمشروع فارغ بدون محتوى HTML." }
+                val preparedHtml = when (kind) {
+                    ExportKind.WEBSITE_ZIP -> ZipArchiveManager.prepareWebsiteEntryHtml(st.projectName, entryHtml, st.appConfig, includePwa = false)
+                    ExportKind.PWA_ZIP -> ZipArchiveManager.prepareWebsiteEntryHtml(st.projectName, entryHtml, st.appConfig, includePwa = true)
+                    ExportKind.SINGLE_HTML -> CodeLinterAndAudit.bundleSingleSelfContainedHtml(entryHtml, st.assets)
+                    ExportKind.DIRECT_APK -> OnDeviceApkBuilder.prepareApkEntryHtml(st.projectName, entryHtml, st.appConfig)
+                    ExportKind.ANDROID_CAPACITOR_ZIP -> ZipArchiveManager.prepareAndroidCapacitorEntryHtml(st.projectName, entryHtml, st.appConfig)
+                    ExportKind.IOS_IPA -> OnDeviceApkBuilder.prepareIosEntryHtml(st.projectName, entryHtml, st.appConfig)
+                    ExportKind.IOS_WEBCLIP -> CodeLinterAndAudit.bundleSingleSelfContainedHtml(entryHtml, st.assets)
+                    ExportKind.IOS_XCODE_ZIP -> AssetAndStoreGenerator.prepareIosCapacitorEntryHtml(st.projectName, entryHtml, st.appConfig)
+                    ExportKind.ELECTRON_DESKTOP_ZIP -> entryHtml
+                }
+                val preparedBytes = preparedHtml.toByteArray(Charsets.UTF_8)
+                PendingExportConfirmation(
+                    kind = kind,
+                    saveViaSaf = saveViaSaf,
+                    projectName = displayProjectName,
+                    formatLabel = formatLabel,
+                    entryHtmlSizeBytes = preparedBytes.size,
+                    entryHtmlPreview80 = preparedHtml.replace(Regex("\\s+"), " ").trim().take(80),
+                    entryHtmlSha256 = ExportIntegrityVerifier.sha256Hex(preparedBytes),
+                )
+            }
+        }
+    }
+
     // Exports
     fun exportWebsiteZip(includePwa: Boolean, saveViaSaf: Boolean) {
         viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
-            val bytes = withContext(Dispatchers.IO) {
-                ZipArchiveManager.buildWebsiteZip(context, st.projectName, st.effectiveEntryHtml, st.assets, st.appConfig, includePwa)
+            val entryHtml = st.effectiveEntryHtml
+            runCatching {
+                val expectedHtml = ZipArchiveManager.prepareWebsiteEntryHtml(
+                    st.projectName, entryHtml, st.appConfig, includePwa,
+                )
+                val bytes = withContext(Dispatchers.IO) {
+                    ZipArchiveManager.buildWebsiteZip(context, st.projectName, entryHtml, st.assets, st.appConfig, includePwa)
+                }
+                withContext(Dispatchers.Default) {
+                    ExportIntegrityVerifier.verifyArchiveEntrySha256(
+                        bytes,
+                        "index.html",
+                        expectedHtml,
+                        if (includePwa) "PWA ZIP" else "Website ZIP",
+                    ).getOrThrow()
+                }
+                bytes
+            }.onSuccess { bytes ->
+                val fileName = "${HtmlToolkit.slugify(st.projectName)}${if (includePwa) "-pwa" else "-website"}.zip"
+                dispatchExport(fileName, "application/zip", bytes, saveViaSaf)
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Website export failed")
             }
-            val fileName = "${HtmlToolkit.slugify(st.projectName)}${if (includePwa) "-pwa" else "-website"}.zip"
-            dispatchExport(fileName, "application/zip", bytes, saveViaSaf)
         }
     }
 
     fun exportSingleSelfContainedHtml(saveViaSaf: Boolean) {
         viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
-            val bundled = withContext(Dispatchers.Default) {
-                CodeLinterAndAudit.bundleSingleSelfContainedHtml(st.effectiveEntryHtml, st.assets)
+            val entryHtml = st.effectiveEntryHtml
+            runCatching {
+                require(entryHtml.isNotBlank()) { "لا يمكن تصدير ملف HTML لمشروع فارغ." }
+                val bundled = withContext(Dispatchers.Default) {
+                    CodeLinterAndAudit.bundleSingleSelfContainedHtml(entryHtml, st.assets)
+                }
+                val outBytes = bundled.toByteArray(Charsets.UTF_8)
+                val expectedHash = ExportIntegrityVerifier.sha256Hex(bundled)
+                val actualHash = ExportIntegrityVerifier.sha256Hex(outBytes)
+                require(expectedHash == actualHash && outBytes.isNotEmpty()) {
+                    "فشل التحقق من SHA-256 لملف HTML المُصدَّر."
+                }
+                outBytes
+            }.onSuccess { bytes ->
+                val fileName = "${HtmlToolkit.slugify(st.projectName)}-standalone.html"
+                dispatchExport(fileName, "text/html", bytes, saveViaSaf)
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "HTML export failed")
             }
-            val fileName = "${HtmlToolkit.slugify(st.projectName)}-standalone.html"
-            dispatchExport(fileName, "text/html", bundled.toByteArray(Charsets.UTF_8), saveViaSaf)
         }
     }
 
@@ -929,17 +1587,36 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.isBuildingApk) return
         viewModelScope.launch {
             _uiState.update { it.copy(isBuildingApk = true) }
+            flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
+            val entryHtml = st.effectiveEntryHtml
             runCatching {
-                withContext(Dispatchers.IO) {
+                val apkBytes = withContext(Dispatchers.IO) {
                     OnDeviceApkBuilder.buildSignedApk(
                         context = context,
                         projectName = st.projectName,
-                        html = st.effectiveEntryHtml,
+                        html = entryHtml,
                         assets = st.assets,
                         config = st.appConfig,
                     )
                 }
+                withContext(Dispatchers.Default) {
+                    if (st.appConfig.sourceMode == AppSourceMode.HTML) {
+                        val expectedHtml = OnDeviceApkBuilder.prepareApkEntryHtml(st.projectName, entryHtml, st.appConfig)
+                        ExportIntegrityVerifier.verifyArchiveEntrySha256(
+                            apkBytes,
+                            "assets/www/index.html",
+                            expectedHtml,
+                            "APK",
+                        ).getOrThrow()
+                    } else {
+                        val cleanUrl = st.appConfig.sourceUrl.trim().let {
+                            if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it"
+                        }
+                        ExportIntegrityVerifier.verifyApkUrlConfig(apkBytes, cleanUrl).getOrThrow()
+                    }
+                }
+                apkBytes
             }.onSuccess { apkBytes ->
                 _uiState.update { it.copy(isBuildingApk = false) }
                 val safeFile = HtmlToolkit.safeFileName(st.appConfig.appName.ifBlank { st.projectName })
@@ -954,13 +1631,18 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun exportIosWebClip(saveViaSaf: Boolean) {
         viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
+            val entryHtml = st.effectiveEntryHtml
             runCatching {
+                if (st.appConfig.sourceMode != AppSourceMode.URL || st.appConfig.sourceUrl.isBlank()) {
+                    require(entryHtml.isNotBlank()) { "لا يمكن تصدير iOS WebClip لمشروع فارغ." }
+                }
                 withContext(Dispatchers.IO) {
                     OnDeviceApkBuilder.buildIosWebClipMobileConfig(
                         context = context,
                         projectName = st.projectName,
-                        html = st.effectiveEntryHtml,
+                        html = entryHtml,
                         assets = st.assets,
                         config = st.appConfig,
                         publishedUrl = st.publishedUrl,
@@ -977,28 +1659,61 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun exportAndroidWebViewProject(saveViaSaf: Boolean) {
         viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
-            val bytes = withContext(Dispatchers.IO) {
-                ZipArchiveManager.buildAndroidWebViewProjectZip(context, st.projectName, st.effectiveEntryHtml, st.assets, st.appConfig)
+            val entryHtml = st.effectiveEntryHtml
+            runCatching {
+                val expectedHtml = ZipArchiveManager.prepareAndroidCapacitorEntryHtml(
+                    st.projectName, entryHtml, st.appConfig,
+                )
+                val bytes = withContext(Dispatchers.IO) {
+                    ZipArchiveManager.buildAndroidWebViewProjectZip(context, st.projectName, entryHtml, st.assets, st.appConfig)
+                }
+                withContext(Dispatchers.Default) {
+                    ExportIntegrityVerifier.verifyArchiveEntrySha256(
+                        bytes,
+                        "app/src/main/assets/www/index.html",
+                        expectedHtml,
+                        "Android Capacitor ZIP",
+                    ).getOrThrow()
+                }
+                bytes
+            }.onSuccess { bytes ->
+                val fileName = "${HtmlToolkit.slugify(st.appConfig.appName)}-android-capacitor.zip"
+                dispatchExport(fileName, "application/zip", bytes, saveViaSaf)
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Android project export failed")
             }
-            val fileName = "${HtmlToolkit.slugify(st.appConfig.appName)}-android-capacitor.zip"
-            dispatchExport(fileName, "application/zip", bytes, saveViaSaf)
         }
     }
 
     fun exportIosIpa(saveViaSaf: Boolean) {
         viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
+            val entryHtml = st.effectiveEntryHtml
             runCatching {
-                withContext(Dispatchers.IO) {
+                val safeName = st.appConfig.appName.ifBlank { st.projectName }.trim().ifBlank { "WebForge App" }
+                val appSlug = HtmlToolkit.slugify(safeName).replace("-", "").ifBlank { "WebForgeApp" }
+                val expectedHtml = OnDeviceApkBuilder.prepareIosEntryHtml(st.projectName, entryHtml, st.appConfig)
+                val bytes = withContext(Dispatchers.IO) {
                     OnDeviceApkBuilder.buildIosIpaArchive(
                         context = context,
                         projectName = st.projectName,
-                        html = st.effectiveEntryHtml,
+                        html = entryHtml,
                         assets = st.assets,
                         config = st.appConfig,
                     )
                 }
+                withContext(Dispatchers.Default) {
+                    ExportIntegrityVerifier.verifyArchiveEntrySha256(
+                        bytes,
+                        "Payload/$appSlug.app/www/index.html",
+                        expectedHtml,
+                        "iOS IPA",
+                    ).getOrThrow()
+                }
+                bytes
             }.onSuccess { bytes ->
                 val safeFile = HtmlToolkit.safeFileName(st.appConfig.appName.ifBlank { st.projectName })
                 dispatchExport("$safeFile.ipa", "application/octet-stream", bytes, saveViaSaf)
@@ -1011,21 +1726,56 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun exportIosCapacitorZip(saveViaSaf: Boolean) {
         viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
-            val bytes = withContext(Dispatchers.IO) {
-                AssetAndStoreGenerator.buildIosCapacitorZip(context, st.projectName, st.effectiveEntryHtml, st.assets, st.appConfig)
+            val entryHtml = st.effectiveEntryHtml
+            runCatching {
+                val safeName = st.appConfig.appName.ifBlank { st.projectName }.trim().ifBlank { "WebForgeApp" }
+                val expectedHtml = AssetAndStoreGenerator.prepareIosCapacitorEntryHtml(safeName, entryHtml, st.appConfig)
+                val bytes = withContext(Dispatchers.IO) {
+                    AssetAndStoreGenerator.buildIosCapacitorZip(context, st.projectName, entryHtml, st.assets, st.appConfig)
+                }
+                withContext(Dispatchers.Default) {
+                    ExportIntegrityVerifier.verifyArchiveEntrySha256(
+                        bytes,
+                        "www/index.html",
+                        expectedHtml,
+                        "iOS Xcode ZIP",
+                    ).getOrThrow()
+                }
+                bytes
+            }.onSuccess { bytes ->
+                dispatchExport("${HtmlToolkit.slugify(st.appConfig.appName)}-ios-xcode-ipa-workflow.zip", "application/zip", bytes, saveViaSaf)
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "iOS Xcode export failed")
             }
-            dispatchExport("${HtmlToolkit.slugify(st.appConfig.appName)}-ios-xcode-ipa-workflow.zip", "application/zip", bytes, saveViaSaf)
         }
     }
 
     fun exportElectronDesktopZip(saveViaSaf: Boolean) {
         viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
-            val bytes = withContext(Dispatchers.IO) {
-                AssetAndStoreGenerator.buildElectronDesktopZip(context, st.projectName, st.effectiveEntryHtml, st.assets, st.appConfig)
+            val entryHtml = st.effectiveEntryHtml
+            runCatching {
+                require(entryHtml.isNotBlank()) { "لا يمكن تصدير تطبيق سطح مكتب لمشروع فارغ." }
+                val bytes = withContext(Dispatchers.IO) {
+                    AssetAndStoreGenerator.buildElectronDesktopZip(context, st.projectName, entryHtml, st.assets, st.appConfig)
+                }
+                withContext(Dispatchers.Default) {
+                    ExportIntegrityVerifier.verifyArchiveEntrySha256(
+                        bytes,
+                        "www/index.html",
+                        entryHtml,
+                        "Electron Desktop ZIP",
+                    ).getOrThrow()
+                }
+                bytes
+            }.onSuccess { bytes ->
+                dispatchExport("${HtmlToolkit.slugify(st.appConfig.appName)}-electron-desktop.zip", "application/zip", bytes, saveViaSaf)
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Electron export failed")
             }
-            dispatchExport("${HtmlToolkit.slugify(st.appConfig.appName)}-electron-desktop.zip", "application/zip", bytes, saveViaSaf)
         }
     }
 
@@ -1124,13 +1874,23 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             if (saveTokenLocally && token.isNotBlank()) {
                 settingsRepo.saveProviderCredentials(provider, token, primaryParam)
             }
+            flushProjectToRoom(null, renderThumbnail = false)
+            val freshState = _uiState.value
             _uiState.update { it.copy(deployState = DeployState.InProgress("Preparing bundle...")) }
             runCatching {
-                val entryHtml = state.effectiveEntryHtml
+                val entryHtml = freshState.effectiveEntryHtml
+                require(entryHtml.isNotBlank()) { "لا يمكن نشر مشروع فارغ بدون محتوى HTML." }
+                val expectedEntry = ZipArchiveManager.prepareWebsiteEntryHtml(
+                    freshState.projectName, entryHtml, freshState.appConfig, includePwa = true,
+                )
                 val fileMap = withContext(Dispatchers.IO) {
                     ZipArchiveManager.buildWebsiteFileMap(
-                        context, state.projectName, entryHtml, state.assets, state.appConfig, includePwa = true,
+                        context, freshState.projectName, entryHtml, freshState.assets, freshState.appConfig, includePwa = true,
                     )
+                }
+                val mapEntryBytes = fileMap["index.html"] ?: error("index.html missing from deploy bundle")
+                require(ExportIntegrityVerifier.sha256Hex(mapEntryBytes) == ExportIntegrityVerifier.sha256Hex(expectedEntry)) {
+                    "فشل التحقق من تطابق SHA-256 لملف النشر."
                 }
                 when (provider) {
                     HostingProvider.FREE_INSTANT -> {
@@ -1286,6 +2046,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                         responseText = msgText,
                         proposedCode = clean,
                     )
+                    commitAiGeneratedHtml(clean, "AI Generated")
                     _uiState.update {
                         it.copy(aiTaskState = AiTaskState.Success(text = msgText, proposedCode = clean))
                     }
@@ -1325,6 +2086,9 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     responseText = summary,
                     proposedCode = proposed,
                 )
+                if (!proposed.isNullOrBlank()) {
+                    commitAiGeneratedHtml(proposed, "AI ${action.name}", preferNameUpdate = false)
+                }
                 _uiState.update { it.copy(aiTaskState = AiTaskState.Success(summary, proposed)) }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -1655,52 +2419,52 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun applyFilePatches(patches: List<AiFilePatch>) {
         if (patches.isEmpty()) return
-        saveCurrentProject(withSnapshot = true)
-        var appliedCount = 0
-        patches.forEach { patch ->
-            val cleanPath = patch.path.trim().removePrefix("./").trimStart('/')
-            if (cleanPath.equals("index.html", ignoreCase = true) || cleanPath.isBlank()) {
-                if (_uiState.value.selectedAssetPath != null) selectAssetTab(null)
-                updateCode(patch.content)
-                appliedCount++
-            } else {
-                val ext = cleanPath.substringAfterLast('.', "").lowercase(Locale.US)
-                val mime = when (ext) {
-                    "css" -> "text/css"
-                    "js" -> "application/javascript"
-                    "html", "htm" -> "text/html"
-                    "json", "webmanifest" -> "application/json"
-                    "svg" -> "image/svg+xml"
-                    else -> "text/plain"
-                }
-                val bytesLen = patch.content.toByteArray(Charsets.UTF_8).size
-                _uiState.update { st ->
-                    val exists = st.assets.any { it.path.equals(cleanPath, ignoreCase = true) }
-                    val updatedAssets = if (exists) {
-                        st.assets.map { a ->
-                            if (a.path.equals(cleanPath, ignoreCase = true)) {
-                                a.copy(textContent = patch.content, sizeBytes = bytesLen)
-                            } else a
-                        }
-                    } else {
-                        st.assets + ProjectAsset(path = cleanPath, mimeType = mime, textContent = patch.content, sizeBytes = bytesLen)
-                    }
-                    st.copy(assets = updatedAssets, previewRevision = st.previewRevision + 1)
-                }
-                appliedCount++
-            }
-        }
-        val convId = _activeConversationId.value
-        val firstCode = patches.firstOrNull { it.path.equals("index.html", true) }?.content.orEmpty()
         viewModelScope.launch {
+            flushProjectToRoom("Before AI Patches", renderThumbnail = false)
+            var appliedCount = 0
+            patches.forEach { patch ->
+                val cleanPath = patch.path.trim().removePrefix("./").trimStart('/')
+                if (cleanPath.equals("index.html", ignoreCase = true) || cleanPath.isBlank()) {
+                    if (_uiState.value.selectedAssetPath != null) selectAssetTab(null)
+                    updateCode(patch.content)
+                    appliedCount++
+                } else {
+                    val ext = cleanPath.substringAfterLast('.', "").lowercase(Locale.US)
+                    val mime = when (ext) {
+                        "css" -> "text/css"
+                        "js" -> "application/javascript"
+                        "html", "htm" -> "text/html"
+                        "json", "webmanifest" -> "application/json"
+                        "svg" -> "image/svg+xml"
+                        else -> "text/plain"
+                    }
+                    val bytesLen = patch.content.toByteArray(Charsets.UTF_8).size
+                    _uiState.update { st ->
+                        val exists = st.assets.any { it.path.equals(cleanPath, ignoreCase = true) }
+                        val updatedAssets = if (exists) {
+                            st.assets.map { a ->
+                                if (a.path.equals(cleanPath, ignoreCase = true)) {
+                                    a.copy(textContent = patch.content, sizeBytes = bytesLen)
+                                } else a
+                            }
+                        } else {
+                            st.assets + ProjectAsset(path = cleanPath, mimeType = mime, textContent = patch.content, sizeBytes = bytesLen)
+                        }
+                        st.copy(assets = updatedAssets, previewRevision = st.previewRevision + 1)
+                    }
+                    appliedCount++
+                }
+            }
+            val convId = _activeConversationId.value
+            val firstCode = patches.firstOrNull { it.path.equals("index.html", true) }?.content.orEmpty()
             if (convId > 0L) aiChatRepo.markApplied(convId, firstCode)
+            _uiState.update { it.copy(aiTaskState = AiTaskState.Idle) }
+            flushProjectToRoom("AI Patches")
+            emitMessage(
+                if (_uiState.value.settings.language.isRtl) "تم تطبيق تعديل $appliedCount ملف بنجاح ✓"
+                else "Applied $appliedCount file patch(es) ✓",
+            )
         }
-        _uiState.update { it.copy(aiTaskState = AiTaskState.Idle) }
-        scheduleAutoSave()
-        emitMessage(
-            if (_uiState.value.settings.language.isRtl) "تم تطبيق تعديل $appliedCount ملف بنجاح ✓"
-            else "Applied $appliedCount file patch(es) ✓",
-        )
     }
 
     fun fixConsoleErrorsWithAi(screenshotBitmap: Bitmap? = null) {
@@ -2189,9 +2953,8 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     preferArabic = preferAr,
                 )
             }.onSuccess { updatedHtml ->
-                websiteCustomizeUndoHtml = st.htmlContent
-                val okText = if (preferAr) "تم تخصيص الموقع والهوية بالكامل! راجع الفروقات وطبّقه."
-                else "Website & branding customized! Review diff and apply."
+                val okText = if (preferAr) "تم تخصيص الموقع والهوية بالكامل وتطبيقه بنجاح ✓"
+                else "Website & branding customized and applied ✓"
                 offlineAiRepo.cacheResponse(
                     requestType = AiOfflineActionType.CUSTOMIZE_SITE,
                     promptSummary = newSiteName.ifBlank { customNotes },
@@ -2205,6 +2968,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     themeColorHex = primaryColorHex,
                     alsoUpdateHtml = false,
                 )
+                commitAiGeneratedHtml(updatedHtml, "AI Customized", preferNameUpdate = false)
                 _uiState.update {
                     it.copy(
                         aiExt = it.aiExt.copy(canUndoWebsiteCustomize = true),
@@ -2277,6 +3041,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 geminiAssistant.generatePageFromDescription(description, st.appConfig.themeColorHex, preferAr)
             }.onSuccess { html ->
+                commitAiGeneratedHtml(html, "AI Page")
                 _uiState.update {
                     it.copy(
                         aiTaskState = AiTaskState.Success(
@@ -2310,6 +3075,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 geminiAssistant.screenshotToHtml(attachment, notes, preferAr)
             }.onSuccess { html ->
+                commitAiGeneratedHtml(html, "AI Screenshot")
                 _uiState.update {
                     it.copy(
                         aiTaskState = AiTaskState.Success(
@@ -2454,28 +3220,73 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun applyAiProposedCode(proposedCode: String) {
-        saveCurrentProject(withSnapshot = true)
-        websiteCustomizeUndoHtml = _uiState.value.htmlContent
-        updateCode(proposedCode)
-        val curName = _uiState.value.projectName
-        if (isDefaultPlaceholderName(curName)) {
-            autoDetectIdentityFromCode(silent = true)
+    private suspend fun commitAiGeneratedHtml(
+        newHtml: String,
+        snapshotLabel: String,
+        preferNameUpdate: Boolean = true,
+    ) {
+        if (newHtml.isBlank()) return
+        val st = _uiState.value
+        val prevHtml = st.htmlContent
+        if (prevHtml != newHtml) {
+            websiteCustomizeUndoHtml = prevHtml
+            val entryKey = fileUndoKey(null)
+            val entryUndo = undoStacksByFile.getOrPut(entryKey) { ArrayDeque() }
+            entryUndo.addLast(prevHtml)
+            redoStacksByFile[entryKey]?.clear()
         }
-        val convId = _activeConversationId.value
-        viewModelScope.launch {
-            if (convId > 0L) aiChatRepo.markApplied(convId, proposedCode)
-        }
-        _uiState.update { st ->
-            st.copy(
-                aiExt = st.aiExt.copy(canUndoWebsiteCustomize = true),
-                aiChatHistory = st.aiChatHistory.map { msg ->
-                    if (msg.proposedCode == proposedCode) msg.copy(isApplied = true) else msg
-                },
-                aiTaskState = AiTaskState.Idle,
+        val shouldAutoIdentify = preferNameUpdate && isDefaultPlaceholderName(st.projectName)
+        val detected = if (shouldAutoIdentify) {
+            HtmlToolkit.extractSiteMetadata(newHtml, st.projectName, st.assets)
+        } else null
+        val applyDetectedName = detected != null && !isDefaultPlaceholderName(detected.detectedName)
+        val entryHasUndo = !undoStacksByFile[fileUndoKey(null)].isNullOrEmpty()
+        _uiState.update { cur ->
+            val nextName = if (applyDetectedName) detected!!.detectedName else cur.projectName
+            val nextConfig = if (applyDetectedName) {
+                cur.appConfig.copy(
+                    appName = detected!!.detectedName,
+                    packageName = detected.existingPackageName ?: detected.suggestedPackageName,
+                    splashTitle = cur.appConfig.splashTitle.ifBlank { detected.detectedName },
+                    seoDescription = detected.description.ifBlank { cur.appConfig.seoDescription },
+                    themeColorHex = detected.themeColorHex.ifBlank { cur.appConfig.themeColorHex },
+                    siteSlug = detected.suggestedDomainSlug.ifBlank { cur.appConfig.siteSlug },
+                    siteLang = detected.lang.ifBlank { cur.appConfig.siteLang },
+                    siteDir = detected.dir.ifBlank { cur.appConfig.siteDir },
+                    faviconUrl = detected.iconHref.ifBlank { cur.appConfig.faviconUrl },
+                )
+            } else cur.appConfig
+            cur.copy(
+                projectName = nextName,
+                appConfig = nextConfig,
+                selectedAssetPath = null,
+                htmlContent = newHtml,
+                previewRevision = cur.previewRevision + 1,
+                canUndo = entryHasUndo,
+                canRedo = false,
+                aiExt = cur.aiExt.copy(canUndoWebsiteCustomize = true),
             )
         }
-        emitMessage(strings().savedSuccess)
+        scheduleLintDetection(newHtml)
+        flushProjectToRoom(snapshotLabel)
+    }
+
+    fun applyAiProposedCode(proposedCode: String) {
+        viewModelScope.launch {
+            commitAiGeneratedHtml(proposedCode, "AI Applied")
+            val convId = _activeConversationId.value
+            if (convId > 0L) aiChatRepo.markApplied(convId, proposedCode)
+            _uiState.update { st ->
+                st.copy(
+                    aiExt = st.aiExt.copy(canUndoWebsiteCustomize = true),
+                    aiChatHistory = st.aiChatHistory.map { msg ->
+                        if (msg.proposedCode == proposedCode) msg.copy(isApplied = true) else msg
+                    },
+                    aiTaskState = AiTaskState.Idle,
+                )
+            }
+            emitMessage(strings().savedSuccess)
+        }
     }
 
     fun discardAiTask() {
@@ -2485,45 +3296,113 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     // Projects & Backup
     fun saveCurrentProject(withSnapshot: Boolean = false) {
         viewModelScope.launch {
-            saveCurrentProjectInternal(if (withSnapshot) "Snapshot" else null)
+            flushProjectToRoom(if (withSnapshot) "Snapshot" else null)
             emitMessage(strings().savedSuccess)
+        }
+    }
+
+    private fun flushPreviousStateBeforeSwitch(prev: WebForgeUiState) {
+        val hasContentToPreserve = prev.activeProjectId > 0L ||
+            (prev.htmlContent.isNotBlank() &&
+                prev.htmlContent != HtmlToolkit.defaultStarterHtml(true) &&
+                prev.htmlContent != HtmlToolkit.defaultStarterHtml(false))
+        if (!hasContentToPreserve) return
+        viewModelScope.launch(backgroundErrorHandler) {
+            saveMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    projectRepo.saveProject(
+                        id = prev.activeProjectId,
+                        name = prev.projectName,
+                        htmlContent = prev.htmlContent,
+                        assets = prev.assets,
+                        config = prev.appConfig,
+                        publishedUrl = prev.publishedUrl,
+                        lastProvider = prev.lastProvider,
+                        isFavorite = prev.isFavorite,
+                    )
+                }
+            }
         }
     }
 
     private fun scheduleAutoSave() {
         if (!_uiState.value.settings.autoSave) return
         autoSaveJob?.cancel()
+        val scheduledEpoch = projectEpoch
         autoSaveJob = viewModelScope.launch {
             delay(1200)
-            saveCurrentProjectInternal(null)
+            if (projectEpoch == scheduledEpoch) {
+                flushProjectToRoom(null)
+            }
+        }
+    }
+
+    private fun scheduleThumbnailRender(projectId: Long, html: String) {
+        if (projectId <= 0L || html.isBlank()) return
+        thumbnailJob?.cancel()
+        thumbnailJob = viewModelScope.launch(backgroundErrorHandler) {
+            ProjectThumbnailGenerator.renderAndSaveThumbnail(context, projectId, html)
         }
     }
 
     private suspend fun saveCurrentProjectInternal(snapshotLabel: String?) {
-        val st = _uiState.value
-        val savedId = projectRepo.saveProject(
-            id = st.activeProjectId,
-            name = st.projectName,
-            htmlContent = st.htmlContent,
-            assets = st.assets,
-            config = st.appConfig,
-            publishedUrl = st.publishedUrl,
-            lastProvider = st.lastProvider,
-            isFavorite = st.isFavorite,
-        )
-        if (savedId != st.activeProjectId) {
-            _uiState.update { it.copy(activeProjectId = savedId) }
-            settingsRepo.setLastProjectId(savedId)
-        }
-        if (snapshotLabel != null) {
-            projectRepo.saveSnapshot(savedId, snapshotLabel, st.htmlContent, st.assets)
+        flushProjectToRoom(snapshotLabel)
+    }
+
+    private suspend fun flushProjectToRoom(
+        snapshotLabel: String? = null,
+        renderThumbnail: Boolean = true,
+    ): Long {
+        autoSaveJob?.cancel()
+        return saveMutex.withLock {
+            val epochBefore = projectEpoch
+            val st = _uiState.value
+            val savedId = withContext(Dispatchers.IO) {
+                projectRepo.saveProject(
+                    id = st.activeProjectId,
+                    name = st.projectName,
+                    htmlContent = st.htmlContent,
+                    assets = st.assets,
+                    config = st.appConfig,
+                    publishedUrl = st.publishedUrl,
+                    lastProvider = st.lastProvider,
+                    isFavorite = st.isFavorite,
+                )
+            }
+            if (projectEpoch == epochBefore && savedId > 0L) {
+                if (savedId != st.activeProjectId) {
+                    _uiState.update { cur ->
+                        if (projectEpoch == epochBefore) cur.copy(activeProjectId = savedId) else cur
+                    }
+                    settingsRepo.setLastProjectId(savedId)
+                }
+                if (snapshotLabel != null) {
+                    withContext(Dispatchers.IO) {
+                        projectRepo.saveSnapshot(savedId, snapshotLabel, st.htmlContent, st.assets)
+                    }
+                }
+                if (renderThumbnail && st.effectiveEntryHtml.isNotBlank()) {
+                    scheduleThumbnailRender(savedId, st.effectiveEntryHtml)
+                }
+            }
+            savedId
         }
     }
 
     fun reopenProject(projectId: Long) {
         viewModelScope.launch {
+            if (_uiState.value.activeProjectId > 0L && _uiState.value.activeProjectId != projectId) {
+                flushProjectToRoom(null, renderThumbnail = false)
+            }
+            projectEpoch++
+            val reopenEpoch = projectEpoch
+            autoSaveJob?.cancel()
             val loaded = withContext(Dispatchers.IO) { projectRepo.loadProject(projectId) } ?: return@launch
+            if (projectEpoch != reopenEpoch) return@launch
+            clearAllUndoRedoStacks()
+            websiteCustomizeUndoHtml = null
             _uiState.update {
+                if (projectEpoch != reopenEpoch) return@update it
                 it.copy(
                     activeProjectId = loaded.id,
                     projectName = loaded.name,
@@ -2534,11 +3413,19 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     publishedUrl = loaded.publishedUrl,
                     lastProvider = loaded.lastProvider,
                     isFavorite = loaded.isFavorite,
+                    canUndo = false,
+                    canRedo = false,
+                    unusedAssetPaths = emptySet(),
+                    aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false),
+                    pendingExportConfirmation = null,
                     previewRevision = it.previewRevision + 1,
                 )
             }
             scheduleLintDetection(loaded.htmlContent)
             settingsRepo.setLastProjectId(loaded.id)
+            if (ProjectThumbnailGenerator.existingThumbnailPath(context, loaded.id) == null) {
+                scheduleThumbnailRender(loaded.id, loaded.htmlContent)
+            }
         }
     }
 
@@ -2551,56 +3438,138 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    suspend fun loadSnapshotDiff(snapshotId: Long): Pair<String, List<DiffLine>>? = withContext(Dispatchers.IO) {
+        val snap = projectRepo.getSnapshotEntity(snapshotId) ?: return@withContext null
+        val diff = CodeLinterAndAudit.computeLineDiff(
+            oldText = snap.htmlContent,
+            newText = _uiState.value.effectiveEntryHtml,
+        )
+        snap.label to diff
+    }
+
     fun restoreSnapshot(snapshotId: Long) {
         viewModelScope.launch {
             val restored = withContext(Dispatchers.IO) { projectRepo.restoreSnapshot(snapshotId) } ?: return@launch
+            clearAllUndoRedoStacks()
+            websiteCustomizeUndoHtml = null
             _uiState.update {
                 it.copy(
                     htmlContent = restored.first,
                     assets = restored.second,
                     selectedAssetPath = null,
+                    canUndo = false,
+                    canRedo = false,
                     previewRevision = it.previewRevision + 1,
                 )
             }
             scheduleLintDetection(restored.first)
-            scheduleAutoSave()
+            flushProjectToRoom(null)
         }
     }
 
     fun duplicateProject(projectId: Long) {
-        viewModelScope.launch { projectRepo.duplicateProject(projectId) }
+        viewModelScope.launch {
+            val dupId = withContext(Dispatchers.IO) { projectRepo.duplicateProject(projectId) }
+            if (dupId != null) {
+                val loaded = withContext(Dispatchers.IO) { projectRepo.loadProject(dupId) }
+                if (loaded != null && loaded.htmlContent.isNotBlank()) {
+                    scheduleThumbnailRender(loaded.id, loaded.htmlContent)
+                }
+            }
+        }
     }
 
     fun deleteProject(projectId: Long) {
         viewModelScope.launch {
+            val deletingActive = _uiState.value.activeProjectId == projectId
+            if (deletingActive) {
+                projectEpoch++
+                autoSaveJob?.cancel()
+            }
             projectRepo.deleteProject(projectId)
-            if (_uiState.value.activeProjectId == projectId) {
-                _uiState.update { it.copy(activeProjectId = 0L) }
+            if (deletingActive) {
+                _uiState.update { it.copy(activeProjectId = 0L, pendingExportConfirmation = null) }
                 settingsRepo.setLastProjectId(0L)
             }
         }
     }
 
-    fun exportFullBackup(saveViaSaf: Boolean) {
+    fun exportFullBackup(saveViaSaf: Boolean, asZip: Boolean = true) {
         viewModelScope.launch {
-            val json = withContext(Dispatchers.IO) { projectRepo.exportBackupJson() }
-            dispatchExport("webforge-backup.json", "application/json", json.toByteArray(Charsets.UTF_8), saveViaSaf)
+            flushProjectToRoom(null, renderThumbnail = false)
+            if (asZip) {
+                val zipBytes = withContext(Dispatchers.IO) { projectRepo.exportBackupZipBytes() }
+                dispatchExport("webforge-backup.zip", "application/zip", zipBytes, saveViaSaf)
+            } else {
+                val json = withContext(Dispatchers.IO) { projectRepo.exportBackupJson() }
+                dispatchExport("webforge-backup.json", "application/json", json.toByteArray(Charsets.UTF_8), saveViaSaf)
+            }
         }
     }
 
     fun importBackupFromUri(uri: Uri) {
         viewModelScope.launch {
             runCatching {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: error("Unable to read backup file")
                 }
-                projectRepo.importBackupJson(text)
+                val isZip = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
+                if (isZip) {
+                    withContext(Dispatchers.IO) { projectRepo.importBackupZipBytes(bytes) }
+                } else {
+                    withContext(Dispatchers.IO) { projectRepo.importBackupJson(bytes.toString(Charsets.UTF_8)) }
+                }
             }.onSuccess { count ->
-                emitMessage("Imported $count projects ✓")
+                val isAr = _uiState.value.settings.language.isRtl
+                emitMessage(
+                    if (isAr) "تم استيراد $count مشروع ✓" else "Imported $count project(s) ✓",
+                )
             }.onFailure { err ->
                 emitMessage(err.localizedMessage ?: "Backup import failed")
             }
+        }
+    }
+
+    fun shareSingleProjectZip(projectId: Long, saveViaSaf: Boolean = false) {
+        viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
+            val pair = withContext(Dispatchers.IO) { projectRepo.exportSingleProjectShareZip(projectId) }
+            if (pair == null) {
+                emitMessage("Project not found")
+                return@launch
+            }
+            val fileName = "${HtmlToolkit.slugify(pair.first)}-webforge-share.zip"
+            dispatchExport(fileName, "application/zip", pair.second, saveViaSaf)
+        }
+    }
+
+    fun copySingleProjectShareLink(projectId: Long, onLinkReady: (String) -> Unit) {
+        viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
+            val link = withContext(Dispatchers.IO) { projectRepo.buildShareLinkForProject(projectId) }
+            if (link == null) {
+                emitMessage("Project not found")
+                return@launch
+            }
+            onLinkReady(link)
+        }
+    }
+
+    fun importProjectFromShareUri(uri: Uri) {
+        viewModelScope.launch {
+            val restored = withContext(Dispatchers.Default) {
+                ZipArchiveManager.decodeProjectShareUri(uri)
+            } ?: return@launch
+            val newId = withContext(Dispatchers.IO) {
+                projectRepo.importSharedProject(restored)
+            }
+            reopenProject(newId)
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(
+                if (isAr) "تم استيراد المشروع المشارك: ${restored.name} ✓"
+                else "Imported shared project: ${restored.name} ✓",
+            )
         }
     }
 

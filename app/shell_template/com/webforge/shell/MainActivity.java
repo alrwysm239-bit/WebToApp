@@ -5,28 +5,47 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.biometrics.BiometricPrompt;
+import android.media.MediaScannerConnection;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
+import android.provider.MediaStore;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.method.HideReturnsTransformationMethod;
 import android.text.method.PasswordTransformationMethod;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -42,6 +61,7 @@ import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
+import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -64,13 +84,26 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class MainActivity extends Activity {
 
@@ -97,9 +130,21 @@ public class MainActivity extends Activity {
     private View customVideoView;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private LinearLayout floatingBar;
+    private LinearLayout downloadBanner;
+    private TextView downloadBannerText;
+    private Button downloadOpenButton;
 
     private ValueCallback<Uri[]> filePathCallback;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
+    private final Runnable hideDownloadBannerRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (downloadBanner != null) {
+                downloadBanner.setVisibility(View.GONE);
+            }
+        }
+    };
 
     private String sourceMode = "html";
     private String startUrl = "";
@@ -150,6 +195,15 @@ public class MainActivity extends Activity {
     private boolean exitDialogEnabled = false;
     private String deepLinkScheme = "";
     private String aboutAppText = "";
+    private boolean biometricLockEnabled = false;
+    private boolean localNotificationsEnabled = false;
+    private boolean shareTargetEnabled = false;
+    private boolean printPdfEnabled = false;
+    private boolean offlinePageCacheEnabled = false;
+    private String customOfflineHtml = "";
+
+    private String pendingSharedText = null;
+    private String pendingSharedSubject = null;
 
     private long lastBackPressMs = 0L;
     private long createTimeMs = 0L;
@@ -258,9 +312,20 @@ public class MainActivity extends Activity {
                 rootLayout.addView(floatingBar, barLp);
             }
 
-            if (appLockEnabled && appLockPassword != null && !appLockPassword.trim().isEmpty()) {
+            downloadBanner = buildDownloadBanner(accentInt);
+            FrameLayout.LayoutParams dlLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM
+            );
+            int dlBottomMargin = dpToPx(bottomNavBarEnabled ? 64 : 16);
+            dlLp.setMargins(dpToPx(14), 0, dpToPx(14), dlBottomMargin);
+            downloadBanner.setVisibility(View.GONE);
+            rootLayout.addView(downloadBanner, dlLp);
+
+            boolean hasPasswordLock = appLockEnabled && appLockPassword != null && !appLockPassword.trim().isEmpty();
+            if (biometricLockEnabled || hasPasswordLock) {
                 isAppUnlocked = false;
-                lockOverlay = buildLockOverlay(splashBgInt, accentInt, themeInt);
+                lockOverlay = buildLockOverlay(splashBgInt, accentInt, themeInt, hasPasswordLock);
                 rootLayout.addView(lockOverlay, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                 ));
@@ -290,12 +355,28 @@ public class MainActivity extends Activity {
                 }
             });
 
+            captureShareTargetIntent(getIntent());
             homeTargetUrl = resolveLaunchUrl(getIntent());
             webView.loadUrl(homeTargetUrl);
             requestMissingManifestPermissions();
+            if (biometricLockEnabled && !isAppUnlocked) {
+                handler.postDelayed(new Runnable() {
+                    @Override public void run() { triggerBiometricPrompt(null); }
+                }, splashEnabled ? Math.max(500L, splashDurationMs) + 120L : 250L);
+            }
         } catch (Throwable err) {
             Log.e(TAG, "Initialization error", err);
             showSafeFallbackError(err);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureShareTargetIntent(intent);
+        if (pendingSharedText != null && webView != null) {
+            injectSharedPayloadToJs();
         }
     }
 
@@ -397,6 +478,12 @@ public class MainActivity extends Activity {
             exitDialogEnabled = obj.optBoolean("exitDialogEnabled", false);
             deepLinkScheme = obj.optString("deepLinkScheme", "");
             aboutAppText = obj.optString("aboutAppText", "");
+            biometricLockEnabled = obj.optBoolean("biometricLockEnabled", false);
+            localNotificationsEnabled = obj.optBoolean("localNotificationsEnabled", false);
+            shareTargetEnabled = obj.optBoolean("shareTargetEnabled", false);
+            printPdfEnabled = obj.optBoolean("printPdfEnabled", false);
+            offlinePageCacheEnabled = obj.optBoolean("offlinePageCacheEnabled", false);
+            customOfflineHtml = obj.optString("customOfflineHtml", "");
         } catch (Throwable ignored) {
         }
     }
@@ -420,7 +507,11 @@ public class MainActivity extends Activity {
         ws.setBuiltInZoomControls(enableZoom);
         ws.setDisplayZoomControls(false);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        if (offlinePageCacheEnabled && !isNetworkAvailable()) {
+            ws.setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
+        } else {
+            ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        }
 
         if (customUserAgent != null && !customUserAgent.trim().isEmpty()) {
             ws.setUserAgentString(customUserAgent.trim());
@@ -440,24 +531,46 @@ public class MainActivity extends Activity {
 
         webView.setDownloadListener(new DownloadListener() {
             @Override
-            public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
-                try {
-                    DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                    req.setMimeType(mimeType);
-                    if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
-                    String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
-                    req.setTitle(fileName);
-                    req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-                    DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-                    if (dm != null) {
-                        dm.enqueue(req);
-                        Toast.makeText(MainActivity.this, "Downloading " + fileName, Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                } catch (Throwable ignored) {
+            public void onDownloadStart(final String url, final String userAgent, final String contentDisposition, final String mimeType, long contentLength) {
+                if (url == null || url.trim().isEmpty()) {
+                    return;
                 }
-                openExternalIntent(url);
+                final String trimmed = url.trim();
+                final String resolvedName = sanitizeDownloadFileName(
+                        URLUtil.guessFileName(trimmed, contentDisposition, mimeType),
+                        mimeType
+                );
+                if (trimmed.startsWith("blob:")) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                        final String js = "window.__wfFetchBlobUrl && window.__wfFetchBlobUrl("
+                                + JSONObject.quote(trimmed) + ","
+                                + JSONObject.quote(resolvedName) + ","
+                                + JSONObject.quote(mimeType == null ? "" : mimeType) + ");";
+                        webView.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                webView.evaluateJavascript(js, null);
+                            }
+                        });
+                    }
+                    return;
+                }
+                if (trimmed.startsWith("data:")) {
+                    downloadExecutor.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            handleDataUrlDownload(trimmed, resolvedName, mimeType);
+                        }
+                    });
+                    return;
+                }
+                final String referer = webView != null ? webView.getUrl() : homeTargetUrl;
+                downloadExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        startHttpDownload(trimmed, userAgent, contentDisposition, mimeType, resolvedName, referer);
+                    }
+                });
             }
         });
 
@@ -502,10 +615,33 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
+                final String rawUrl = uri.toString();
                 String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.US);
+                if ("blob".equals(scheme)) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                        final String js = "window.__wfFetchBlobUrl && window.__wfFetchBlobUrl("
+                                + JSONObject.quote(rawUrl) + ",'download','');";
+                        view.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                view.evaluateJavascript(js, null);
+                            }
+                        });
+                    }
+                    return true;
+                }
+                if ("data".equals(scheme) && !rawUrl.startsWith("data:text/html")) {
+                    downloadExecutor.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            handleDataUrlDownload(rawUrl, "", "");
+                        }
+                    });
+                    return true;
+                }
                 if (!"http".equals(scheme) && !"https".equals(scheme) && !"file".equals(scheme)
                         && !"about".equals(scheme) && !"data".equals(scheme) && !"blob".equals(scheme)) {
-                    openExternalIntent(uri.toString());
+                    openExternalIntent(rawUrl);
                     return true;
                 }
                 if (openExternalLinks && ("http".equals(scheme) || "https".equals(scheme))) {
@@ -513,7 +649,7 @@ public class MainActivity extends Activity {
                     String homeHost = Uri.parse(homeTargetUrl).getHost();
                     if (targetHost != null && !VIRTUAL_HOST.equalsIgnoreCase(targetHost)
                             && (homeHost == null || !targetHost.equalsIgnoreCase(homeHost))) {
-                        openExternalIntent(uri.toString());
+                        openExternalIntent(rawUrl);
                         return true;
                     }
                 }
@@ -521,7 +657,17 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                injectDownloadInterceptorJs();
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
+                injectDownloadInterceptorJs();
+                if (pendingSharedText != null) {
+                    injectSharedPayloadToJs();
+                }
                 if (showProgressBar && loadingBar != null) {
                     loadingBar.setVisibility(View.GONE);
                 }
@@ -542,17 +688,25 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request != null && request.isForMainFrame() && "url".equalsIgnoreCase(sourceMode)) {
-                    dismissSplash();
-                    String safeHome = homeTargetUrl.replace("'", "\\'");
-                    String offlineHtml = "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1.0'>"
-                            + "<style>body{margin:0;background:#0C0A20;color:#F4F6FF;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center;padding:24px}"
-                            + ".box{max-width:340px;background:#1C1840;border:1px solid #5B3DF5;border-radius:22px;padding:28px}"
-                            + "button{margin-top:14px;width:100%;padding:14px;border:none;border-radius:14px;font-weight:700;font-size:15px;color:#0C0A20;background:linear-gradient(90deg,#5B3DF5,#00C6FF)}</style></head>"
-                            + "<body><div class='box'><h2>" + escapeHtml(appName) + "</h2>"
-                            + "<p style='color:#A8AED8'>تعذر تحميل الصفحة — تحقق من الاتصال بالإنترنت.<br>Unable to reach page.</p>"
-                            + "<button onclick=\"location.href='" + safeHome + "'\">إعادة المحاولة / Retry</button></div></body></html>";
-                    view.loadDataWithBaseURL(null, offlineHtml, "text/html", "utf-8", null);
+                if (request != null && request.isForMainFrame()) {
+                    String reqUrl = request.getUrl() != null ? request.getUrl().toString() : "";
+                    boolean isRemoteOrCustom = "url".equalsIgnoreCase(sourceMode) || !reqUrl.startsWith("https://" + VIRTUAL_HOST);
+                    if (isRemoteOrCustom) {
+                        dismissSplash();
+                        if (customOfflineHtml != null && !customOfflineHtml.trim().isEmpty()) {
+                            view.loadDataWithBaseURL(null, customOfflineHtml, "text/html", "utf-8", null);
+                            return;
+                        }
+                        String safeHome = homeTargetUrl.replace("'", "\\'");
+                        String offlineHtml = "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1.0'>"
+                                + "<style>body{margin:0;background:#0C0A20;color:#F4F6FF;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center;padding:24px}"
+                                + ".box{max-width:340px;background:#1C1840;border:1px solid #5B3DF5;border-radius:22px;padding:28px}"
+                                + "button{margin-top:14px;width:100%;padding:14px;border:none;border-radius:14px;font-weight:700;font-size:15px;color:#0C0A20;background:linear-gradient(90deg,#5B3DF5,#00C6FF)}</style></head>"
+                                + "<body><div class='box'><h2>" + escapeHtml(appName) + "</h2>"
+                                + "<p style='color:#A8AED8'>تعذر تحميل الصفحة — تحقق من الاتصال بالإنترنت.<br>Unable to reach page.</p>"
+                                + "<button onclick=\"location.href='" + safeHome + "'\">إعادة المحاولة / Retry</button></div></body></html>";
+                        view.loadDataWithBaseURL(null, offlineHtml, "text/html", "utf-8", null);
+                    }
                 }
             }
         });
@@ -672,7 +826,7 @@ public class MainActivity extends Activity {
         return ads;
     }
 
-    private FrameLayout buildLockOverlay(int bgInt, int accentInt, int themeInt) {
+    private FrameLayout buildLockOverlay(int bgInt, int accentInt, int themeInt, boolean hasPasswordLock) {
         final FrameLayout overlay = new FrameLayout(this);
         overlay.setBackgroundColor(bgInt);
         overlay.setClickable(true);
@@ -713,96 +867,283 @@ public class MainActivity extends Activity {
         card.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("أدخل كلمة المرور لفتح التطبيق\nEnter password to unlock");
+        subtitle.setText(hasPasswordLock
+                ? "أدخل كلمة المرور لفتح التطبيق\nEnter password to unlock"
+                : "تحقق بالبصمة لفتح التطبيق\nAuthenticate to unlock");
         subtitle.setTextColor(0xFFA8AED8);
         subtitle.setTextSize(12.5f);
         subtitle.setGravity(Gravity.CENTER);
         subtitle.setPadding(0, dpToPx(6), 0, dpToPx(16));
         card.addView(subtitle);
 
-        final EditText passField = new EditText(this);
-        passField.setHint("••••••");
-        passField.setHintTextColor(0xFF7D85B2);
-        passField.setTextColor(Color.WHITE);
-        passField.setTextSize(16f);
-        passField.setGravity(Gravity.CENTER);
-        passField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        passField.setTransformationMethod(PasswordTransformationMethod.getInstance());
-        GradientDrawable inputBg = new GradientDrawable();
-        inputBg.setColor(0xFF0C0A20);
-        inputBg.setCornerRadius(dpToPx(12));
-        inputBg.setStroke(dpToPx(1), accentInt);
-        passField.setBackground(inputBg);
-        passField.setPadding(dpToPx(14), dpToPx(12), dpToPx(14), dpToPx(12));
-        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        inputLp.bottomMargin = dpToPx(10);
-        card.addView(passField, inputLp);
-
         final TextView errorView = new TextView(this);
         errorView.setTextColor(0xFFFF5C7C);
         errorView.setTextSize(12f);
         errorView.setGravity(Gravity.CENTER);
         errorView.setVisibility(View.GONE);
-        card.addView(errorView);
 
-        final boolean[] shown = new boolean[]{false};
-        TextView toggleBtn = new TextView(this);
-        toggleBtn.setText("👁 إظهار / إخفاء");
-        toggleBtn.setTextColor(accentInt);
-        toggleBtn.setTextSize(12f);
-        toggleBtn.setPadding(dpToPx(8), dpToPx(4), dpToPx(8), dpToPx(12));
-        toggleBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                shown[0] = !shown[0];
-                passField.setTransformationMethod(shown[0]
-                        ? HideReturnsTransformationMethod.getInstance()
-                        : PasswordTransformationMethod.getInstance());
-                passField.setSelection(passField.getText().length());
-            }
-        });
-        card.addView(toggleBtn);
+        if (hasPasswordLock) {
+            final EditText passField = new EditText(this);
+            passField.setHint("••••••");
+            passField.setHintTextColor(0xFF7D85B2);
+            passField.setTextColor(Color.WHITE);
+            passField.setTextSize(16f);
+            passField.setGravity(Gravity.CENTER);
+            passField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            passField.setTransformationMethod(PasswordTransformationMethod.getInstance());
+            GradientDrawable inputBg = new GradientDrawable();
+            inputBg.setColor(0xFF0C0A20);
+            inputBg.setCornerRadius(dpToPx(12));
+            inputBg.setStroke(dpToPx(1), accentInt);
+            passField.setBackground(inputBg);
+            passField.setPadding(dpToPx(14), dpToPx(12), dpToPx(14), dpToPx(12));
+            LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            inputLp.bottomMargin = dpToPx(10);
+            card.addView(passField, inputLp);
+            card.addView(errorView);
 
-        Button unlockBtn = new Button(this);
-        unlockBtn.setText("فتح التطبيق / Unlock");
-        unlockBtn.setTextColor(0xFF0C0A20);
-        unlockBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable btnBg = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{accentInt, 0xFF34E0A1}
-        );
-        btnBg.setCornerRadius(dpToPx(14));
-        unlockBtn.setBackground(btnBg);
-        unlockBtn.setPadding(dpToPx(18), dpToPx(12), dpToPx(18), dpToPx(12));
-        unlockBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                String entered = passField.getText() != null ? passField.getText().toString() : "";
-                if (entered.equals(appLockPassword)) {
-                    isAppUnlocked = true;
-                    overlay.animate().alpha(0f).setDuration(220L).withEndAction(new Runnable() {
-                        @Override
-                        public void run() {
-                            overlay.setVisibility(View.GONE);
-                        }
-                    }).start();
-                } else {
-                    errorView.setText("كلمة المرور غير صحيحة • Incorrect password");
-                    errorView.setVisibility(View.VISIBLE);
+            final boolean[] shown = new boolean[]{false};
+            TextView toggleBtn = new TextView(this);
+            toggleBtn.setText("👁 إظهار / إخفاء");
+            toggleBtn.setTextColor(accentInt);
+            toggleBtn.setTextSize(12f);
+            toggleBtn.setPadding(dpToPx(8), dpToPx(4), dpToPx(8), dpToPx(12));
+            toggleBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    shown[0] = !shown[0];
+                    passField.setTransformationMethod(shown[0]
+                            ? HideReturnsTransformationMethod.getInstance()
+                            : PasswordTransformationMethod.getInstance());
+                    passField.setSelection(passField.getText().length());
                 }
-            }
-        });
-        card.addView(unlockBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+            });
+            card.addView(toggleBtn);
+
+            Button unlockBtn = new Button(this);
+            unlockBtn.setText("فتح التطبيق / Unlock");
+            unlockBtn.setTextColor(0xFF0C0A20);
+            unlockBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            GradientDrawable btnBg = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{accentInt, 0xFF34E0A1}
+            );
+            btnBg.setCornerRadius(dpToPx(14));
+            unlockBtn.setBackground(btnBg);
+            unlockBtn.setPadding(dpToPx(18), dpToPx(12), dpToPx(18), dpToPx(12));
+            unlockBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    String entered = passField.getText() != null ? passField.getText().toString() : "";
+                    if (entered.equals(appLockPassword)) {
+                        unlockLockOverlay();
+                    } else {
+                        errorView.setText("كلمة المرور غير صحيحة • Incorrect password");
+                        errorView.setVisibility(View.VISIBLE);
+                    }
+                }
+            });
+            card.addView(unlockBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+        } else {
+            card.addView(errorView);
+        }
+
+        if (biometricLockEnabled) {
+            Button bioBtn = new Button(this);
+            bioBtn.setText("🔓 فتح بالبصمة / Biometric");
+            bioBtn.setTextColor(Color.WHITE);
+            bioBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            GradientDrawable bioBg = new GradientDrawable();
+            bioBg.setColor(0xFF2B2558);
+            bioBg.setCornerRadius(dpToPx(14));
+            bioBg.setStroke(dpToPx(1), accentInt);
+            bioBtn.setBackground(bioBg);
+            bioBtn.setPadding(dpToPx(18), dpToPx(12), dpToPx(18), dpToPx(12));
+            LinearLayout.LayoutParams bioLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            bioLp.topMargin = dpToPx(10);
+            bioBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    triggerBiometricPrompt(errorView);
+                }
+            });
+            card.addView(bioBtn, bioLp);
+        }
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
                 dpToPx(310), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
         );
         overlay.addView(card, cardLp);
         return overlay;
+    }
+
+    private void unlockLockOverlay() {
+        isAppUnlocked = true;
+        if (lockOverlay != null) {
+            lockOverlay.animate().alpha(0f).setDuration(220L).withEndAction(new Runnable() {
+                @Override
+                public void run() {
+                    if (lockOverlay != null) {
+                        lockOverlay.setVisibility(View.GONE);
+                    }
+                }
+            }).start();
+        }
+    }
+
+    private void triggerBiometricPrompt(final TextView errorView) {
+        if (Build.VERSION.SDK_INT < 28) {
+            if (appLockPassword == null || appLockPassword.trim().isEmpty()) {
+                unlockLockOverlay();
+            }
+            return;
+        }
+        try {
+            BiometricPrompt.Builder builder = new BiometricPrompt.Builder(this)
+                    .setTitle(appName)
+                    .setSubtitle("التحقق بالبصمة / Biometric Unlock")
+                    .setNegativeButton("إلغاء / Cancel", getMainExecutor(), new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            if (errorView != null) {
+                                errorView.setText("تم إلغاء التحقق الحيوي");
+                                errorView.setVisibility(View.VISIBLE);
+                            }
+                        }
+                    });
+            BiometricPrompt prompt = builder.build();
+            prompt.authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                @Override
+                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { unlockLockOverlay(); }
+                    });
+                }
+
+                @Override
+                public void onAuthenticationError(int errorCode, final CharSequence errString) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (errorView != null) {
+                                errorView.setText(String.valueOf(errString));
+                                errorView.setVisibility(View.VISIBLE);
+                            }
+                        }
+                    });
+                }
+
+                @Override
+                public void onAuthenticationFailed() {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (errorView != null) {
+                                errorView.setText("لم تتطابق البصمة، حاول مرة أخرى");
+                                errorView.setVisibility(View.VISIBLE);
+                            }
+                        }
+                    });
+                }
+            });
+        } catch (Throwable err) {
+            if (appLockPassword == null || appLockPassword.trim().isEmpty()) {
+                unlockLockOverlay();
+            } else if (errorView != null) {
+                errorView.setText("Biometric unavailable: " + err.getMessage());
+                errorView.setVisibility(View.VISIBLE);
+            }
+        }
+    }
+
+    private void captureShareTargetIntent(Intent intent) {
+        if (!shareTargetEnabled || intent == null) return;
+        if (Intent.ACTION_SEND.equals(intent.getAction()) && "text/plain".equals(intent.getType())) {
+            String txt = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (txt != null && !txt.trim().isEmpty()) {
+                pendingSharedText = txt;
+                pendingSharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+            }
+        }
+    }
+
+    private void injectSharedPayloadToJs() {
+        if (webView == null || pendingSharedText == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("text", pendingSharedText);
+            payload.put("subject", pendingSharedSubject == null ? "" : pendingSharedSubject);
+            String js = "window.__wfSharedPayload=" + payload.toString() + ";"
+                    + "try{window.dispatchEvent(new CustomEvent('webforge-share',{detail:window.__wfSharedPayload}));}catch(e){}";
+            webView.evaluateJavascript(js, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean isNetworkAvailable() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network n = cm.getActiveNetwork();
+                if (n == null) return false;
+                NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                return nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            } else {
+                NetworkInfo ni = cm.getActiveNetworkInfo();
+                return ni != null && ni.isConnected();
+            }
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    private void printCurrentPageToPdf() {
+        if (webView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return;
+        try {
+            PrintManager pm = (PrintManager) getSystemService(PRINT_SERVICE);
+            if (pm != null) {
+                String jobName = (appName != null && !appName.trim().isEmpty()) ? appName : "WebForge Document";
+                PrintDocumentAdapter adapter = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+                        ? webView.createPrintDocumentAdapter(jobName)
+                        : webView.createPrintDocumentAdapter();
+                pm.print(jobName, adapter, new PrintAttributes.Builder().build());
+            }
+        } catch (Throwable err) {
+            Toast.makeText(this, "Print error: " + err.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showLocalNotificationInternal(String title, String body) {
+        if (!localNotificationsEnabled) return;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String channelId = "webforge_alerts";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        channelId,
+                        appName,
+                        NotificationManager.IMPORTANCE_DEFAULT
+                );
+                nm.createNotificationChannel(ch);
+            }
+            Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(this, channelId)
+                    : new Notification.Builder(this);
+            nb.setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle((title == null || title.trim().isEmpty()) ? appName : title)
+                    .setContentText(body == null ? "" : body)
+                    .setAutoCancel(true);
+            nm.notify((int) (System.currentTimeMillis() & 0x7FFF), nb.build());
+        } catch (Throwable ignored) {
+        }
     }
 
     private LinearLayout buildBottomNavBar(int navBgInt, int accentInt, int themeInt) {
@@ -837,12 +1178,18 @@ public class MainActivity extends Activity {
                 }
             }
         }));
-        bar.addView(makeNavTab("ℹ حول", themeInt, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showAboutDialog();
-            }
-        }));
+        if (printPdfEnabled) {
+            bar.addView(makeNavTab("🖨 PDF", accentInt, new View.OnClickListener() {
+                @Override public void onClick(View v) { printCurrentPageToPdf(); }
+            }));
+        } else {
+            bar.addView(makeNavTab("ℹ حول", themeInt, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showAboutDialog();
+                }
+            }));
+        }
         return bar;
     }
 
@@ -1072,6 +1419,11 @@ public class MainActivity extends Activity {
                 applyFullscreenInternal(isFullscreen);
             }
         }));
+        if (printPdfEnabled) {
+            bar.addView(makeBarBtn("🖨", accentInt, new View.OnClickListener() {
+                @Override public void onClick(View v) { printCurrentPageToPdf(); }
+            }));
+        }
         return bar;
     }
 
@@ -1182,12 +1534,14 @@ public class MainActivity extends Activity {
     private void requestMissingManifestPermissions() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         java.util.ArrayList<String> needed = new java.util.ArrayList<>();
-        String[] candidates = new String[]{
-                Manifest.permission.CAMERA,
-                Manifest.permission.RECORD_AUDIO,
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                "android.permission.POST_NOTIFICATIONS"
-        };
+        java.util.ArrayList<String> candidates = new java.util.ArrayList<>();
+        candidates.add(Manifest.permission.CAMERA);
+        candidates.add(Manifest.permission.RECORD_AUDIO);
+        candidates.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        candidates.add("android.permission.POST_NOTIFICATIONS");
+        if (Build.VERSION.SDK_INT <= 28) {
+            candidates.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        }
         try {
             String[] declared = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_PERMISSIONS).requestedPermissions;
             if (declared == null) return;
@@ -1365,5 +1719,724 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void saveChunk(final String id, final String fileName, final String mimeType, final String base64Part, final boolean isLast) {
+            downloadExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    handleSaveChunk(id, fileName, mimeType, base64Part, isLast);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void saveDataUrl(final String dataUrl, final String fileName, final String mimeType) {
+            downloadExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    handleDataUrlDownload(dataUrl, fileName, mimeType);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void saveBase64(final String fileName, final String mimeType, final String base64) {
+            downloadExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (fileName != null && fileName.startsWith("data:")) {
+                        handleDataUrlDownload(fileName, mimeType, base64);
+                    } else {
+                        handleDataUrlDownload(base64, fileName, mimeType);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void saveText(final String fileName, final String mimeType, final String text) {
+            downloadExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        byte[] bytes = (text == null ? "" : text).getBytes(StandardCharsets.UTF_8);
+                        String mime = (mimeType == null || mimeType.trim().isEmpty()) ? "text/plain" : mimeType.trim();
+                        saveStreamToDownloads(new ByteArrayInputStream(bytes), fileName, mime);
+                    } catch (Throwable err) {
+                        notifyDownloadError(err);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void downloadUrl(final String url, final String fileName, final String mimeType, final String userAgent) {
+            downloadExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    startHttpDownload(url, userAgent, null, mimeType, fileName, null);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void printPage() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { printCurrentPageToPdf(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void showNotification(final String title, final String body) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { showLocalNotificationInternal(title, body); }
+            });
+        }
+
+        @JavascriptInterface
+        public String getSharedText() {
+            return pendingSharedText == null ? "" : pendingSharedText;
+        }
+    }
+
+    private LinearLayout buildDownloadBanner(int accentInt) {
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF21C1840);
+        bg.setCornerRadius(dpToPx(16));
+        bg.setStroke(dpToPx(1), accentInt);
+        banner.setBackground(bg);
+        banner.setPadding(dpToPx(12), dpToPx(8), dpToPx(8), dpToPx(8));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            banner.setElevation(dpToPx(8));
+        }
+
+        downloadBannerText = new TextView(this);
+        downloadBannerText.setTextColor(Color.WHITE);
+        downloadBannerText.setTextSize(13f);
+        downloadBannerText.setTypeface(Typeface.DEFAULT_BOLD);
+        downloadBannerText.setMaxLines(2);
+        downloadBannerText.setEllipsize(TextUtils.TruncateAt.END);
+        banner.addView(downloadBannerText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+
+        downloadOpenButton = new Button(this);
+        downloadOpenButton.setText("فتح");
+        downloadOpenButton.setTextColor(0xFF0C0A20);
+        downloadOpenButton.setTypeface(Typeface.DEFAULT_BOLD);
+        downloadOpenButton.setTextSize(12.5f);
+        downloadOpenButton.setAllCaps(false);
+        GradientDrawable btnBg = new GradientDrawable();
+        btnBg.setColor(accentInt);
+        btnBg.setCornerRadius(dpToPx(10));
+        downloadOpenButton.setBackground(btnBg);
+        downloadOpenButton.setMinWidth(dpToPx(56));
+        downloadOpenButton.setMinHeight(dpToPx(48));
+        downloadOpenButton.setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(6));
+        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        openLp.leftMargin = dpToPx(8);
+        openLp.rightMargin = dpToPx(4);
+        banner.addView(downloadOpenButton, openLp);
+
+        TextView closeBtn = new TextView(this);
+        closeBtn.setText("✕");
+        closeBtn.setTextColor(0xFFA8AED8);
+        closeBtn.setTextSize(16f);
+        closeBtn.setGravity(Gravity.CENTER);
+        closeBtn.setMinWidth(dpToPx(48));
+        closeBtn.setMinHeight(dpToPx(48));
+        closeBtn.setContentDescription("إغلاق");
+        closeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                banner.setVisibility(View.GONE);
+            }
+        });
+        banner.addView(closeBtn);
+        return banner;
+    }
+
+    private void injectDownloadInterceptorJs() {
+        if (webView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return;
+        final String js = "(function(){"
+                + "if(window.__wfDownloadHooked)return;"
+                + "window.__wfDownloadHooked=true;"
+                + "var blobStore=new Map();"
+                + "var origCreate=URL.createObjectURL;"
+                + "var origRevoke=URL.revokeObjectURL;"
+                + "URL.createObjectURL=function(obj){"
+                + "  var u=origCreate.call(URL,obj);"
+                + "  try{if(obj&&(obj instanceof Blob||typeof obj.slice==='function')){blobStore.set(u,obj);}}catch(e){}"
+                + "  return u;"
+                + "};"
+                + "URL.revokeObjectURL=function(u){"
+                + "  setTimeout(function(){try{blobStore.delete(u);origRevoke.call(URL,u);}catch(e){}},15000);"
+                + "};"
+                + "function sendBlob(blob,name,mime){"
+                + "  if(!window.WebForgeNative)return;"
+                + "  var finalMime=mime||blob.type||'application/octet-stream';"
+                + "  var finalName=(name&&String(name).trim())?String(name).trim():'download';"
+                + "  var id='dl_'+Date.now()+'_'+Math.random().toString(36).slice(2,8);"
+                + "  var size=blob.size||0;"
+                + "  if(size===0){window.WebForgeNative.saveChunk(id,finalName,finalMime,'',true);return;}"
+                + "  var chunk=524288;"
+                + "  var offset=0;"
+                + "  function next(){"
+                + "    var end=Math.min(offset+chunk,size);"
+                + "    var slice=blob.slice(offset,end);"
+                + "    var reader=new FileReader();"
+                + "    reader.onloadend=function(){"
+                + "      var res=reader.result||'';"
+                + "      var comma=res.indexOf(',');"
+                + "      var b64=comma>=0?res.slice(comma+1):res;"
+                + "      var isLast=end>=size;"
+                + "      window.WebForgeNative.saveChunk(id,finalName,finalMime,b64,isLast);"
+                + "      offset=end;"
+                + "      if(!isLast){next();}"
+                + "    };"
+                + "    reader.readAsDataURL(slice);"
+                + "  }"
+                + "  next();"
+                + "}"
+                + "window.__wfFetchBlobUrl=function(blobUrl,name,mime){"
+                + "  try{"
+                + "    var stored=blobStore.get(blobUrl);"
+                + "    if(stored){sendBlob(stored,name,mime);return true;}"
+                + "    fetch(blobUrl).then(function(r){return r.blob();}).then(function(b){sendBlob(b,name,mime);}).catch(function(){});"
+                + "    return true;"
+                + "  }catch(e){return false;}"
+                + "};"
+                + "function handleUrl(href,dlName,typeHint){"
+                + "  if(!href||!window.WebForgeNative)return false;"
+                + "  if(href.indexOf('blob:')===0){return window.__wfFetchBlobUrl(href,dlName||'download',typeHint||'');}"
+                + "  if(href.indexOf('data:')===0){window.WebForgeNative.saveDataUrl(href,dlName||'download',typeHint||'');return true;}"
+                + "  if(dlName!==null&&(href.indexOf('http://')===0||href.indexOf('https://')===0)){"
+                + "    window.WebForgeNative.downloadUrl(href,dlName||'',typeHint||'',navigator.userAgent||'');"
+                + "    return true;"
+                + "  }"
+                + "  return false;"
+                + "}"
+                + "document.addEventListener('click',function(e){"
+                + "  var t=e.target;"
+                + "  var a=t&&t.closest?t.closest('a[href]'):null;"
+                + "  if(!a)return;"
+                + "  var raw=a.getAttribute('href')||'';"
+                + "  var href=a.href||raw;"
+                + "  var hasDl=a.hasAttribute('download');"
+                + "  var dlName=hasDl?(a.getAttribute('download')||''):null;"
+                + "  if(hasDl||href.indexOf('blob:')===0||href.indexOf('data:')===0){"
+                + "    if(handleUrl(href,dlName,a.getAttribute('type')||'')){e.preventDefault();e.stopPropagation();}"
+                + "  }"
+                + "},true);"
+                + "var origAnchorClick=HTMLAnchorElement.prototype.click;"
+                + "HTMLAnchorElement.prototype.click=function(){"
+                + "  try{"
+                + "    var href=this.href||this.getAttribute('href')||'';"
+                + "    var hasDl=this.hasAttribute('download');"
+                + "    var dlName=hasDl?(this.getAttribute('download')||''):null;"
+                + "    if(hasDl||href.indexOf('blob:')===0||href.indexOf('data:')===0){"
+                + "      if(handleUrl(href,dlName,this.getAttribute('type')||''))return;"
+                + "    }"
+                + "  }catch(e){}"
+                + "  return origAnchorClick.apply(this,arguments);"
+                + "};"
+                + "var origOpen=window.open;"
+                + "window.open=function(u){"
+                + "  try{"
+                + "    if(typeof u==='string'&&(u.indexOf('blob:')===0||u.indexOf('data:')===0)){"
+                + "      handleUrl(u,'download','');return null;"
+                + "    }"
+                + "  }catch(e){}"
+                + "  return origOpen.apply(window,arguments);"
+                + "};"
+                + "})();";
+        try {
+            webView.evaluateJavascript(js, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void handleSaveChunk(String id, String fileName, String mimeType, String base64Part, boolean isLast) {
+        File partFile = null;
+        try {
+            String safeId = (id == null ? "dl" : id).replaceAll("[^A-Za-z0-9_-]", "_");
+            if (safeId.isEmpty()) safeId = "dl";
+            File chunkDir = new File(getCacheDir(), "wf_dl_chunks");
+            if (!chunkDir.exists()) chunkDir.mkdirs();
+            partFile = new File(chunkDir, safeId + ".part");
+
+            if (base64Part != null && !base64Part.isEmpty()) {
+                byte[] decoded = Base64.decode(base64Part, Base64.DEFAULT);
+                try (FileOutputStream fos = new FileOutputStream(partFile, true)) {
+                    fos.write(decoded);
+                }
+            } else if (!partFile.exists()) {
+                try (FileOutputStream fos = new FileOutputStream(partFile, false)) {
+                    // Create empty placeholder for zero-byte download
+                }
+            }
+
+            if (isLast) {
+                try (FileInputStream fis = new FileInputStream(partFile)) {
+                    saveStreamToDownloads(fis, fileName, mimeType);
+                } finally {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                }
+            }
+        } catch (Throwable err) {
+            if (partFile != null) {
+                //noinspection ResultOfMethodCallIgnored
+                partFile.delete();
+            }
+            notifyDownloadError(err);
+        }
+    }
+
+    private void handleDataUrlDownload(String dataUrlOrBase64, String fileName, String mimeType) {
+        try {
+            if (dataUrlOrBase64 == null || dataUrlOrBase64.trim().isEmpty()) {
+                throw new IllegalArgumentException("Empty data");
+            }
+            String raw = dataUrlOrBase64.trim();
+            String resolvedMime = (mimeType == null) ? "" : mimeType.trim();
+            byte[] bytes;
+
+            if (raw.startsWith("data:")) {
+                int comma = raw.indexOf(',');
+                if (comma < 0) {
+                    throw new IllegalArgumentException("Malformed data URL");
+                }
+                String meta = raw.substring(5, comma);
+                String payload = raw.substring(comma + 1);
+                boolean isBase64 = meta.contains(";base64");
+                String metaMime = meta.split(";")[0].trim();
+                if (resolvedMime.isEmpty() && !metaMime.isEmpty()) {
+                    resolvedMime = metaMime;
+                }
+                if (isBase64) {
+                    bytes = Base64.decode(payload, Base64.DEFAULT);
+                } else {
+                    String decodedText = URLDecoder.decode(payload, "UTF-8");
+                    bytes = decodedText.getBytes(StandardCharsets.UTF_8);
+                }
+            } else {
+                bytes = Base64.decode(raw, Base64.DEFAULT);
+            }
+
+            saveStreamToDownloads(new ByteArrayInputStream(bytes), fileName, resolvedMime);
+        } catch (Throwable err) {
+            notifyDownloadError(err);
+        }
+    }
+
+    private void startHttpDownload(
+            String urlStr,
+            String userAgent,
+            String contentDisposition,
+            String mimeType,
+            String suggestedName,
+            String referer
+    ) {
+        String initialName = sanitizeDownloadFileName(
+                (suggestedName != null && !suggestedName.trim().isEmpty())
+                        ? suggestedName
+                        : URLUtil.guessFileName(urlStr, contentDisposition, mimeType),
+                mimeType
+        );
+        String cookie = null;
+        try {
+            cookie = CookieManager.getInstance().getCookie(urlStr);
+        } catch (Throwable ignored) {
+        }
+
+        // First try system DownloadManager and verify it doesn't immediately reject or fail
+        DownloadManager dm = null;
+        long dmId = -1L;
+        try {
+            dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            if (dm != null) {
+                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(urlStr));
+                if (mimeType != null && !mimeType.trim().isEmpty()) {
+                    req.setMimeType(mimeType.trim());
+                }
+                if (userAgent != null && !userAgent.trim().isEmpty()) {
+                    req.addRequestHeader("User-Agent", userAgent.trim());
+                }
+                if (cookie != null && !cookie.isEmpty()) {
+                    req.addRequestHeader("Cookie", cookie);
+                }
+                if (referer != null && !referer.isEmpty()) {
+                    req.addRequestHeader("Referer", referer);
+                }
+                req.setTitle(initialName);
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, initialName);
+                dmId = dm.enqueue(req);
+
+                // Poll briefly to catch immediate failures or fast completions
+                for (int attempt = 0; attempt < 6; attempt++) {
+                    Thread.sleep(250L);
+                    DownloadManager.Query q = new DownloadManager.Query().setFilterById(dmId);
+                    Cursor c = dm.query(q);
+                    if (c != null) {
+                        try {
+                            if (c.moveToFirst()) {
+                                int statusIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                                int status = statusIdx >= 0 ? c.getInt(statusIdx) : -1;
+                                if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                    Uri fileUri = null;
+                                    try {
+                                        fileUri = dm.getUriForDownloadedFile(dmId);
+                                    } catch (Throwable ignored) {
+                                    }
+                                    notifyDownloadSuccess(initialName, mimeType, fileUri);
+                                    return;
+                                } else if (status == DownloadManager.STATUS_FAILED) {
+                                    try {
+                                        dm.remove(dmId);
+                                    } catch (Throwable ignored) {
+                                    }
+                                    dmId = -1L;
+                                    break;
+                                }
+                            }
+                        } finally {
+                            c.close();
+                        }
+                    }
+                }
+                if (dmId >= 0L) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this, "جارٍ التنزيل: " + initialName, Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+            if (dm != null && dmId >= 0L) {
+                try {
+                    dm.remove(dmId);
+                } catch (Throwable ignored2) {
+                }
+            }
+        }
+
+        // Fallback: direct HttpURLConnection download with cookies/headers/redirects -> MediaStore/Downloads
+        downloadViaHttpUrlConnection(urlStr, userAgent, cookie, referer, contentDisposition, mimeType, initialName);
+    }
+
+    private void downloadViaHttpUrlConnection(
+            String urlStr,
+            String userAgent,
+            String cookie,
+            String referer,
+            String contentDisposition,
+            String mimeType,
+            String fallbackName
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            String currentUrl = urlStr;
+            for (int hop = 0; hop < 5; hop++) {
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                if (userAgent != null && !userAgent.trim().isEmpty()) {
+                    conn.setRequestProperty("User-Agent", userAgent.trim());
+                }
+                if (cookie != null && !cookie.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookie);
+                }
+                if (referer != null && !referer.isEmpty()) {
+                    conn.setRequestProperty("Referer", referer);
+                }
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307
+                        || code == 308) {
+                    String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (location == null || location.trim().isEmpty()) {
+                        break;
+                    }
+                    currentUrl = new URL(url, location).toString();
+                    continue;
+                }
+                break;
+            }
+            if (conn == null) {
+                throw new IllegalStateException("Connection failed");
+            }
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 400) {
+                throw new IllegalStateException("HTTP " + status);
+            }
+            String respDisposition = conn.getHeaderField("Content-Disposition");
+            String respMime = conn.getContentType();
+            if (respMime != null && respMime.contains(";")) {
+                respMime = respMime.substring(0, respMime.indexOf(';')).trim();
+            }
+            String finalMime = (respMime != null && !respMime.isEmpty()) ? respMime : mimeType;
+            String headerFileName = (respDisposition != null && !respDisposition.isEmpty())
+                    ? URLUtil.guessFileName(currentUrl, respDisposition, finalMime)
+                    : URLUtil.guessFileName(currentUrl, contentDisposition, finalMime);
+            String chosenName = (fallbackName != null && !fallbackName.isEmpty() && !"download".equals(fallbackName))
+                    ? fallbackName
+                    : headerFileName;
+
+            try (InputStream is = new BufferedInputStream(conn.getInputStream())) {
+                saveStreamToDownloads(is, chosenName, finalMime);
+            }
+        } catch (Throwable err) {
+            notifyDownloadError(err);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private void saveStreamToDownloads(InputStream in, String rawFileName, String rawMimeType) throws Exception {
+        String resolvedMime = normalizeMimeType(rawMimeType, rawFileName);
+        String finalName = sanitizeDownloadFileName(rawFileName, resolvedMime);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, finalName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (itemUri == null) {
+                throw new IllegalStateException("MediaStore insert failed");
+            }
+            try {
+                try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                    if (out == null) {
+                        throw new IllegalStateException("Cannot open MediaStore stream");
+                    }
+                    copyStream(in, out);
+                }
+                ContentValues doneValues = new ContentValues();
+                doneValues.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(itemUri, doneValues, null, null);
+                notifyDownloadSuccess(finalName, resolvedMime, itemUri);
+            } catch (Throwable err) {
+                try {
+                    resolver.delete(itemUri, null, null);
+                } catch (Throwable ignored) {
+                }
+                throw err instanceof Exception ? (Exception) err : new RuntimeException(err);
+            }
+        } else {
+            File dir = null;
+            try {
+                File pub = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (pub != null && (pub.exists() || pub.mkdirs()) && pub.canWrite()) {
+                    dir = pub;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (dir == null) {
+                dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (dir != null && !dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+            }
+            if (dir == null) {
+                dir = new File(getFilesDir(), "downloads");
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+            }
+
+            File destFile = uniqueTargetFile(dir, finalName);
+            try (FileOutputStream fos = new FileOutputStream(destFile)) {
+                copyStream(in, fos);
+                fos.flush();
+            }
+
+            final AtomicReference<Uri> scannedUriRef = new AtomicReference<>(null);
+            final CountDownLatch scanLatch = new CountDownLatch(1);
+            try {
+                MediaScannerConnection.scanFile(
+                        this,
+                        new String[]{destFile.getAbsolutePath()},
+                        new String[]{resolvedMime},
+                        new MediaScannerConnection.OnScanCompletedListener() {
+                            @Override
+                            public void onScanCompleted(String path, Uri uri) {
+                                scannedUriRef.set(uri);
+                                scanLatch.countDown();
+                            }
+                        }
+                );
+                scanLatch.await(1500L, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) {
+            }
+            Uri safeUri = scannedUriRef.get();
+            if (safeUri == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                safeUri = Uri.fromFile(destFile);
+            }
+            notifyDownloadSuccess(destFile.getName(), resolvedMime, safeUri);
+        }
+    }
+
+    private void copyStream(InputStream in, OutputStream out) throws Exception {
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        out.flush();
+    }
+
+    private File uniqueTargetFile(File dir, String fileName) {
+        File candidate = new File(dir, fileName);
+        if (!candidate.exists()) return candidate;
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String ext = dot > 0 ? fileName.substring(dot) : "";
+        for (int i = 1; i < 1000; i++) {
+            File next = new File(dir, base + " (" + i + ")" + ext);
+            if (!next.exists()) return next;
+        }
+        return new File(dir, base + "_" + System.currentTimeMillis() + ext);
+    }
+
+    private String normalizeMimeType(String mimeType, String fileName) {
+        if (mimeType != null && !mimeType.trim().isEmpty()
+                && !"application/octet-stream".equalsIgnoreCase(mimeType.trim())) {
+            return mimeType.trim();
+        }
+        if (fileName != null) {
+            String lower = fileName.toLowerCase(Locale.US);
+            int dot = lower.lastIndexOf('.');
+            if (dot >= 0 && dot < lower.length() - 1) {
+                String ext = lower.substring(dot + 1);
+                String guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                if (guessed != null && !guessed.isEmpty()) {
+                    return guessed;
+                }
+            }
+        }
+        return "application/octet-stream";
+    }
+
+    private String sanitizeDownloadFileName(String rawName, String mimeType) {
+        String name = rawName == null ? "" : rawName.trim();
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0 && slash < name.length() - 1) {
+            name = name.substring(slash + 1);
+        }
+        name = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]+", "_").trim();
+        while (name.startsWith(".")) {
+            name = name.substring(1).trim();
+        }
+        if (name.isEmpty()) {
+            name = "file_" + System.currentTimeMillis();
+        }
+        if (!name.contains(".") || name.endsWith(".")) {
+            if (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+            String ext = null;
+            if (mimeType != null && !mimeType.trim().isEmpty()) {
+                String cleanMime = mimeType.trim().toLowerCase(Locale.US);
+                if (cleanMime.contains(";")) cleanMime = cleanMime.substring(0, cleanMime.indexOf(';')).trim();
+                ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(cleanMime);
+                if (ext == null) {
+                    if ("application/json".equals(cleanMime)) ext = "json";
+                    else if ("text/csv".equals(cleanMime)) ext = "csv";
+                    else if ("application/pdf".equals(cleanMime)) ext = "pdf";
+                    else if ("image/svg+xml".equals(cleanMime)) ext = "svg";
+                }
+            }
+            if (ext != null && !ext.isEmpty()) {
+                name = name + "." + ext;
+            }
+        }
+        return name;
+    }
+
+    private void notifyDownloadSuccess(final String fileName, final String mimeType, final Uri uri) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                String msg = "تم الحفظ في التنزيلات: " + fileName;
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                if (downloadBanner != null && downloadBannerText != null && downloadOpenButton != null) {
+                    downloadBannerText.setText(msg);
+                    downloadOpenButton.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            openDownloadedUri(uri, mimeType);
+                        }
+                    });
+                    downloadBanner.setVisibility(View.VISIBLE);
+                    handler.removeCallbacks(hideDownloadBannerRunnable);
+                    handler.postDelayed(hideDownloadBannerRunnable, 12000L);
+                }
+            }
+        });
+    }
+
+    private void notifyDownloadError(final Throwable err) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                String detail = err != null && err.getMessage() != null ? err.getMessage() : "خطأ غير متوقع";
+                Toast.makeText(MainActivity.this, "تعذر تنزيل الملف: " + detail, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void openDownloadedUri(Uri uri, String mimeType) {
+        try {
+            if (uri != null && ("content".equalsIgnoreCase(uri.getScheme())
+                    || Build.VERSION.SDK_INT < Build.VERSION_CODES.N)) {
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? "*/*" : mimeType.trim();
+                viewIntent.setDataAndType(uri, safeMime);
+                viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(Intent.createChooser(viewIntent, "فتح الملف"));
+                return;
+            }
+            Intent downloadsIntent = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
+            downloadsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(downloadsIntent);
+        } catch (Throwable err) {
+            try {
+                Intent downloadsIntent = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
+                downloadsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(downloadsIntent);
+            } catch (Throwable ignored) {
+                Toast.makeText(this, "تم حفظ الملف داخل مجلد التنزيلات.", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(hideDownloadBannerRunnable);
+        try {
+            downloadExecutor.shutdownNow();
+        } catch (Throwable ignored) {
+        }
+        super.onDestroy();
     }
 }

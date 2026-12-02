@@ -386,11 +386,7 @@ object AssetAndStoreGenerator {
                       path: $targetSlug.ipa
         """.trimIndent().toByteArray(Charsets.UTF_8)
 
-        files["www/index.html"] = com.example.domain.apk.OnDeviceApkBuilder.injectIosRuntimeShellHtml(
-            html.ifBlank { HtmlToolkit.defaultStarterHtml(isArabic = true) },
-            safeName,
-            config,
-        ).toByteArray(Charsets.UTF_8)
+        files["www/index.html"] = prepareIosCapacitorEntryHtml(safeName, html, config).toByteArray(Charsets.UTF_8)
         val iconBytes = ZipArchiveManager.resolveIconPngBytes(context, config.customIconBase64)
         files["www/favicon.png"] = ZipArchiveManager.resizePng(iconBytes, 64)
         files["ios_native/AppIcon-1024.png"] = ZipArchiveManager.resizePng(iconBytes, 1024)
@@ -407,6 +403,16 @@ object AssetAndStoreGenerator {
         return ZipArchiveManager.zipFileMap(files)
     }
 
+    fun prepareIosCapacitorEntryHtml(
+        projectName: String,
+        html: String,
+        config: AppExportConfig,
+    ): String {
+        val safeName = config.appName.ifBlank { projectName }.trim().ifBlank { "WebForge App" }
+        require(html.isNotBlank()) { "لا يمكن تصدير مشروع iOS فارغ بدون كود HTML." }
+        return com.example.domain.apk.OnDeviceApkBuilder.injectIosRuntimeShellHtml(html, safeName, config)
+    }
+
     fun buildElectronDesktopZip(
         context: Context,
         projectName: String,
@@ -414,6 +420,7 @@ object AssetAndStoreGenerator {
         assets: List<ProjectAsset>,
         config: AppExportConfig,
     ): ByteArray {
+        require(html.isNotBlank()) { "لا يمكن تصدير مشروع فارغ بدون كود HTML." }
         val safeName = config.appName.ifBlank { projectName }
         val files = linkedMapOf<String, ByteArray>()
         files["package.json"] = """

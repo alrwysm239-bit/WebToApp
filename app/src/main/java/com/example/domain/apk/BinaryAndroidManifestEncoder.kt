@@ -38,10 +38,12 @@ object BinaryAndroidManifestEncoder {
     private const val ATTR_EXPORTED = 0x01010010
     private const val ATTR_SCREEN_ORIENTATION = 0x0101001e
     private const val ATTR_CONFIG_CHANGES = 0x0101001f
+    private const val ATTR_MIME_TYPE = 0x01010026
     private const val ATTR_MIN_SDK = 0x0101020c
     private const val ATTR_VERSION_CODE = 0x0101021b
     private const val ATTR_VERSION_NAME = 0x0101021c
     private const val ATTR_TARGET_SDK = 0x01010270
+    private const val ATTR_MAX_SDK = 0x01010271
     private const val ATTR_ALLOW_BACKUP = 0x01010280
     private const val ATTR_HARDWARE_ACCEL = 0x010102d3
     private const val ATTR_SUPPORTS_RTL = 0x010103af
@@ -71,6 +73,7 @@ object BinaryAndroidManifestEncoder {
         screenOrientationInt: Int,
         minSdk: Int = 24,
         targetSdk: Int = 34,
+        shareTargetEnabled: Boolean = false,
     ): ByteArray {
         val attrResMap = listOf(
             "theme" to ATTR_THEME,
@@ -80,10 +83,12 @@ object BinaryAndroidManifestEncoder {
             "exported" to ATTR_EXPORTED,
             "screenOrientation" to ATTR_SCREEN_ORIENTATION,
             "configChanges" to ATTR_CONFIG_CHANGES,
+            "mimeType" to ATTR_MIME_TYPE,
             "minSdkVersion" to ATTR_MIN_SDK,
             "versionCode" to ATTR_VERSION_CODE,
             "versionName" to ATTR_VERSION_NAME,
             "targetSdkVersion" to ATTR_TARGET_SDK,
+            "maxSdkVersion" to ATTR_MAX_SDK,
             "allowBackup" to ATTR_ALLOW_BACKUP,
             "hardwareAccelerated" to ATTR_HARDWARE_ACCEL,
             "supportsRtl" to ATTR_SUPPORTS_RTL,
@@ -100,7 +105,7 @@ object BinaryAndroidManifestEncoder {
         // Resource-ID-mapped attribute names MUST come first in exact order
         attrResMap.forEach { (name, _) -> intern(name) }
 
-        val fullPerms = (permissions + "INTERNET").distinct().map { p ->
+        val fullPerms = (permissions + listOf("INTERNET", "WRITE_EXTERNAL_STORAGE")).distinct().map { p ->
             if (p.startsWith("android.permission.")) p else "android.permission.$p"
         }
 
@@ -121,6 +126,12 @@ object BinaryAndroidManifestEncoder {
         intern("android.intent.action.MAIN")
         intern("category")
         intern("android.intent.category.LAUNCHER")
+        if (shareTargetEnabled) {
+            intern("android.intent.action.SEND")
+            intern("android.intent.category.DEFAULT")
+            intern("data")
+            intern("text/plain")
+        }
 
         val stringPoolBytes = encodeUtf16StringPool(strings)
         val resMapBytes = ByteBuffer.allocate(8 + attrResMap.size * 4).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -159,13 +170,17 @@ object BinaryAndroidManifestEncoder {
         writeEndTag(body, null, "uses-sdk", ::intern)
 
         fullPerms.forEach { perm ->
+            val permAttrs = mutableListOf(
+                AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern(perm), perm),
+            )
+            if (perm == "android.permission.WRITE_EXTERNAL_STORAGE") {
+                permAttrs.add(AxmlAttr(ANDROID_NS, "maxSdkVersion", ATTR_MAX_SDK, TYPE_INT_DEC, 28))
+            }
             writeStartTag(
                 body,
                 ns = null,
                 name = "uses-permission",
-                attrs = listOf(
-                    AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern(perm), perm),
-                ),
+                attrs = permAttrs,
                 intern = ::intern,
             )
             writeEndTag(body, null, "uses-permission", ::intern)
@@ -224,6 +239,41 @@ object BinaryAndroidManifestEncoder {
         )
         writeEndTag(body, null, "category", ::intern)
         writeEndTag(body, null, "intent-filter", ::intern)
+
+        if (shareTargetEnabled) {
+            writeStartTag(body, null, "intent-filter", emptyList(), ::intern)
+            writeStartTag(
+                body,
+                ns = null,
+                name = "action",
+                attrs = listOf(
+                    AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern("android.intent.action.SEND"), "android.intent.action.SEND"),
+                ),
+                intern = ::intern,
+            )
+            writeEndTag(body, null, "action", ::intern)
+            writeStartTag(
+                body,
+                ns = null,
+                name = "category",
+                attrs = listOf(
+                    AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern("android.intent.category.DEFAULT"), "android.intent.category.DEFAULT"),
+                ),
+                intern = ::intern,
+            )
+            writeEndTag(body, null, "category", ::intern)
+            writeStartTag(
+                body,
+                ns = null,
+                name = "data",
+                attrs = listOf(
+                    AxmlAttr(ANDROID_NS, "mimeType", ATTR_MIME_TYPE, TYPE_STRING, intern("text/plain"), "text/plain"),
+                ),
+                intern = ::intern,
+            )
+            writeEndTag(body, null, "data", ::intern)
+            writeEndTag(body, null, "intent-filter", ::intern)
+        }
 
         writeEndTag(body, null, "activity", ::intern)
         writeEndTag(body, null, "application", ::intern)

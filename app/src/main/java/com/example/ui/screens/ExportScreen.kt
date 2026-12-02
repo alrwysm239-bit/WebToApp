@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,27 +12,36 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AppExportConfig
 import com.example.data.model.HostingProvider
+import com.example.domain.ExportReadinessReport
+import com.example.domain.ReadinessFixType
+import com.example.domain.ReadinessStatus
 import com.example.ui.WebForgeUiState
 import com.example.ui.components.AndroidConfigSheet
 import com.example.ui.components.AppShellPreviewDialog
@@ -102,6 +118,13 @@ fun ExportScreen(
     onCheckSubdomains: (List<String>) -> Unit = {},
     onPickCustomIcon: () -> Unit,
     onResetDefaultIcon: () -> Unit,
+    onFixReadiness: (ReadinessFixType) -> Unit = {},
+    onFixAllReadiness: () -> Unit = {},
+    onPickKeystoreFile: () -> Unit = {},
+    onGenerateNewJks: (alias: String, cn: String, org: String, country: String, years: Int, storePass: String, keyPass: String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onToggleCustomSigning: (Boolean) -> Unit = {},
+    onClearCustomKeystore: () -> Unit = {},
+    onExportCustomJks: (saveToDevice: Boolean) -> Unit = {},
     onOpenUrl: (String) -> Unit,
     onCopiedFeedback: () -> Unit,
     modifier: Modifier = Modifier,
@@ -205,6 +228,30 @@ fun ExportScreen(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            val readiness = remember(
+                state.projectName,
+                state.htmlContent,
+                state.assets,
+                state.appConfig,
+                state.keystoreInfo,
+            ) {
+                state.readinessReport()
+            }
+            ExportReadinessCard(
+                report = readiness,
+                isRtl = state.settings.language.isRtl,
+                onFixItem = { fixType ->
+                    if (fixType == ReadinessFixType.OPEN_ICON_PICKER) {
+                        onPickCustomIcon()
+                    } else {
+                        onFixReadiness(fixType)
+                    }
+                },
+                onFixAll = onFixAllReadiness,
+            )
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -393,6 +440,7 @@ fun ExportScreen(
             isGeneratingIdentity = state.isGeneratingIdentity,
             isGeneratingAiIcon = state.isGeneratingAiIcon,
             aiIdentitySuggestion = state.aiIdentitySuggestion,
+            keystoreInfo = state.keystoreInfo,
             isRtl = state.settings.language.isRtl,
             onConfigChange = onUpdateAppConfig,
             onAutoDetectIdentity = onAutoDetectIdentity,
@@ -400,6 +448,12 @@ fun ExportScreen(
             onGenerateAiIcon = onGenerateAiIcon,
             onPickCustomIcon = onPickCustomIcon,
             onResetDefaultIcon = onResetDefaultIcon,
+            onPickKeystoreFile = onPickKeystoreFile,
+            onGenerateNewJks = onGenerateNewJks,
+            onToggleCustomSigning = onToggleCustomSigning,
+            onClearCustomKeystore = onClearCustomKeystore,
+            onExportCustomJks = onExportCustomJks,
+            onCopiedFeedback = onCopiedFeedback,
             onBuildDirectApk = onBuildDirectApk,
             onExportAndroidProject = onExportAndroidZip,
             onExportKeystoreGuide = onExportKeystoreGuide,
@@ -515,5 +569,142 @@ fun ExportScreen(
             onOpenExternal = onOpenUrl,
             onDismiss = { showFreeWebBuilderPortal = false },
         )
+    }
+}
+
+@Composable
+private fun ExportReadinessCard(
+    report: ExportReadinessReport,
+    isRtl: Boolean,
+    onFixItem: (ReadinessFixType) -> Unit,
+    onFixAll: () -> Unit,
+) {
+    val ext = LocalWebForgeColors.current
+    var expanded by remember { mutableStateOf(report.failCount > 0 || report.warnCount > 0) }
+    val fixableCount = report.items.count {
+        it.fixType != ReadinessFixType.NONE && it.fixType != ReadinessFixType.OPEN_ICON_PICKER
+    }
+    val statusBorder = when {
+        report.failCount > 0 -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+        report.warnCount > 0 -> ext.warning.copy(alpha = 0.45f)
+        else -> ext.success.copy(alpha = 0.55f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, statusBorder),
+        modifier = Modifier.fillMaxWidth().testTag("export_readiness_card"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = if (report.failCount == 0) Icons.Rounded.Verified else Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = if (report.failCount > 0) MaterialTheme.colorScheme.error else if (report.warnCount > 0) ext.warning else ext.success,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = if (isRtl) "فحص جاهزية التصدير (${report.passCount}/${report.items.size})"
+                            else "Pre-Export Readiness (${report.passCount}/${report.items.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        val kb = (report.bundleBytes / 1024).coerceAtLeast(1)
+                        Text(
+                            text = if (isRtl) "ممتاز ${report.passCount} • تنبيه ${report.warnCount} • خطأ ${report.failCount} • $kb KB (${report.assetCount} ملفات)"
+                            else "${report.passCount} Pass • ${report.warnCount} Warn • ${report.failCount} Fail • $kb KB (${report.assetCount} files)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = ext.accent,
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (fixableCount > 0) {
+                        TextButton(
+                            onClick = onFixAll,
+                            modifier = Modifier.testTag("readiness_fix_all_btn"),
+                        ) {
+                            Icon(Icons.Rounded.AutoFixHigh, null, Modifier.size(16.dp), tint = ext.accent)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isRtl) "إصلاح الكل تلقائياً ($fixableCount)" else "Fix All Automatically ($fixableCount)",
+                                color = ext.accent,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    report.items.forEach { item ->
+                        val tint = when (item.status) {
+                            ReadinessStatus.PASS -> ext.success
+                            ReadinessStatus.WARN -> ext.warning
+                            ReadinessStatus.FAIL -> MaterialTheme.colorScheme.error
+                        }
+                        val icon = when (item.status) {
+                            ReadinessStatus.PASS -> Icons.Rounded.CheckCircle
+                            ReadinessStatus.WARN -> Icons.Rounded.WarningAmber
+                            ReadinessStatus.FAIL -> Icons.Rounded.ErrorOutline
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isRtl) item.titleAr else item.titleEn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = if (isRtl) item.detailAr else item.detailEn,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (item.fixType != ReadinessFixType.NONE) {
+                                TextButton(
+                                    onClick = { onFixItem(item.fixType) },
+                                    modifier = Modifier.testTag("readiness_fix_${item.id}"),
+                                ) {
+                                    Text(
+                                        text = if (item.fixType == ReadinessFixType.OPEN_ICON_PICKER) {
+                                            if (isRtl) "اختيار" else "Pick"
+                                        } else {
+                                            if (isRtl) "إصلاح" else "Fix"
+                                        },
+                                        color = ext.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

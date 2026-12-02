@@ -87,10 +87,17 @@ import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.delay
 import java.net.URLEncoder
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.ui.text.AnnotatedString
 import com.example.data.model.AiIdentitySuggestion
 import com.example.data.model.SubdomainCheckResult
+import com.example.domain.apk.CustomKeystoreManager
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -657,6 +664,7 @@ fun AndroidConfigSheet(
     isGeneratingIdentity: Boolean = false,
     isGeneratingAiIcon: Boolean = false,
     aiIdentitySuggestion: AiIdentitySuggestion? = null,
+    keystoreInfo: CustomKeystoreManager.SavedKeystoreInfo = CustomKeystoreManager.SavedKeystoreInfo(),
     isRtl: Boolean,
     onConfigChange: ((AppExportConfig) -> AppExportConfig) -> Unit,
     onAutoDetectIdentity: () -> Unit = {},
@@ -664,6 +672,12 @@ fun AndroidConfigSheet(
     onGenerateAiIcon: () -> Unit = {},
     onPickCustomIcon: () -> Unit,
     onResetDefaultIcon: () -> Unit,
+    onPickKeystoreFile: () -> Unit = {},
+    onGenerateNewJks: (alias: String, cn: String, org: String, country: String, years: Int, storePass: String, keyPass: String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onToggleCustomSigning: (Boolean) -> Unit = {},
+    onClearCustomKeystore: () -> Unit = {},
+    onExportCustomJks: (saveToDevice: Boolean) -> Unit = {},
+    onCopiedFeedback: () -> Unit = {},
     onBuildDirectApk: (saveToDevice: Boolean) -> Unit,
     onExportAndroidProject: (saveToDevice: Boolean) -> Unit,
     onExportKeystoreGuide: (saveToDevice: Boolean) -> Unit,
@@ -673,9 +687,11 @@ fun AndroidConfigSheet(
 ) {
     val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
+    val clipboard = LocalClipboardManager.current
     val colorPresets = listOf("#5B3DF5", "#00C6FF", "#0C0A20", "#34E0A1", "#FF5C7C", "#FFFFFF")
     val availablePermissions = listOf("INTERNET", "ACCESS_NETWORK_STATE", "CAMERA", "ACCESS_FINE_LOCATION", "RECORD_AUDIO", "POST_NOTIFICATIONS", "VIBRATE")
     var showAdvancedDeveloper by remember { mutableStateOf(false) }
+    var showGenerateJksDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1034,6 +1050,49 @@ fun AndroidConfigSheet(
             ToggleLine(strings.exitDialogLabel, config.exitDialogEnabled) {
                 onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(exitDialogEnabled = it)) }
             }
+            ToggleLine(
+                if (isRtl) "قفل البصمة عند الفتح (Biometric)" else "Biometric Fingerprint Lock",
+                config.biometricLockEnabled,
+            ) {
+                onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(biometricLockEnabled = it)) }
+            }
+            ToggleLine(
+                if (isRtl) "إشعارات محلية JS وجدولة يومية" else "Local Notifications & JS Bridge",
+                config.localNotificationsEnabled,
+            ) {
+                onConfigChange { c ->
+                    val nextPerms = if (it) c.permissions + "POST_NOTIFICATIONS" else c.permissions
+                    c.copy(permissions = nextPerms, webToApp = c.webToApp.copy(localNotificationsEnabled = it))
+                }
+            }
+            ToggleLine(
+                if (isRtl) "استقبال المشاركات إلى التطبيق (Share Target)" else "Receive Shares (Android Share Target)",
+                config.shareTargetEnabled,
+            ) {
+                onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(shareTargetEnabled = it)) }
+            }
+            ToggleLine(
+                if (isRtl) "طباعة وحفظ الصفحة كملف PDF" else "Print & Export Page to PDF",
+                config.printPdfEnabled,
+            ) {
+                onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(printPdfEnabled = it)) }
+            }
+            ToggleLine(
+                if (isRtl) "تفعيل كاش أوفلاين متقدم للعرض بدون إنترنت" else "Advanced Offline Page Cache",
+                config.offlinePageCacheEnabled,
+            ) {
+                onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(offlinePageCacheEnabled = it)) }
+            }
+            AnimatedVisibility(visible = config.offlinePageCacheEnabled) {
+                OutlinedTextField(
+                    value = config.customOfflineHtml,
+                    onValueChange = { v -> onConfigChange { it.copy(webToApp = it.webToApp.copy(customOfflineHtml = v)) } },
+                    label = { Text(if (isRtl) "شاشة أوفلاين مخصصة (HTML اختياري)" else "Custom Offline Fallback HTML (Optional)") },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("apk_custom_offline_html_input"),
+                )
+            }
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -1199,6 +1258,140 @@ fun AndroidConfigSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Signing Keystore (.jks/.p12) & SHA Fingerprints Card
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, ext.cardBorder),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.VerifiedUser, null, tint = ext.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isRtl) "التوقيع الرقمي (.jks) وبصمات SHA" else "APK Signing Keystore (.jks) & SHA",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.accent,
+                        )
+                    }
+
+                    val activeCustom = keystoreInfo.useCustomSigning && keystoreInfo.hasCustomKeystore
+                    val activeSha1 = if (activeCustom) keystoreInfo.sha1 else keystoreInfo.defaultSha1
+                    val activeSha256 = if (activeCustom) keystoreInfo.sha256 else keystoreInfo.defaultSha256
+
+                    Text(
+                        text = if (activeCustom) {
+                            if (isRtl) "المُفعّل الآن: مفتاحك المخصص (${keystoreInfo.alias})" else "Active Signer: Custom Keystore (${keystoreInfo.alias})"
+                        } else {
+                            if (isRtl) "المُفعّل الآن: مفتاح WebForge المدمج التلقائي" else "Active Signer: Default WebForge Embedded Keystore"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (activeCustom) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    if (keystoreInfo.hasCustomKeystore) {
+                        ToggleLine(
+                            label = if (isRtl) "استخدام المفتاح المخصص في البناء" else "Sign APK with Custom Keystore",
+                            checked = keystoreInfo.useCustomSigning,
+                            onCheckedChange = onToggleCustomSigning,
+                        )
+                    }
+
+                    if (activeSha1.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("SHA-1", style = MaterialTheme.typography.labelSmall, color = ext.accent)
+                                Text(
+                                    text = activeSha1,
+                                    style = TextStyle(fontFamily = MonoFontFamily, fontSize = 10.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(activeSha1))
+                                    onCopiedFeedback()
+                                },
+                                modifier = Modifier.size(48.dp).testTag("copy_sha1_button"),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, "Copy SHA-1", tint = ext.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    if (activeSha256.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("SHA-256", style = MaterialTheme.typography.labelSmall, color = ext.accent)
+                                Text(
+                                    text = activeSha256,
+                                    style = TextStyle(fontFamily = MonoFontFamily, fontSize = 10.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(activeSha256))
+                                    onCopiedFeedback()
+                                },
+                                modifier = Modifier.size(48.dp).testTag("copy_sha256_button"),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, "Copy SHA-256", tint = ext.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onPickKeystoreFile,
+                            leadingIcon = { Icon(Icons.Rounded.Key, null, Modifier.size(16.dp), tint = ext.accent) },
+                            label = { Text(if (isRtl) "استيراد .jks/.p12" else "Import .jks/.p12") },
+                            modifier = Modifier.testTag("import_keystore_chip"),
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { showGenerateJksDialog = true },
+                            leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp), tint = ext.success) },
+                            label = { Text(if (isRtl) "إنشاء .jks جديد" else "Create .jks") },
+                            modifier = Modifier.testTag("create_keystore_chip"),
+                        )
+                        if (keystoreInfo.hasCustomKeystore) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { onExportCustomJks(true) },
+                                leadingIcon = { Icon(Icons.Rounded.Download, null, Modifier.size(16.dp), tint = ext.accent) },
+                                label = { Text(if (isRtl) "تنزيل .jks" else "Download .jks") },
+                                modifier = Modifier.testTag("download_keystore_chip"),
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = onClearCustomKeystore,
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error) },
+                                label = { Text(if (isRtl) "حذف المفتاح" else "Remove") },
+                                modifier = Modifier.testTag("clear_keystore_chip"),
+                            )
+                        }
+                    }
+                }
+            }
+
             // Primary Direct APK Build Action
             Spacer(modifier = Modifier.height(14.dp))
             AnimatedVisibility(visible = isBuildingApk) {
@@ -1321,6 +1514,139 @@ fun AndroidConfigSheet(
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
+
+    if (showGenerateJksDialog) {
+        GenerateJksDialog(
+            defaultName = config.appName.ifBlank { "WebForge Developer" },
+            isRtl = isRtl,
+            onConfirm = { alias, cn, org, country, years, storePass, keyPass ->
+                showGenerateJksDialog = false
+                onGenerateNewJks(alias, cn, org, country, years, storePass, keyPass)
+            },
+            onDismiss = { showGenerateJksDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun GenerateJksDialog(
+    defaultName: String,
+    isRtl: Boolean,
+    onConfirm: (alias: String, cn: String, org: String, country: String, years: Int, storePass: String, keyPass: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ext = LocalWebForgeColors.current
+    var alias by remember { mutableStateOf("release") }
+    var commonName by remember { mutableStateOf(defaultName) }
+    var organization by remember { mutableStateOf("WebForge Studio") }
+    var country by remember { mutableStateOf("US") }
+    var yearsText by remember { mutableStateOf("25") }
+    var storePassword by remember { mutableStateOf("") }
+    var keyPassword by remember { mutableStateOf("") }
+
+    val valid = alias.isNotBlank() && storePassword.length >= 6 && (keyPassword.isEmpty() || keyPassword.length >= 6)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = if (isRtl) "إنشاء ملف توقيع .jks جديد" else "Create New Signing Keystore (.jks)",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = alias,
+                    onValueChange = { alias = it },
+                    label = { Text(if (isRtl) "الاسم المستعار (Key Alias)" else "Key Alias") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("jks_alias_input"),
+                )
+                OutlinedTextField(
+                    value = storePassword,
+                    onValueChange = { storePassword = it },
+                    label = { Text(if (isRtl) "كلمة مرور المتجر (6+ أحرف)" else "Store Password (6+ chars)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("jks_store_pass_input"),
+                )
+                OutlinedTextField(
+                    value = keyPassword,
+                    onValueChange = { keyPassword = it },
+                    label = { Text(if (isRtl) "كلمة مرور المفتاح (اتركه فارغاً للتطابق)" else "Key Password (blank = same)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = commonName,
+                    onValueChange = { commonName = it },
+                    label = { Text(if (isRtl) "اسم المطور / المؤسسة (CN)" else "Common Name (CN)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = organization,
+                        onValueChange = { organization = it },
+                        label = { Text("Org (O)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1.4f),
+                    )
+                    OutlinedTextField(
+                        value = country,
+                        onValueChange = { country = it.take(2).uppercase() },
+                        label = { Text("C") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(0.6f),
+                    )
+                    OutlinedTextField(
+                        value = yearsText,
+                        onValueChange = { yearsText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text(if (isRtl) "سنوات" else "Yrs") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(0.7f),
+                    )
+                }
+                if (storePassword.isNotEmpty() && storePassword.length < 6) {
+                    Text(
+                        text = if (isRtl) "كلمة المرور يجب أن تكون 6 أحرف على الأقل" else "Password must be at least 6 characters",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = {
+                    val yrs = (yearsText.toIntOrNull() ?: 25).coerceIn(1, 50)
+                    onConfirm(alias.trim(), commonName.trim(), organization.trim(), country.trim(), yrs, storePassword, keyPassword.ifEmpty { storePassword })
+                },
+                modifier = Modifier.testTag("jks_create_confirm_btn"),
+            ) {
+                Text(if (isRtl) "إنشاء وحفظ" else "Create & Save", color = ext.success, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isRtl) "إلغاء" else "Cancel")
+            }
+        },
+    )
 }
 
 @Composable
@@ -1330,7 +1656,7 @@ private fun ToggleLine(label: String, checked: Boolean, onCheckedChange: (Boolea
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).padding(end = 8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

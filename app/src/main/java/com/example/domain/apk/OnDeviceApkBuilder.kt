@@ -37,14 +37,21 @@ object OnDeviceApkBuilder {
             AppOrientation.AUTO -> -1
         }
 
+        val perms = buildList {
+            addAll(config.permissions)
+            if (config.biometricLockEnabled) add("USE_BIOMETRIC")
+            if (config.localNotificationsEnabled) add("POST_NOTIFICATIONS")
+        }
+
         val manifestBytes = BinaryAndroidManifestEncoder.encodeManifest(
             packageName = pkg,
             versionCode = config.versionCode.coerceAtLeast(1),
             versionName = config.versionName.ifBlank { "1.0.0" },
-            permissions = config.permissions.toList(),
+            permissions = perms,
             screenOrientationInt = orientationInt,
             minSdk = 24,
             targetSdk = 34,
+            shareTargetEnabled = config.shareTargetEnabled,
         )
         val resourcesBytes = BinaryAndroidManifestEncoder.encodeResourcesArsc(
             packageName = pkg,
@@ -63,20 +70,7 @@ object OnDeviceApkBuilder {
         )
 
         if (config.sourceMode == AppSourceMode.HTML) {
-            val nonBlankHtml = html.ifBlank { HtmlToolkit.defaultStarterHtml(isArabic = true) }
-            val hasFullStructure = nonBlankHtml.contains("<html", ignoreCase = true) &&
-                nonBlankHtml.contains("viewport", ignoreCase = true)
-            val preparedHtml = if (hasFullStructure) {
-                nonBlankHtml
-            } else {
-                HtmlToolkit.injectViewportSeoAndIcon(
-                    rawHtml = nonBlankHtml,
-                    title = safeAppName,
-                    description = config.seoDescription,
-                    themeColorHex = config.themeColorHex,
-                    hasFavicon = false,
-                )
-            }
+            val preparedHtml = prepareApkEntryHtml(projectName, html, config)
             entries.add(
                 ApkSignerAndPackager.ZipInputEntry(
                     "assets/www/index.html",
@@ -103,11 +97,58 @@ object OnDeviceApkBuilder {
             }
         }
 
+        val customIdentity = CustomKeystoreManager.loadActiveSigningIdentityIfEnabled(context)
         return ApkSignerAndPackager.packageAndSignApk(
             entries = entries,
             appSignerName = safeAppName,
             keyStoreDir = java.io.File(context.filesDir, "signing"),
+            customIdentity = customIdentity,
         )
+    }
+
+    fun prepareApkEntryHtml(
+        projectName: String,
+        html: String,
+        config: AppExportConfig,
+    ): String {
+        val safeAppName = config.appName.ifBlank { projectName }.trim().ifBlank { "WebForge App" }
+        val trimmed = html.trim()
+        require(trimmed.isNotEmpty()) { "لا يمكن تصدير APK لمشروع فارغ بدون كود HTML." }
+        return if (html.contains("<html", ignoreCase = true)) {
+            html
+        } else {
+            HtmlToolkit.injectViewportSeoAndIcon(
+                rawHtml = html,
+                title = safeAppName,
+                description = config.seoDescription,
+                themeColorHex = config.themeColorHex,
+                hasFavicon = false,
+            )
+        }
+    }
+
+    fun prepareIosEntryHtml(
+        projectName: String,
+        html: String,
+        config: AppExportConfig,
+    ): String {
+        val safeName = config.appName.ifBlank { projectName }.trim().ifBlank { "WebForge App" }
+        return if (config.sourceMode == AppSourceMode.URL && config.sourceUrl.isNotBlank()) {
+            val u = config.sourceUrl.trim().let { if (it.startsWith("http")) it else "https://$it" }
+            val urlWrapper = """
+                <!DOCTYPE html><html><head><meta charset="utf-8">
+                <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+                <title>${escapeXml(safeName)}</title>
+                <style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:${normalizeHex(config.themeColorHex)}}</style>
+                </head><body>
+                <iframe src="${escapeXml(u)}" allow="camera;microphone;geolocation;fullscreen"></iframe>
+                </body></html>
+            """.trimIndent()
+            injectIosRuntimeShellHtml(urlWrapper, safeName, config)
+        } else {
+            require(html.isNotBlank()) { "لا يمكن تصدير iOS IPA لمشروع فارغ بدون كود HTML." }
+            injectIosRuntimeShellHtml(html, safeName, config)
+        }
     }
 
     /**
@@ -282,21 +323,7 @@ object OnDeviceApkBuilder {
             </plist>
         """.trimIndent()
 
-        val entryHtml = if (config.sourceMode == AppSourceMode.URL && config.sourceUrl.isNotBlank()) {
-            val u = config.sourceUrl.trim().let { if (it.startsWith("http")) it else "https://$it" }
-            val urlWrapper = """
-                <!DOCTYPE html><html><head><meta charset="utf-8">
-                <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
-                <title>${escapeXml(safeName)}</title>
-                <style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:${normalizeHex(config.themeColorHex)}}</style>
-                </head><body>
-                <iframe src="${escapeXml(u)}" allow="camera;microphone;geolocation;fullscreen"></iframe>
-                </body></html>
-            """.trimIndent()
-            injectIosRuntimeShellHtml(urlWrapper, safeName, config)
-        } else {
-            injectIosRuntimeShellHtml(html.ifBlank { HtmlToolkit.defaultStarterHtml(isArabic = true) }, safeName, config)
-        }
+        val entryHtml = prepareIosEntryHtml(projectName, html, config)
 
         val files = linkedMapOf<String, ByteArray>()
         files["$appDir/Info.plist"] = infoPlist.toByteArray(Charsets.UTF_8)
@@ -433,6 +460,12 @@ object OnDeviceApkBuilder {
         put("exitDialogEnabled", config.exitDialogEnabled)
         put("deepLinkScheme", config.deepLinkScheme.trim())
         put("aboutAppText", config.aboutAppText.trim())
+        put("biometricLockEnabled", config.biometricLockEnabled)
+        put("localNotificationsEnabled", config.localNotificationsEnabled)
+        put("shareTargetEnabled", config.shareTargetEnabled)
+        put("printPdfEnabled", config.printPdfEnabled)
+        put("offlinePageCacheEnabled", config.offlinePageCacheEnabled)
+        put("customOfflineHtml", config.customOfflineHtml)
     }.toString(2)
 
     fun sanitizePackageName(raw: String): String {

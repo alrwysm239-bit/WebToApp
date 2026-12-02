@@ -9,6 +9,26 @@ import com.example.data.model.DiffType
 import com.example.data.model.ProjectAsset
 import java.util.Locale
 
+data class MultiFileSearchMatch(
+    val filePath: String, // null-equivalent is "index.html"
+    val isEntry: Boolean,
+    val line: Int,
+    val preview: String,
+)
+
+data class CodeFoldBlock(
+    val id: String,
+    val label: String,
+    val startLine: Int,
+    val endLine: Int,
+    val originalBlock: String,
+)
+
+data class FoldedCodeResult(
+    val displayText: String,
+    val markerToOriginal: Map<String, String>,
+)
+
 object CodeLinterAndAudit {
 
     fun expandEmmet(abbreviation: String): String {
@@ -420,6 +440,195 @@ object CodeLinterAndAudit {
                 }
             }
             if (result.size >= 400) break
+        }
+        return result
+    }
+
+    fun searchAcrossFiles(
+        entryHtml: String,
+        assets: List<ProjectAsset>,
+        query: String,
+        ignoreCase: Boolean = true,
+        limit: Int = 80,
+    ): List<MultiFileSearchMatch> {
+        if (query.isEmpty()) return emptyList()
+        val matches = mutableListOf<MultiFileSearchMatch>()
+
+        fun scanFile(filePath: String, isEntry: Boolean, text: String) {
+            if (matches.size >= limit) return
+            text.lineSequence().forEachIndexed { idx, lineText ->
+                if (matches.size >= limit) return@forEachIndexed
+                if (lineText.contains(query, ignoreCase = ignoreCase)) {
+                    matches += MultiFileSearchMatch(
+                        filePath = filePath,
+                        isEntry = isEntry,
+                        line = idx + 1,
+                        preview = lineText.trim().take(80),
+                    )
+                }
+            }
+        }
+
+        scanFile("index.html", isEntry = true, text = entryHtml)
+        assets.forEach { asset ->
+            if (asset.isText && asset.textContent != null) {
+                scanFile(asset.path, isEntry = false, text = asset.textContent)
+            }
+        }
+        return matches
+    }
+
+    fun replaceAcrossFiles(
+        entryHtml: String,
+        assets: List<ProjectAsset>,
+        find: String,
+        replace: String,
+        ignoreCase: Boolean = false,
+    ): Triple<String, List<ProjectAsset>, Int> {
+        if (find.isEmpty()) return Triple(entryHtml, assets, 0)
+        var totalReplacements = 0
+
+        fun countOccurrences(text: String): Int {
+            var count = 0
+            var idx = text.indexOf(find, startIndex = 0, ignoreCase = ignoreCase)
+            while (idx >= 0) {
+                count++
+                idx = text.indexOf(find, startIndex = idx + find.length, ignoreCase = ignoreCase)
+            }
+            return count
+        }
+
+        val entryCount = countOccurrences(entryHtml)
+        val nextEntry = if (entryCount > 0) {
+            totalReplacements += entryCount
+            entryHtml.replace(find, replace, ignoreCase = ignoreCase)
+        } else {
+            entryHtml
+        }
+
+        val nextAssets = assets.map { asset ->
+            if (asset.isText && asset.textContent != null) {
+                val c = countOccurrences(asset.textContent)
+                if (c > 0) {
+                    totalReplacements += c
+                    val updated = asset.textContent.replace(find, replace, ignoreCase = ignoreCase)
+                    asset.copy(
+                        textContent = updated,
+                        sizeBytes = updated.toByteArray(Charsets.UTF_8).size,
+                    )
+                } else {
+                    asset
+                }
+            } else {
+                asset
+            }
+        }
+        return Triple(nextEntry, nextAssets, totalReplacements)
+    }
+
+    fun extractCodeBlocks(code: String): List<CodeFoldBlock> {
+        if (code.isBlank()) return emptyList()
+        val lines = code.lines()
+        if (lines.size < 4) return emptyList()
+        val blocks = mutableListOf<CodeFoldBlock>()
+        val tags = listOf("head", "style", "script", "header", "main", "section", "footer")
+
+        for (tag in tags) {
+            val openPattern = Regex("""<$tag\b[^>]*>""", RegexOption.IGNORE_CASE)
+            val closePattern = Regex("""</$tag\s*>""", RegexOption.IGNORE_CASE)
+            var searchPos = 0
+            var occurrence = 0
+            while (searchPos < code.length) {
+                val open = openPattern.find(code, searchPos) ?: break
+                val close = closePattern.find(code, open.range.last + 1) ?: break
+                val rawBlock = code.substring(open.range.first, close.range.last + 1)
+                val startLine = code.substring(0, open.range.first).count { it == '\n' } + 1
+                val endLine = code.substring(0, close.range.last + 1).count { it == '\n' } + 1
+                if (endLine - startLine >= 2) {
+                    occurrence++
+                    blocks += CodeFoldBlock(
+                        id = "${tag}_$occurrence",
+                        label = "<$tag> ($startLine–$endLine)",
+                        startLine = startLine,
+                        endLine = endLine,
+                        originalBlock = rawBlock,
+                    )
+                }
+                searchPos = close.range.last + 1
+                if (blocks.size >= 18) break
+            }
+            if (blocks.size >= 18) break
+        }
+        return blocks.sortedBy { it.startLine }
+    }
+
+    fun applyFolding(code: String, blocks: List<CodeFoldBlock>, collapsedIds: Set<String>): FoldedCodeResult {
+        if (collapsedIds.isEmpty() || blocks.isEmpty()) {
+            return FoldedCodeResult(code, emptyMap())
+        }
+        var current = code
+        val map = linkedMapOf<String, String>()
+        // Apply only top-level non-overlapping collapsed blocks in reverse position order
+        val selected = blocks.filter { it.id in collapsedIds }
+            .sortedBy { code.indexOf(it.originalBlock) }
+        val chosenNonOverlapping = mutableListOf<CodeFoldBlock>()
+        var lastEnd = -1
+        for (blk in selected) {
+            val idx = code.indexOf(blk.originalBlock)
+            if (idx >= lastEnd) {
+                chosenNonOverlapping += blk
+                lastEnd = idx + blk.originalBlock.length
+            }
+        }
+        for (blk in chosenNonOverlapping) {
+            val lineCount = blk.endLine - blk.startLine + 1
+            val marker = "/* ▸ FOLDED:${blk.id} ($lineCount lines) */"
+            if (current.contains(blk.originalBlock)) {
+                current = current.replaceFirst(blk.originalBlock, marker)
+                map[marker] = blk.originalBlock
+            }
+        }
+        return FoldedCodeResult(current, map)
+    }
+
+    fun restoreFoldedText(editedDisplayText: String, markerToOriginal: Map<String, String>): String {
+        if (markerToOriginal.isEmpty()) return editedDisplayText
+        var restored = editedDisplayText
+        markerToOriginal.forEach { (marker, original) ->
+            if (restored.contains(marker)) {
+                restored = restored.replace(marker, original)
+            }
+        }
+        return restored
+    }
+
+    fun applyAllDeterministicAuditFixes(
+        rawHtml: String,
+        appName: String,
+        assets: List<ProjectAsset> = emptyList(),
+        themeColorHex: String = "#5B3DF5",
+        seoDescription: String = "Built with WebForge Studio",
+    ): String {
+        var result = rawHtml
+        if (!result.contains("<!DOCTYPE", ignoreCase = true)) {
+            result = "<!DOCTYPE html>\n$result"
+        }
+        result = applyCodeFix(result, "ADD_LANG", appName)
+        result = applyCodeFix(result, "UPGRADE_HTTPS", appName)
+        result = applyCodeFix(result, "ADD_ALT", appName)
+        result = HtmlToolkit.injectViewportSeoAndIcon(
+            rawHtml = result,
+            title = appName.ifBlank { "WebForge App" },
+            description = seoDescription,
+            themeColorHex = themeColorHex,
+            hasFavicon = true,
+        )
+        // Add defer to blocking external <script src="..."> that lack async/defer
+        result = Regex("""<script\b(?![^>]*\b(?:defer|async)\b)([^>]*\bsrc\s*=[^>]*)>""", RegexOption.IGNORE_CASE)
+            .replace(result) { m -> "<script defer${m.groupValues[1]}>" }
+        // Remove empty eval(...) warning patterns safely only if exact commentable, otherwise leave logic intact
+        if (assets.isNotEmpty()) {
+            result = HtmlToolkit.fixRelativeLinks(result, assets.map { it.path }).first
         }
         return result
     }

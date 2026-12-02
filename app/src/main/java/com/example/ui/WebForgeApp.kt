@@ -79,14 +79,25 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ai.AdminConfigRepository
 import com.example.ai.GoogleAuthHelper
 import com.example.ai.configureAppCheck
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.ui.components.AiChatFullScreenDialog
 import com.example.ui.components.AiOfflineHistorySheet
 import com.example.ui.components.AiStudioSheetCoreActions
 import com.example.ui.components.AiStudioSheetProActions
+import com.example.ui.components.ExportPreviewConfirmDialog
 import com.example.ui.components.FileManagerSheet
 import com.example.ui.components.GeminiAiStudioSheet
 import com.example.ui.components.OfflineModeBanner
@@ -166,6 +177,10 @@ fun WebForgeApp(
     var pendingVoiceCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
     var ttsInstance by remember { mutableStateOf<TextToSpeech?>(null) }
     var postFirstFrameReady by remember { mutableStateOf(false) }
+    var handledDeepLinkStr by remember { mutableStateOf<String?>(null) }
+    var pendingImportKeystoreBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingImportKeystoreName by remember { mutableStateOf("") }
+    val appScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         // Wait until first UI frame is rendered before initializing optional Firebase/AppCheck/TTS.
@@ -240,6 +255,43 @@ fun WebForgeApp(
     val attachAssetLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri -> if (uri != null) viewModel.addAssetFromUri(uri) },
+    )
+
+    val attachImageAssetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.addAssetFromUri(uri, "images") },
+    )
+
+    val attachFontAssetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.addAssetFromUri(uri, "fonts") },
+    )
+
+    val pickKeystoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                appScope.launch {
+                    val loaded = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "keystore.jks"
+                                bytes to name
+                            } else null
+                        }.getOrNull()
+                    }
+                    if (loaded != null) {
+                        pendingImportKeystoreBytes = loaded.first
+                        pendingImportKeystoreName = loaded.second
+                    } else {
+                        viewModel.emitMessage(
+                            if (state.settings.language.isRtl) "تعذر قراءة ملف التوقيع" else "Unable to read keystore file",
+                        )
+                    }
+                }
+            }
+        },
     )
 
     val importBackupLauncher = rememberLauncherForActivityResult(
@@ -440,6 +492,17 @@ fun WebForgeApp(
                     popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                     launchSingleTop = true
                     restoreState = true
+                }
+            }
+
+            LaunchedEffect(launchIntent) {
+                val data = launchIntent?.data ?: return@LaunchedEffect
+                val raw = data.toString()
+                if (raw == handledDeepLinkStr) return@LaunchedEffect
+                if (!data.getQueryParameter("wf_import").isNullOrBlank()) {
+                    handledDeepLinkStr = raw
+                    viewModel.importProjectFromShareUri(data)
+                    navigateToTab(ROUTE_EDITOR)
                 }
             }
 
@@ -646,6 +709,9 @@ fun WebForgeApp(
                                         onSaveProject = { viewModel.saveCurrentProject(withSnapshot = true) },
                                         onConsoleLog = viewModel::appendConsoleLog,
                                         onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
+                                        onReplaceAllAcrossProject = { find, replace, ignoreCase ->
+                                            viewModel.replaceAcrossAllFiles(find, replace, ignoreCase)
+                                        },
                                     )
                                 }
 
@@ -679,15 +745,15 @@ fun WebForgeApp(
                                         autoOpenIosBuilder = pendingAutoIosBuilder,
                                         onConsumeAutoOpenIosBuilder = { pendingAutoIosBuilder = false },
                                         onPublishFreeNow = viewModel::publishFreeWithoutToken,
-                                        onExportWebsiteZip = viewModel::exportWebsiteZip,
-                                        onExportSingleHtml = viewModel::exportSingleSelfContainedHtml,
-                                        onBuildDirectApk = viewModel::buildDirectApk,
-                                        onExportAndroidZip = viewModel::exportAndroidWebViewProject,
+                                        onExportWebsiteZip = viewModel::requestExportWebsiteZip,
+                                        onExportSingleHtml = viewModel::requestExportSingleHtml,
+                                        onBuildDirectApk = viewModel::requestBuildDirectApk,
+                                        onExportAndroidZip = viewModel::requestExportAndroidWebViewProject,
                                         onExportKeystoreGuide = viewModel::exportKeystoreGuideZip,
-                                        onExportIosIpa = viewModel::exportIosIpa,
-                                        onExportIosWebClip = viewModel::exportIosWebClip,
-                                        onExportIosZip = viewModel::exportIosCapacitorZip,
-                                        onExportElectronZip = viewModel::exportElectronDesktopZip,
+                                        onExportIosIpa = viewModel::requestExportIosIpa,
+                                        onExportIosWebClip = viewModel::requestExportIosWebClip,
+                                        onExportIosZip = viewModel::requestExportIosCapacitorZip,
+                                        onExportElectronZip = viewModel::requestExportElectronDesktopZip,
                                         onExportStorePack = viewModel::exportStorePackZip,
                                         onExportQrPng = viewModel::exportQrPng,
                                         onInjectPwa = viewModel::injectPwaSupport,
@@ -709,6 +775,15 @@ fun WebForgeApp(
                                             )
                                         },
                                         onResetDefaultIcon = viewModel::resetDefaultIcon,
+                                        onFixReadiness = viewModel::applyReadinessFix,
+                                        onFixAllReadiness = viewModel::applyAllReadinessFixes,
+                                        onPickKeystoreFile = {
+                                            pickKeystoreLauncher.launch(arrayOf("*/*"))
+                                        },
+                                        onGenerateNewJks = viewModel::generateCustomJks,
+                                        onToggleCustomSigning = viewModel::toggleUseCustomSigning,
+                                        onClearCustomKeystore = viewModel::clearCustomKeystore,
+                                        onExportCustomJks = viewModel::exportCustomJks,
                                         onOpenUrl = { url ->
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
                                         },
@@ -740,10 +815,21 @@ fun WebForgeApp(
                                             viewModel.restoreSnapshot(snapId)
                                             navigateToTab(ROUTE_EDITOR)
                                         },
-                                        onExportBackup = viewModel::exportFullBackup,
+                                        onExportBackup = { save -> viewModel.exportFullBackup(save, asZip = false) },
+                                        onExportBackupZip = { save -> viewModel.exportFullBackup(save, asZip = true) },
                                         onImportBackup = {
-                                            importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                            importBackupLauncher.launch(
+                                                arrayOf("application/zip", "application/json", "*/*"),
+                                            )
                                         },
+                                        onShareProjectZip = { pid -> viewModel.shareSingleProjectZip(pid, saveViaSaf = false) },
+                                        onCopyProjectShareLink = { pid ->
+                                            viewModel.copySingleProjectShareLink(pid) { link ->
+                                                clipboard.setText(AnnotatedString(link))
+                                                viewModel.emitMessage(strings.copiedSuccess)
+                                            }
+                                        },
+                                        onLoadSnapshotDiff = viewModel::loadSnapshotDiff,
                                         onLanguageChange = viewModel::setLanguage,
                                         onThemeModeChange = viewModel::setThemeMode,
                                         onAccentPresetChange = viewModel::setAccentPresetIndex,
@@ -784,11 +870,22 @@ fun WebForgeApp(
                 FileManagerSheet(
                     assets = state.assets,
                     selectedPath = state.selectedAssetPath,
+                    unusedAssetPaths = state.unusedAssetPaths,
+                    isRtl = state.settings.language.isRtl,
                     onSelectFile = viewModel::selectAssetTab,
                     onCreateFile = viewModel::createProjectFile,
                     onRenameFile = viewModel::renameOrMoveFile,
                     onDeleteFile = viewModel::deleteProjectFile,
                     onAttachLocalFile = { attachAssetLauncher.launch(arrayOf("*/*")) },
+                    onAttachImageFile = {
+                        attachImageAssetLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onAttachFontFile = { attachFontAssetLauncher.launch(arrayOf("*/*")) },
+                    onDetectUnused = viewModel::detectUnusedAssets,
+                    onDeleteUnused = viewModel::deleteUnusedAssets,
+                    onCompressAssetWebP = { path -> viewModel.compressProjectAssetToWebP(path, 80) },
                     onDismiss = { showFileManagerSheet = false },
                 )
             }
@@ -980,7 +1077,9 @@ fun WebForgeApp(
                     isRtl = state.settings.language.isRtl,
                     auditReport = state.auditReport,
                     lastWebPResult = state.lastWebPResult,
+                    isFixingAuditWithAi = state.isFixingAuditWithAi,
                     onRunAudit = viewModel::runSiteAudit,
+                    onFixAuditWithAi = viewModel::fixAuditIssuesWithAi,
                     onPickImageForWebP = { quality ->
                         pendingWebPQuality = quality
                         webpPhotoPickerLauncher.launch(
@@ -989,7 +1088,7 @@ fun WebForgeApp(
                     },
                     onAddWebPToAssets = viewModel::addLastWebPToProjectAssets,
                     onExportIconSplashPack = viewModel::exportIconSplashPackZip,
-                    onExportSingleHtml = viewModel::exportSingleSelfContainedHtml,
+                    onExportSingleHtml = viewModel::requestExportSingleHtml,
                     onInjectTrackingAndCookies = viewModel::injectTrackingAndCookies,
                     onDismiss = { showToolsHubSheet = false },
                 )
@@ -1006,6 +1105,94 @@ fun WebForgeApp(
                     onDismiss = { showPreviewQrDialog = false },
                 )
             }
+
+            state.pendingExportConfirmation?.let { pending ->
+                ExportPreviewConfirmDialog(
+                    pending = pending,
+                    isRtl = state.settings.language.isRtl,
+                    onConfirm = viewModel::confirmPendingExport,
+                    onDismiss = viewModel::dismissPendingExport,
+                )
+            }
+
+            pendingImportKeystoreBytes?.let { ksBytes ->
+                ImportKeystorePasswordDialog(
+                    fileName = pendingImportKeystoreName,
+                    isRtl = state.settings.language.isRtl,
+                    onConfirm = { storePass, alias, keyPass ->
+                        pendingImportKeystoreBytes = null
+                        viewModel.importCustomKeystoreBytes(ksBytes, storePass, alias, keyPass)
+                    },
+                    onDismiss = { pendingImportKeystoreBytes = null },
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun ImportKeystorePasswordDialog(
+    fileName: String,
+    isRtl: Boolean,
+    onConfirm: (storePassword: String, alias: String, keyPassword: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var storePass by remember { mutableStateOf("") }
+    var alias by remember { mutableStateOf("") }
+    var keyPass by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = if (isRtl) "فك قفل ملف التوقيع ($fileName)" else "Unlock Keystore ($fileName)",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = storePass,
+                    onValueChange = { storePass = it },
+                    label = { Text(if (isRtl) "كلمة مرور المتجر (Store Password)" else "Store Password") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("import_jks_store_pass_input"),
+                )
+                OutlinedTextField(
+                    value = alias,
+                    onValueChange = { alias = it },
+                    label = { Text(if (isRtl) "الاسم المستعار (اختياري)" else "Key Alias (Optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = keyPass,
+                    onValueChange = { keyPass = it },
+                    label = { Text(if (isRtl) "كلمة مرور المفتاح (اتركه فارغاً للتطابق)" else "Key Password (blank = same)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = storePass.isNotEmpty(),
+                onClick = { onConfirm(storePass, alias, keyPass) },
+                modifier = Modifier.testTag("import_jks_confirm_btn"),
+            ) {
+                Text(if (isRtl) "استيراد وتفعيل" else "Import & Activate", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isRtl) "إلغاء" else "Cancel")
+            }
+        },
+    )
 }

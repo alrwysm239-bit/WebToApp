@@ -62,6 +62,7 @@ import com.example.ui.components.GlowingFrameCard
 import com.example.ui.components.GradientButton
 import com.example.ui.components.MintCtaBrush
 import com.example.ui.components.PrimaryCtaBrush
+import com.example.ui.components.ProjectThumbnailImage
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.WebForgeAccent
@@ -369,6 +370,14 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
+                            ProjectThumbnailImage(
+                                projectId = proj.id,
+                                projectName = proj.name,
+                                initialPath = proj.thumbnailPath,
+                                updatedAt = proj.updatedAt,
+                                modifier = Modifier.size(56.dp, 42.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (proj.isFavorite) {
@@ -389,7 +398,7 @@ fun HomeScreen(
                                     )
                                 }
                                 Text(
-                                    text = "${proj.assetCount + 1} ${strings.assetsCountLabel}",
+                                    text = "${proj.assetCount + 1} ${strings.assetsCountLabel} • ${proj.htmlSizeBytes} B",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

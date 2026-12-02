@@ -18,11 +18,45 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+import android.os.Build
+import com.example.data.local.ProjectEntity
+import com.example.data.local.ProjectHistoryEntity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
 data class ImportedProjectResult(
     val suggestedName: String,
     val entryHtml: String,
     val assets: List<ProjectAsset>,
     val detectedMetadata: SiteIdentityMetadata = HtmlToolkit.extractSiteMetadata(entryHtml, suggestedName, assets),
+)
+
+data class WebPAssetConversion(
+    val oldPath: String,
+    val newAsset: ProjectAsset,
+    val originalBytes: Int,
+    val compressedBytes: Int,
+)
+
+data class BackupSnapshotData(
+    val label: String,
+    val htmlContent: String,
+    val assetsJson: String,
+    val createdAt: Long,
+)
+
+data class RestoredZipProject(
+    val name: String,
+    val htmlContent: String,
+    val assets: List<ProjectAsset>,
+    val appConfigJson: String,
+    val publishedUrl: String? = null,
+    val lastProviderKey: String? = null,
+    val isFavorite: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val history: List<BackupSnapshotData> = emptyList(),
 )
 
 object ZipArchiveManager {
@@ -97,7 +131,7 @@ object ZipArchiveManager {
             }.minByOrNull { it.path.count { c -> c == '/' } }
 
         val entryHtml = htmlCandidate?.textContent
-            ?: HtmlToolkit.defaultStarterHtml(isArabic = true)
+            ?: error("لا يوجد ملف HTML داخل حزمة ZIP المحددة")
         val remainingAssets = if (htmlCandidate != null) {
             normalizedFiles.filterNot { it.path == htmlCandidate.path }
         } else {
@@ -120,17 +154,356 @@ object ZipArchiveManager {
         )
     }
 
-    fun readAssetFromUri(context: Context, uri: Uri): ProjectAsset {
+    fun readAssetFromUri(context: Context, uri: Uri, folderPrefix: String = ""): ProjectAsset {
         val fileName = resolveDisplayName(context, uri) ?: "asset_${System.currentTimeMillis()}"
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: error("Unable to read file")
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
         val mime = guessMimeType(ext)
+        val cleanPrefix = folderPrefix.trim().trim('/').let { if (it.isNotEmpty()) "$it/" else "" }
+        val finalPath = "$cleanPrefix$fileName"
         return if (ext in textExtensions) {
-            ProjectAsset(fileName, mime, textContent = bytes.toString(Charsets.UTF_8), sizeBytes = bytes.size)
+            ProjectAsset(finalPath, mime, textContent = bytes.toString(Charsets.UTF_8), sizeBytes = bytes.size)
         } else {
-            ProjectAsset(fileName, mime, base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP), sizeBytes = bytes.size)
+            ProjectAsset(finalPath, mime, base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP), sizeBytes = bytes.size)
         }
+    }
+
+    fun findUnusedAssetPaths(entryHtml: String, assets: List<ProjectAsset>): Set<String> {
+        if (assets.isEmpty()) return emptySet()
+        val corpusBuilder = StringBuilder(entryHtml.length + 2048).append(entryHtml)
+        assets.forEach { asset ->
+            if (asset.isText && !asset.textContent.isNullOrBlank()) {
+                corpusBuilder.append('\n').append(asset.textContent)
+            }
+        }
+        val corpusLower = corpusBuilder.toString().lowercase(Locale.US)
+        return assets.mapNotNull { asset ->
+            val pathLower = asset.path.lowercase(Locale.US).trimStart('/')
+            val fileNameOnly = pathLower.substringAfterLast('/')
+            val isReferenced = corpusLower.contains(pathLower) ||
+                (fileNameOnly.length >= 3 && corpusLower.contains(fileNameOnly))
+            if (isReferenced) null else asset.path
+        }.toSet()
+    }
+
+    fun compressProjectAssetToWebP(
+        asset: ProjectAsset,
+        quality: Int = 80,
+    ): WebPAssetConversion? {
+        val b64 = asset.base64Content ?: return null
+        val raw = runCatching { java.util.Base64.getDecoder().decode(b64.replace("\\s".toRegex(), "")) }.getOrNull()
+            ?: runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+            ?: return null
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return null
+        val out = ByteArrayOutputStream()
+        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        bmp.compress(format, quality.coerceIn(15, 100), out)
+        bmp.recycle()
+        val webpBytes = out.toByteArray()
+        val basePath = if (asset.path.contains('.')) asset.path.substringBeforeLast('.') else asset.path
+        val newPath = "$basePath.webp"
+        val encoded = Base64.encodeToString(webpBytes, Base64.NO_WRAP)
+        val updated = ProjectAsset(
+            path = newPath,
+            mimeType = "image/webp",
+            base64Content = encoded,
+            sizeBytes = webpBytes.size,
+        )
+        return WebPAssetConversion(
+            oldPath = asset.path,
+            newAsset = updated,
+            originalBytes = raw.size,
+            compressedBytes = webpBytes.size,
+        )
+    }
+
+    fun rewriteAssetPathReferences(
+        entryHtml: String,
+        assets: List<ProjectAsset>,
+        oldPath: String,
+        newPath: String,
+    ): Pair<String, List<ProjectAsset>> {
+        if (oldPath == newPath) return entryHtml to assets
+        val oldBase = oldPath.substringAfterLast('/')
+        val newBase = newPath.substringAfterLast('/')
+        fun rewriteText(text: String): String {
+            var updated = text.replace(oldPath, newPath)
+            if (oldBase != oldPath && oldBase.isNotBlank() && !updated.contains(newPath)) {
+                updated = updated.replace(oldBase, newBase)
+            }
+            return updated
+        }
+        val nextHtml = rewriteText(entryHtml)
+        val nextAssets = assets.map { asset ->
+            if (asset.isText && asset.textContent != null) {
+                val rewritten = rewriteText(asset.textContent)
+                if (rewritten != asset.textContent) {
+                    asset.copy(textContent = rewritten, sizeBytes = rewritten.toByteArray(Charsets.UTF_8).size)
+                } else asset
+            } else asset
+        }
+        return nextHtml to nextAssets
+    }
+
+    fun buildMultiProjectBackupZip(
+        projects: List<ProjectEntity>,
+        historyByProject: Map<Long, List<ProjectHistoryEntity>> = emptyMap(),
+        decodeAssetsFn: (String) -> List<ProjectAsset>,
+    ): ByteArray {
+        val entries = linkedMapOf<String, ByteArray>()
+        val manifestProjects = JSONArray()
+
+        projects.forEachIndexed { idx, p ->
+            val slug = HtmlToolkit.slugify(p.name).ifBlank { "project" }
+            val folder = "projects/${idx + 1}_${slug}_${p.id}"
+            entries["$folder/index.html"] = p.htmlContent.toByteArray(Charsets.UTF_8)
+
+            val projectAssets = decodeAssetsFn(p.assetsJson)
+            projectAssets.forEach { asset ->
+                val data = assetToBytes(asset) ?: return@forEach
+                val safeRel = sanitizeZipPath(asset.path) ?: return@forEach
+                entries["$folder/assets/$safeRel"] = data
+            }
+
+            val histArray = JSONArray()
+            historyByProject[p.id].orEmpty().forEach { snap ->
+                histArray.put(
+                    JSONObject().apply {
+                        put("label", snap.label)
+                        put("htmlContent", snap.htmlContent)
+                        put("assetsJson", snap.assetsJson)
+                        put("createdAt", snap.createdAt)
+                    },
+                )
+            }
+
+            manifestProjects.put(
+                JSONObject().apply {
+                    put("folder", folder)
+                    put("name", p.name)
+                    put("assetsJson", p.assetsJson)
+                    put("appConfigJson", p.appConfigJson)
+                    put("publishedUrl", p.publishedUrl ?: "")
+                    put("lastProviderKey", p.lastProviderKey ?: "")
+                    put("isFavorite", p.isFavorite)
+                    put("updatedAt", p.updatedAt)
+                    put("history", histArray)
+                },
+            )
+        }
+
+        val manifest = JSONObject().apply {
+            put("app", "WebForge")
+            put("version", 3)
+            put("exportedAt", System.currentTimeMillis())
+            put("projects", manifestProjects)
+        }.toString(2)
+
+        entries["webforge_backup_manifest.json"] = manifest.toByteArray(Charsets.UTF_8)
+        return zipFileMap(entries)
+    }
+
+    fun buildSingleProjectShareZip(
+        name: String,
+        htmlContent: String,
+        assets: List<ProjectAsset>,
+        assetsJson: String,
+        appConfigJson: String,
+        publishedUrl: String? = null,
+    ): ByteArray {
+        val entries = linkedMapOf<String, ByteArray>()
+        // 1. Standard web files at root for opening in any browser/editor
+        entries["index.html"] = htmlContent.toByteArray(Charsets.UTF_8)
+        assets.forEach { asset ->
+            val data = assetToBytes(asset) ?: return@forEach
+            val safeRel = sanitizeZipPath(asset.path) ?: return@forEach
+            entries[safeRel] = data
+        }
+        // 2. WebForge manifest so importing back into WebForge preserves full config & name
+        val manifestProjects = JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("folder", "")
+                    put("name", name)
+                    put("assetsJson", assetsJson)
+                    put("appConfigJson", appConfigJson)
+                    put("publishedUrl", publishedUrl ?: "")
+                    put("lastProviderKey", "")
+                    put("isFavorite", false)
+                    put("updatedAt", System.currentTimeMillis())
+                    put("history", JSONArray())
+                },
+            )
+        }
+        entries["webforge_backup_manifest.json"] = JSONObject().apply {
+            put("app", "WebForge")
+            put("version", 3)
+            put("singleProjectShare", true)
+            put("exportedAt", System.currentTimeMillis())
+            put("projects", manifestProjects)
+        }.toString(2).toByteArray(Charsets.UTF_8)
+        return zipFileMap(entries)
+    }
+
+    fun parseBackupOrProjectZip(zipBytes: ByteArray): List<RestoredZipProject> {
+        val allEntries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val safe = sanitizeZipPath(entry.name)
+                    if (safe != null && !safe.startsWith("__MACOSX/")) {
+                        allEntries[safe] = zis.readBytes()
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        val manifestBytes = allEntries["webforge_backup_manifest.json"]
+        if (manifestBytes != null) {
+            val root = JSONObject(manifestBytes.toString(Charsets.UTF_8))
+            val arr = root.getJSONArray("projects")
+            val result = mutableListOf<RestoredZipProject>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val folder = obj.optString("folder", "").trimEnd('/')
+                val htmlBytes = if (folder.isNotEmpty()) {
+                    allEntries["$folder/index.html"]
+                } else {
+                    allEntries["index.html"]
+                }
+                val htmlContent = htmlBytes?.toString(Charsets.UTF_8) ?: continue
+
+                // Prefer binary/text assets from ZIP folder if present, fallback to assetsJson
+                val parsedAssets = mutableListOf<ProjectAsset>()
+                val assetPrefix = if (folder.isNotEmpty()) "$folder/assets/" else ""
+                allEntries.forEach { (path, bytes) ->
+                    if (path == "webforge_backup_manifest.json") return@forEach
+                    if (folder.isNotEmpty()) {
+                        if (path.startsWith(assetPrefix)) {
+                            val rel = path.removePrefix(assetPrefix)
+                            parsedAssets += bytesToProjectAsset(rel, bytes)
+                        }
+                    } else if (!path.equals("index.html", true)) {
+                        parsedAssets += bytesToProjectAsset(path, bytes)
+                    }
+                }
+
+                val histList = mutableListOf<BackupSnapshotData>()
+                val histArr = obj.optJSONArray("history")
+                if (histArr != null) {
+                    for (h in 0 until histArr.length()) {
+                        val ho = histArr.getJSONObject(h)
+                        histList += BackupSnapshotData(
+                            label = ho.optString("label", "Snapshot"),
+                            htmlContent = ho.optString("htmlContent", ""),
+                            assetsJson = ho.optString("assetsJson", "[]"),
+                            createdAt = ho.optLong("createdAt", System.currentTimeMillis()),
+                        )
+                    }
+                }
+
+                result += RestoredZipProject(
+                    name = obj.optString("name", "Restored Project"),
+                    htmlContent = htmlContent,
+                    assets = parsedAssets,
+                    appConfigJson = obj.optString("appConfigJson", "{}"),
+                    publishedUrl = obj.optString("publishedUrl").takeIf { it.isNotEmpty() },
+                    lastProviderKey = obj.optString("lastProviderKey").takeIf { it.isNotEmpty() },
+                    isFavorite = obj.optBoolean("isFavorite", false),
+                    updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                    history = histList,
+                )
+            }
+            if (result.isNotEmpty()) return result
+        }
+
+        // Fallback: plain website ZIP (contains index.html or *.html)
+        val rawAssets = allEntries.map { (path, bytes) -> bytesToProjectAsset(path, bytes) }
+        val normalized = stripCommonRootPrefix(rawAssets)
+        val entryCandidate = normalized.firstOrNull { it.path.equals("index.html", true) }
+            ?: normalized.firstOrNull { it.path.endsWith(".html", true) || it.path.endsWith(".htm", true) }
+            ?: error("لا يوجد ملف مشروع أو HTML صالح داخل ملف ZIP")
+        val remaining = normalized.filterNot { it.path == entryCandidate.path }
+        val meta = HtmlToolkit.extractSiteMetadata(entryCandidate.textContent.orEmpty(), "Imported ZIP", remaining)
+        return listOf(
+            RestoredZipProject(
+                name = meta.detectedName,
+                htmlContent = entryCandidate.textContent.orEmpty(),
+                assets = remaining,
+                appConfigJson = "{}",
+            ),
+        )
+    }
+
+    private fun bytesToProjectAsset(path: String, bytes: ByteArray): ProjectAsset {
+        val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
+        val mime = guessMimeType(ext)
+        return if (ext in textExtensions) {
+            ProjectAsset(path, mime, textContent = bytes.toString(Charsets.UTF_8), sizeBytes = bytes.size)
+        } else {
+            val encoded = runCatching { Base64.encodeToString(bytes, Base64.NO_WRAP) }
+                .getOrElse { java.util.Base64.getEncoder().encodeToString(bytes) }
+            ProjectAsset(path, mime, base64Content = encoded, sizeBytes = bytes.size)
+        }
+    }
+
+    fun encodeProjectSharePayload(
+        name: String,
+        htmlContent: String,
+        appConfigJson: String = "{}",
+    ): String {
+        val json = JSONObject().apply {
+            put("v", 1)
+            put("name", name)
+            put("html", htmlContent)
+            put("config", appConfigJson)
+        }.toString()
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { gz ->
+            gz.write(json.toByteArray(Charsets.UTF_8))
+        }
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(baos.toByteArray())
+    }
+
+    fun decodeProjectSharePayload(encodedPayload: String): RestoredZipProject? {
+        if (encodedPayload.isBlank()) return null
+        return runCatching {
+            val compressed = java.util.Base64.getUrlDecoder().decode(encodedPayload.trim())
+            val jsonStr = GZIPInputStream(ByteArrayInputStream(compressed)).use { gz ->
+                gz.readBytes().toString(Charsets.UTF_8)
+            }
+            val obj = JSONObject(jsonStr)
+            RestoredZipProject(
+                name = obj.optString("name", "Shared Project"),
+                htmlContent = obj.getString("html"),
+                assets = emptyList(),
+                appConfigJson = obj.optString("config", "{}"),
+            )
+        }.getOrNull()
+    }
+
+    fun encodeProjectShareUri(
+        name: String,
+        htmlContent: String,
+        appConfigJson: String = "{}",
+    ): String {
+        val payload = encodeProjectSharePayload(name, htmlContent, appConfigJson)
+        return "https://webforge.app/?wf_import=$payload"
+    }
+
+    fun decodeProjectShareUri(uri: Uri?): RestoredZipProject? {
+        if (uri == null) return null
+        val payload = uri.getQueryParameter("wf_import") ?: return null
+        return decodeProjectSharePayload(payload)
     }
 
     fun buildWebsiteZip(
@@ -143,6 +516,47 @@ object ZipArchiveManager {
     ): ByteArray {
         val entries = buildWebsiteFileMap(context, projectName, html, assets, config, includePwa)
         return zipFileMap(entries)
+    }
+
+    fun prepareWebsiteEntryHtml(
+        projectName: String,
+        html: String,
+        config: AppExportConfig,
+        includePwa: Boolean,
+    ): String {
+        require(html.isNotBlank()) { "لا يمكن تصدير موقع فارغ بدون محتوى HTML." }
+        val slug = config.siteSlug.trim().ifBlank { HtmlToolkit.slugify(projectName) }
+        val domainBase = config.customDomain.trim()
+            .takeIf { it.isNotEmpty() }
+            ?.let { if (it.startsWith("http")) it.trimEnd('/') else "https://${it.trimEnd('/')}" }
+            ?: "https://$slug.web.app"
+
+        var finalHtml = if (!includePwa && html.contains("<html", ignoreCase = true)) {
+            html
+        } else {
+            val normalizedHtml = HtmlToolkit.applyFullWebsiteSettingsToHtml(
+                rawHtml = html,
+                title = config.appName.ifBlank { projectName },
+                siteUrlOrDomain = domainBase,
+                description = config.seoDescription,
+                shareImageUrl = config.shareImageUrl,
+                lang = config.siteLang,
+                dir = config.siteDir,
+                faviconHref = config.faviconUrl.ifBlank { "favicon.png" },
+                themeColorHex = config.themeColorHex,
+            )
+            HtmlToolkit.injectViewportSeoAndIcon(
+                rawHtml = normalizedHtml,
+                title = config.appName.ifBlank { projectName },
+                description = config.seoDescription,
+                themeColorHex = config.themeColorHex,
+                hasFavicon = true,
+            )
+        }
+        if (includePwa) {
+            finalHtml = HtmlToolkit.injectPwaLinks(finalHtml)
+        }
+        return finalHtml
     }
 
     fun buildWebsiteFileMap(
@@ -161,27 +575,7 @@ object ZipArchiveManager {
             ?.let { if (it.startsWith("http")) it.trimEnd('/') else "https://${it.trimEnd('/')}" }
             ?: "https://$slug.web.app"
 
-        val normalizedHtml = HtmlToolkit.applyFullWebsiteSettingsToHtml(
-            rawHtml = html,
-            title = config.appName.ifBlank { projectName },
-            siteUrlOrDomain = domainBase,
-            description = config.seoDescription,
-            shareImageUrl = config.shareImageUrl,
-            lang = config.siteLang,
-            dir = config.siteDir,
-            faviconHref = config.faviconUrl.ifBlank { "favicon.png" },
-            themeColorHex = config.themeColorHex,
-        )
-        var finalHtml = HtmlToolkit.injectViewportSeoAndIcon(
-            rawHtml = normalizedHtml,
-            title = config.appName.ifBlank { projectName },
-            description = config.seoDescription,
-            themeColorHex = config.themeColorHex,
-            hasFavicon = true,
-        )
-        if (includePwa) {
-            finalHtml = HtmlToolkit.injectPwaLinks(finalHtml)
-        }
+        val finalHtml = prepareWebsiteEntryHtml(projectName, html, config, includePwa)
 
         val htmlBytes = finalHtml.toByteArray(Charsets.UTF_8)
         files["index.html"] = htmlBytes
@@ -249,6 +643,32 @@ object ZipArchiveManager {
         return files
     }
 
+    fun prepareAndroidCapacitorEntryHtml(
+        projectName: String,
+        html: String,
+        config: AppExportConfig,
+    ): String {
+        val safeAppName = config.appName.ifBlank { projectName }.trim().ifBlank { "WebForge App" }
+        require(html.isNotBlank()) { "لا يمكن تصدير مشروع أندرويد فارغ بدون كود HTML." }
+        val themeColor = normalizeHexColor(config.themeColorHex)
+        val baseHtml = if (html.contains("<html", ignoreCase = true)) {
+            html
+        } else {
+            HtmlToolkit.injectViewportSeoAndIcon(
+                rawHtml = html,
+                title = safeAppName,
+                description = config.seoDescription,
+                themeColorHex = themeColor,
+                hasFavicon = true,
+            )
+        }
+        return if (config.adsEnabled && config.customHtmlAdScript.isNotBlank()) {
+            com.example.domain.apk.OnDeviceApkBuilder.injectIosRuntimeShellHtml(baseHtml, safeAppName, config)
+        } else {
+            baseHtml
+        }
+    }
+
     fun buildAndroidWebViewProjectZip(
         context: Context,
         projectName: String,
@@ -265,13 +685,7 @@ object ZipArchiveManager {
         val statusColor = normalizeHexColor(config.statusBarColorHex)
         val iconSource = resolveIconPngBytes(context, config.customIconBase64)
 
-        val finalHtml = HtmlToolkit.injectViewportSeoAndIcon(
-            rawHtml = html,
-            title = safeAppName,
-            description = config.seoDescription,
-            themeColorHex = themeColor,
-            hasFavicon = true,
-        )
+        val wwwHtml = prepareAndroidCapacitorEntryHtml(projectName, html, config)
 
         val files = linkedMapOf<String, ByteArray>()
 
@@ -609,9 +1023,6 @@ object ZipArchiveManager {
             files["app/src/main/res/mipmap-$d/ic_launcher_round.png"] = png
         }
 
-        val wwwHtml = if (config.adsEnabled && config.customHtmlAdScript.isNotBlank()) {
-            com.example.domain.apk.OnDeviceApkBuilder.injectIosRuntimeShellHtml(finalHtml, safeAppName, config)
-        } else finalHtml
         files["app/src/main/assets/www/index.html"] = wwwHtml.toByteArray(Charsets.UTF_8)
         files["app/src/main/assets/www/favicon.png"] = resizePng(iconSource, 64)
         assets.forEach { asset ->
