@@ -415,4 +415,155 @@ class ExampleRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    fun `multiProjectBackupZip shareZip projectStatsWithPdf and externalPdfOpener fallback work safely`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        val p1 = com.example.data.local.ProjectEntity(
+            id = 10L,
+            name = "Alpha Site",
+            htmlContent = "<h1>Alpha</h1>",
+            assetsJson = "[]",
+            appConfigJson = """{"appName":"Alpha"}""",
+            publishedUrl = null,
+            lastProviderKey = null,
+            updatedAt = 1_700_000_000_000L,
+        )
+        val snap = com.example.data.local.ProjectHistoryEntity(
+            id = 1L,
+            projectId = 10L,
+            label = "Snap 1",
+            htmlContent = "<h1>Old Alpha</h1>",
+            assetsJson = "[]",
+            createdAt = 1_700_000_000_000L,
+        )
+        val backupZip = ZipArchiveManager.buildMultiProjectBackupZip(
+            projects = listOf(p1),
+            historyByProject = mapOf(10L to listOf(snap)),
+            decodeAssetsFn = { emptyList() },
+        )
+        val parsed = ZipArchiveManager.parseBackupOrProjectZip(backupZip)
+        assertEquals(1, parsed.size)
+        assertEquals("Alpha Site", parsed[0].name)
+        assertEquals("<h1>Alpha</h1>", parsed[0].htmlContent)
+        assertEquals(1, parsed[0].history.size)
+
+        val shareZip = ZipArchiveManager.buildSingleProjectShareZip(
+            name = "Beta",
+            htmlContent = "<h1>Beta</h1>",
+            assets = listOf(com.example.data.model.ProjectAsset("app.js", "application/javascript", textContent = "console.log(1)")),
+            assetsJson = "[]",
+            appConfigJson = "{}",
+        )
+        val parsedShare = ZipArchiveManager.parseBackupOrProjectZip(shareZip)
+        assertEquals(1, parsedShare.size)
+        assertEquals("Beta", parsedShare[0].name)
+        assertTrue(parsedShare[0].assets.any { it.path == "app.js" })
+
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.local.WebForgeDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        try {
+            val repo = com.example.data.repository.ProjectRepository(db.projectDao(), context)
+            val pdfBytes = "%PDF-1.4\n%%EOF".toByteArray()
+            val pid = repo.saveProject(
+                id = 0L,
+                name = "PDF Catalog",
+                htmlContent = "<h1>Docs</h1>",
+                assets = listOf(
+                    com.example.data.model.ProjectAsset(
+                        path = "docs/guide.pdf",
+                        mimeType = "application/pdf",
+                        base64Content = android.util.Base64.encodeToString(pdfBytes, android.util.Base64.NO_WRAP),
+                        sizeBytes = pdfBytes.size,
+                    ),
+                ),
+                config = AppExportConfig(appName = "PDF Catalog"),
+                publishedUrl = null,
+                lastProvider = null,
+                isFavorite = false,
+            )
+            val summary = repo.allProjects.first().first { it.id == pid }
+            assertEquals(1, summary.pdfCount)
+            assertEquals("<h1>Docs</h1>".toByteArray().size + pdfBytes.size, summary.totalSizeBytes)
+            assertTrue(summary.createdAt > 0L)
+        } finally {
+            db.close()
+        }
+
+        val payload = ZipArchiveManager.encodeProjectSharePayload("Gamma", "<h1>Gamma</h1>", "{}")
+        val decoded = ZipArchiveManager.decodeProjectSharePayload(payload)
+        assertEquals("Gamma", decoded?.name)
+        assertEquals("<h1>Gamma</h1>", decoded?.htmlContent)
+
+        // Verify ExternalPdfOpener writes cache file, checks installed apps, and opens/chooses safely without crashing
+        val cachedPdf = com.example.domain.pdf.ExternalPdfOpener.writePdfToCacheFile(
+            context,
+            "docs/my report.pdf",
+            "%PDF-1.4\n%%EOF".toByteArray(),
+        )
+        assertTrue(cachedPdf.exists())
+        assertTrue(!com.example.domain.pdf.ExternalPdfOpener.isPackageInstalled(context, "cn.wps.moffice_eng"))
+        val apps = com.example.domain.pdf.ExternalPdfOpener.queryInstalledPdfApps(context)
+        assertTrue(apps.isEmpty())
+        val chooserResult = com.example.domain.pdf.ExternalPdfOpener.openPdfExternal(
+            context = context,
+            pdfFile = cachedPdf,
+            packageName = null,
+        )
+        assertTrue(chooserResult.isSuccess)
+    }
+
+    @Test
+    fun `biometricCapability mainActivityHost and settingsRepository lock pin persistence work cleanly`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // BiometricPrompt requires MainActivity to extend FragmentActivity
+        assertTrue(
+            "MainActivity must extend FragmentActivity for BiometricPrompt",
+            androidx.fragment.app.FragmentActivity::class.java.isAssignableFrom(MainActivity::class.java),
+        )
+
+        val capability = com.example.domain.security.BiometricAuthHelper.checkBiometricCapability(context)
+        assertTrue(capability.status in com.example.domain.security.BiometricStatus.entries)
+
+        val repo = com.example.data.local.SettingsRepository(context)
+        repo.setBiometricLockConfig(
+            enabled = true,
+            lockOnBackground = false,
+            inactivityMinutes = 15,
+            allowDeviceCredential = false,
+        )
+        repo.setBackupPin("4829")
+
+        val saved = repo.settingsFlow.first()
+        assertTrue(saved.biometricLockEnabled)
+        assertTrue(!saved.lockOnBackground)
+        assertEquals(15, saved.inactivityLockMinutes)
+        assertTrue(!saved.allowDeviceCredentialFallback)
+        assertTrue(saved.hasBackupPin)
+        assertTrue("Raw PIN must never be stored in DataStore", saved.backupPinHash != "4829")
+        assertTrue(
+            com.example.domain.security.PinSecurityHelper.verifyPin(
+                "4829",
+                saved.backupPinHash,
+                saved.backupPinSalt,
+            ),
+        )
+        assertTrue(
+            !com.example.domain.security.PinSecurityHelper.verifyPin(
+                "0000",
+                saved.backupPinHash,
+                saved.backupPinSalt,
+            ),
+        )
+
+        repo.setBackupPin(null)
+        repo.setBiometricLockConfig(enabled = false)
+        val cleared = repo.settingsFlow.first()
+        assertTrue(!cleared.biometricLockEnabled)
+        assertTrue(!cleared.hasBackupPin)
+    }
 }

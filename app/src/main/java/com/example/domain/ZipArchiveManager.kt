@@ -71,6 +71,40 @@ object ZipArchiveManager {
         val isZip = fileName.endsWith(".zip", ignoreCase = true) ||
             (rawBytes.size >= 4 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte())
 
+        val isPdf = fileName.endsWith(".pdf", ignoreCase = true) ||
+            (rawBytes.size >= 5 &&
+                rawBytes[0] == 0x25.toByte() &&
+                rawBytes[1] == 0x50.toByte() &&
+                rawBytes[2] == 0x44.toByte() &&
+                rawBytes[3] == 0x46.toByte() &&
+                rawBytes[4] == 0x2D.toByte())
+
+        if (isPdf) {
+            val cleanFileName = fileName.ifBlank { "document.pdf" }
+                .let { if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf" }
+            val safePath = "docs/${cleanFileName.replace(Regex("[^A-Za-z0-9._\\-\\u0600-\\u06FF ]"), "_")}"
+            val baseName = cleanFileName.substringBeforeLast('.').ifBlank { "PDF Document" }
+            val pdfAsset = ProjectAsset(
+                path = safePath,
+                mimeType = "application/pdf",
+                base64Content = Base64.encodeToString(rawBytes, Base64.NO_WRAP),
+                sizeBytes = rawBytes.size,
+            )
+            val wrapperHtml = buildPdfWrapperHtml(title = baseName, pdfPath = safePath, sizeBytes = rawBytes.size)
+            val meta = HtmlToolkit.extractSiteMetadata(
+                html = wrapperHtml,
+                fallbackName = baseName,
+                assets = listOf(pdfAsset),
+                fileName = cleanFileName,
+            )
+            return ImportedProjectResult(
+                suggestedName = baseName,
+                entryHtml = wrapperHtml,
+                assets = listOf(pdfAsset),
+                detectedMetadata = meta,
+            )
+        }
+
         if (!isZip) {
             val htmlText = rawBytes.toString(Charsets.UTF_8)
             val baseName = fileName.substringBeforeLast('.').ifBlank { "Web Project" }
@@ -1226,7 +1260,40 @@ object ZipArchiveManager {
         "woff" -> "font/woff"
         "woff2" -> "font/woff2"
         "ttf" -> "font/ttf"
+        "pdf" -> "application/pdf"
         else -> "application/octet-stream"
+    }
+
+    private fun buildPdfWrapperHtml(title: String, pdfPath: String, sizeBytes: Int): String {
+        val safeTitle = escapeXml(title)
+        val safePath = escapeXml(pdfPath)
+        val kb = String.format(Locale.US, "%.1f KB", sizeBytes / 1024f)
+        return """
+            <!DOCTYPE html>
+            <html lang="ar" dir="rtl">
+            <head>
+              <meta charset="UTF-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+              <title>$safeTitle</title>
+              <style>
+                body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0C0A20;color:#F4F6FF;font-family:system-ui,sans-serif;padding:24px}
+                .card{max-width:440px;width:100%;background:#171535;border:1px solid #352F72;border-radius:20px;padding:24px;text-align:center;box-shadow:0 16px 40px rgba(0,0,0,.35)}
+                .badge{display:inline-block;padding:6px 14px;border-radius:999px;background:rgba(244,63,94,.16);color:#FB7185;font-weight:700;font-size:13px;margin-bottom:12px}
+                h1{margin:0 0 8px;font-size:20px}
+                p{margin:0 0 18px;color:#B2B8E0;font-size:14px}
+                a{display:inline-block;padding:12px 22px;border-radius:12px;background:linear-gradient(135deg,#6C4BF4,#2DD4BF);color:#fff;text-decoration:none;font-weight:700}
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <div class="badge">PDF • $kb</div>
+                <h1>$safeTitle</h1>
+                <p>$safePath</p>
+                <a href="$safePath">فتح ملف PDF</a>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
     }
 
     private fun normalizeHexColor(input: String): String {

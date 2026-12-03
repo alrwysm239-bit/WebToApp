@@ -16,10 +16,12 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.EditorTheme
 import com.example.data.model.HostingProvider
 import com.example.data.model.ThemeMode
+import com.example.domain.security.PinSecurityHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.webForgeDataStore by preferencesDataStore(name = "webforge_settings")
 
@@ -49,7 +51,18 @@ data class UserSettings(
     val lastProjectId: Long = 0L,
     val savedTokens: SavedTokens = SavedTokens(),
     val aiAssistantSettings: AiAssistantSettings = AiAssistantSettings(),
-)
+    val defaultPdfViewerPackage: String? = null,
+    val pdfLastPages: Map<String, Int> = emptyMap(),
+    val biometricLockEnabled: Boolean = false,
+    val lockOnBackground: Boolean = true,
+    val inactivityLockMinutes: Int = 5,
+    val allowDeviceCredentialFallback: Boolean = true,
+    val backupPinHash: String? = null,
+    val backupPinSalt: String? = null,
+) {
+    val hasBackupPin: Boolean
+        get() = !backupPinHash.isNullOrBlank() && !backupPinSalt.isNullOrBlank()
+}
 
 class SettingsRepository(private val context: Context) {
     private object Keys {
@@ -79,6 +92,15 @@ class SettingsRepository(private val context: Context) {
         val AI_ASSIST_TEMPERATURE = floatPreferencesKey("ai_assist_temperature")
         val AI_ASSIST_LENGTH = stringPreferencesKey("ai_assist_length")
         val AI_ASSIST_LANGUAGE = stringPreferencesKey("ai_assist_language")
+        val DEFAULT_PDF_VIEWER_PKG = stringPreferencesKey("default_pdf_viewer_pkg")
+        val PDF_LAST_PAGES_JSON = stringPreferencesKey("pdf_last_pages_json")
+
+        val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
+        val LOCK_ON_BACKGROUND = booleanPreferencesKey("lock_on_background")
+        val INACTIVITY_LOCK_MINUTES = intPreferencesKey("inactivity_lock_minutes")
+        val ALLOW_DEVICE_CREDENTIAL_FALLBACK = booleanPreferencesKey("allow_device_credential_fallback")
+        val BACKUP_PIN_HASH = stringPreferencesKey("backup_pin_hash")
+        val BACKUP_PIN_SALT = stringPreferencesKey("backup_pin_salt")
     }
 
     val settingsFlow: Flow<UserSettings> = context.webForgeDataStore.data
@@ -117,6 +139,16 @@ class SettingsRepository(private val context: Context) {
                         responseLength = AiResponseLength.fromKey(prefs[Keys.AI_ASSIST_LENGTH]),
                         replyLanguage = prefs[Keys.AI_ASSIST_LANGUAGE] ?: "auto",
                     ),
+                    defaultPdfViewerPackage = prefs[Keys.DEFAULT_PDF_VIEWER_PKG]?.takeIf { it.isNotBlank() },
+                    pdfLastPages = decodePdfLastPages(prefs[Keys.PDF_LAST_PAGES_JSON]),
+                    biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK_ENABLED] ?: false,
+                    lockOnBackground = prefs[Keys.LOCK_ON_BACKGROUND] ?: true,
+                    inactivityLockMinutes = (prefs[Keys.INACTIVITY_LOCK_MINUTES] ?: 5).let {
+                        if (it in setOf(0, 1, 5, 15)) it else 5
+                    },
+                    allowDeviceCredentialFallback = prefs[Keys.ALLOW_DEVICE_CREDENTIAL_FALLBACK] ?: true,
+                    backupPinHash = prefs[Keys.BACKUP_PIN_HASH]?.takeIf { it.isNotBlank() },
+                    backupPinSalt = prefs[Keys.BACKUP_PIN_SALT]?.takeIf { it.isNotBlank() },
                 )
             }.getOrDefault(UserSettings())
         }
@@ -234,6 +266,85 @@ class SettingsRepository(private val context: Context) {
             prefs.remove(Keys.FIREBASE_TOKEN)
             prefs.remove(Keys.FIREBASE_SITE)
         }
+    }
+
+    suspend fun setDefaultPdfViewerPackage(packageName: String?) {
+        safeEdit { prefs ->
+            val clean = packageName?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.DEFAULT_PDF_VIEWER_PKG)
+            } else {
+                prefs[Keys.DEFAULT_PDF_VIEWER_PKG] = clean
+            }
+        }
+    }
+
+    suspend fun setPdfLastPage(pdfKey: String, pageIndex: Int) {
+        if (pdfKey.isBlank()) return
+        safeEdit { prefs ->
+            val map = decodePdfLastPages(prefs[Keys.PDF_LAST_PAGES_JSON]).toMutableMap()
+            map[pdfKey] = pageIndex.coerceAtLeast(0)
+            // Keep at most 80 recent PDF bookmarks
+            val trimmed = if (map.size > 80) {
+                map.entries.toList().takeLast(80).associate { it.key to it.value }
+            } else {
+                map
+            }
+            val obj = JSONObject()
+            trimmed.forEach { (k, v) -> obj.put(k, v) }
+            prefs[Keys.PDF_LAST_PAGES_JSON] = obj.toString()
+        }
+    }
+
+    suspend fun setBiometricLockConfig(
+        enabled: Boolean? = null,
+        lockOnBackground: Boolean? = null,
+        inactivityMinutes: Int? = null,
+        allowDeviceCredential: Boolean? = null,
+    ) {
+        safeEdit { prefs ->
+            if (enabled != null) prefs[Keys.BIOMETRIC_LOCK_ENABLED] = enabled
+            if (lockOnBackground != null) prefs[Keys.LOCK_ON_BACKGROUND] = lockOnBackground
+            if (inactivityMinutes != null) {
+                prefs[Keys.INACTIVITY_LOCK_MINUTES] = if (inactivityMinutes in setOf(0, 1, 5, 15)) {
+                    inactivityMinutes
+                } else {
+                    5
+                }
+            }
+            if (allowDeviceCredential != null) {
+                prefs[Keys.ALLOW_DEVICE_CREDENTIAL_FALLBACK] = allowDeviceCredential
+            }
+        }
+    }
+
+    suspend fun setBackupPin(pin: String?) {
+        safeEdit { prefs ->
+            if (pin.isNullOrBlank()) {
+                prefs.remove(Keys.BACKUP_PIN_HASH)
+                prefs.remove(Keys.BACKUP_PIN_SALT)
+            } else {
+                require(PinSecurityHelper.isValidPinFormat(pin)) { "Invalid PIN format" }
+                val salt = PinSecurityHelper.generateSaltHex()
+                val hash = PinSecurityHelper.hashPin(pin, salt)
+                prefs[Keys.BACKUP_PIN_SALT] = salt
+                prefs[Keys.BACKUP_PIN_HASH] = hash
+            }
+        }
+    }
+
+    private fun decodePdfLastPages(raw: String?): Map<String, Int> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optInt(k, 0).coerceAtLeast(0))
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 
     suspend fun clearAll() {

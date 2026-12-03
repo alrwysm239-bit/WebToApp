@@ -126,6 +126,7 @@ fun PreviewScreen(
     onPublishClick: () -> Unit,
     onCaptureScreenshotToAi: (Bitmap) -> Unit = {},
     onFixConsoleErrorsWithAi: (Bitmap?) -> Unit = {},
+    onOpenPdfAsset: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -365,6 +366,7 @@ fun PreviewScreen(
                                 loadKey = loadKey,
                                 isOffline = state.isEffectiveOffline,
                                 onConsoleLog = onConsoleLog,
+                                onOpenPdfAsset = onOpenPdfAsset,
                                 onWebViewReady = { webViewRef = it },
                             )
                         }
@@ -527,6 +529,7 @@ fun PreviewScreen(
                     loadKey = "fs-${state.previewRevision}-${fsHtml.hashCode()}",
                     isOffline = state.isEffectiveOffline,
                     onConsoleLog = onConsoleLog,
+                    onOpenPdfAsset = onOpenPdfAsset,
                 )
                 Surface(
                     onClick = { showFullscreen = false },
@@ -588,12 +591,14 @@ fun LiveHtmlWebView(
     loadKey: String,
     isOffline: Boolean,
     onConsoleLog: (String, String) -> Unit,
+    onOpenPdfAsset: (String) -> Unit = {},
     onWebViewReady: (WebView) -> Unit = {},
 ) {
     val latestAssetsMap by rememberUpdatedState(
         assets.associateBy { it.path.lowercase().trimStart('/') },
     )
     val latestOnConsoleLog by rememberUpdatedState(onConsoleLog)
+    val latestOnOpenPdfAsset by rememberUpdatedState(onOpenPdfAsset)
     val lastLoadedKey = remember { mutableStateOf("") }
     val lastScale = remember { mutableStateOf(-1) }
 
@@ -639,6 +644,25 @@ fun LiveHtmlWebView(
                     }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean {
+                        val url = request?.url ?: return false
+                        if (url.host.equals("webforge.local", ignoreCase = true)) {
+                            val relPath = url.path?.trimStart('/')?.lowercase().orEmpty()
+                            if (relPath.endsWith(".pdf")) {
+                                val matched = latestAssetsMap[relPath]
+                                    ?: latestAssetsMap.entries.firstOrNull { it.key.endsWith("/$relPath") }?.value
+                                if (matched != null) {
+                                    latestOnOpenPdfAsset(matched.path)
+                                    return true
+                                }
+                            }
+                        }
+                        return false
+                    }
+
                     override fun shouldInterceptRequest(
                         view: WebView?,
                         request: WebResourceRequest?,

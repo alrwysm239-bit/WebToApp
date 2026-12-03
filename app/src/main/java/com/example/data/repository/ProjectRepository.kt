@@ -38,17 +38,23 @@ class ProjectRepository(
 
     val allProjects: Flow<List<ProjectSummary>> = dao.observeAllProjects().map { entities ->
         entities.map { entity ->
+            val assetStats = summarizeAssets(entity.assetsJson)
+            val htmlBytes = entity.htmlContent.toByteArray(Charsets.UTF_8).size
+            val createdAt = extractCreatedAt(entity.appConfigJson, entity.updatedAt)
             ProjectSummary(
                 id = entity.id,
                 name = entity.name,
                 updatedAt = entity.updatedAt,
-                assetCount = countAssets(entity.assetsJson),
+                assetCount = assetStats.count,
                 htmlLength = entity.htmlContent.length,
                 publishedUrl = entity.publishedUrl,
                 lastProvider = HostingProvider.fromKey(entity.lastProviderKey),
                 isFavorite = entity.isFavorite,
-                htmlSizeBytes = entity.htmlContent.toByteArray(Charsets.UTF_8).size,
+                htmlSizeBytes = htmlBytes,
                 thumbnailPath = ProjectThumbnailGenerator.existingThumbnailPath(context, entity.id),
+                createdAt = createdAt,
+                totalSizeBytes = htmlBytes + assetStats.totalBytes,
+                pdfCount = assetStats.pdfCount,
             )
         }
     }
@@ -81,16 +87,29 @@ class ProjectRepository(
         lastProvider: HostingProvider?,
         isFavorite: Boolean,
     ): Long {
+        val now = System.currentTimeMillis()
+        val existingCreatedAt = if (id > 0L) {
+            dao.getProjectById(id)?.let { existing ->
+                extractCreatedAt(existing.appConfigJson, existing.updatedAt)
+            } ?: now
+        } else {
+            now
+        }
+        val configJson = runCatching {
+            JSONObject(encodeConfig(config)).apply {
+                put("createdAt", existingCreatedAt)
+            }.toString()
+        }.getOrElse { encodeConfig(config) }
         val entity = ProjectEntity(
             id = id,
             name = name.ifBlank { "WebForge Project" },
             htmlContent = htmlContent,
             assetsJson = encodeAssets(assets),
-            appConfigJson = encodeConfig(config),
+            appConfigJson = configJson,
             publishedUrl = publishedUrl,
             lastProviderKey = lastProvider?.key,
             isFavorite = isFavorite,
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = now,
         )
         return dao.upsertProject(entity)
     }
@@ -477,8 +496,37 @@ class ProjectRepository(
         }.getOrDefault(emptyList())
     }
 
-    private fun countAssets(json: String): Int {
-        if (json.isBlank()) return 0
-        return runCatching { JSONArray(json).length() }.getOrDefault(0)
+    private data class AssetJsonStats(
+        val count: Int,
+        val totalBytes: Int,
+        val pdfCount: Int,
+    )
+
+    private fun summarizeAssets(json: String): AssetJsonStats {
+        if (json.isBlank()) return AssetJsonStats(0, 0, 0)
+        return runCatching {
+            val array = JSONArray(json)
+            var totalBytes = 0
+            var pdfCount = 0
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val size = obj.optInt("sizeBytes", 0).coerceAtLeast(0)
+                totalBytes += if (size > 0) size else obj.optString("text", "").length
+                val path = obj.optString("path", "")
+                val mime = obj.optString("mimeType", "")
+                if (path.endsWith(".pdf", ignoreCase = true) || mime.equals("application/pdf", ignoreCase = true)) {
+                    pdfCount++
+                }
+            }
+            AssetJsonStats(array.length(), totalBytes, pdfCount)
+        }.getOrDefault(AssetJsonStats(0, 0, 0))
+    }
+
+    private fun extractCreatedAt(appConfigJson: String, fallback: Long): Long {
+        if (appConfigJson.isBlank() || appConfigJson == "{}") return fallback
+        return runCatching {
+            val v = JSONObject(appConfigJson).optLong("createdAt", 0L)
+            if (v > 0L) v else fallback
+        }.getOrDefault(fallback)
     }
 }

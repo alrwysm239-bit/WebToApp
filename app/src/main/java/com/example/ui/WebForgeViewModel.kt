@@ -71,6 +71,10 @@ import com.example.domain.WebPConversionResult
 import com.example.domain.ZipArchiveManager
 import com.example.domain.apk.CustomKeystoreManager
 import com.example.domain.apk.OnDeviceApkBuilder
+import com.example.domain.pdf.ExternalPdfOpener
+import com.example.domain.pdf.PdfTextExtractor
+import com.example.domain.security.PinSecurityHelper
+import com.example.ui.components.ActivePdfDocument
 import com.example.ui.i18n.stringsFor
 import com.example.work.AiOfflineSyncWorker
 import java.io.File
@@ -137,6 +141,10 @@ data class WebForgeUiState(
     val keystoreInfo: CustomKeystoreManager.SavedKeystoreInfo = CustomKeystoreManager.SavedKeystoreInfo(),
     val unusedAssetPaths: Set<String> = emptySet(),
     val isFixingAuditWithAi: Boolean = false,
+    val activePdfDocument: ActivePdfDocument? = null,
+    val openWithPdfDocument: ActivePdfDocument? = null,
+    val isSecurityReady: Boolean = false,
+    val isAppLocked: Boolean = false,
 ) {
     fun readinessReport(): ExportReadinessReport = ExportReadinessChecker.evaluate(
         projectName = projectName,
@@ -206,6 +214,13 @@ sealed interface UiEvent {
     data class SaveBytesToSaf(val suggestedName: String, val mimeType: String, val bytes: ByteArray) : UiEvent
 }
 
+sealed interface PinVerifyResult {
+    data object Success : PinVerifyResult
+    data object NotConfigured : PinVerifyResult
+    data class Invalid(val attemptsLeft: Int) : PinVerifyResult
+    data class LockedOut(val remainingSeconds: Int) : PinVerifyResult
+}
+
 class WebForgeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val context: Context = application.applicationContext
@@ -267,6 +282,14 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     private var projectEpoch: Long = 0L
     private val saveMutex = Mutex()
 
+    private var hasEvaluatedInitialLock = false
+    private var lastBackgroundedAtMs: Long = 0L
+    private var lastInteractionAtMs: Long = System.currentTimeMillis()
+    private var suppressNextBackgroundLockFlag: Boolean = false
+    private var isBiometricPromptActiveFlag: Boolean = false
+    private var failedPinAttempts: Int = 0
+    private var pinLockoutUntilMs: Long = 0L
+
     private sealed interface LastAiRequest {
         data class GenerateSite(val prompt: String, val mobileAppMode: Boolean) : LastAiRequest
         data class QuickAction(val action: AiQuickAction) : LastAiRequest
@@ -289,7 +312,21 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             settingsRepo.settingsFlow
                 .catch { emit(UserSettings()) }
                 .collect { settings ->
-                    _uiState.update { it.copy(settings = settings) }
+                    _uiState.update { cur ->
+                        val nextLocked = if (!hasEvaluatedInitialLock) {
+                            hasEvaluatedInitialLock = true
+                            settings.biometricLockEnabled
+                        } else if (!settings.biometricLockEnabled) {
+                            false
+                        } else {
+                            cur.isAppLocked
+                        }
+                        cur.copy(
+                            settings = settings,
+                            isSecurityReady = true,
+                            isAppLocked = nextLocked,
+                        )
+                    }
                 }
         }
 
@@ -884,7 +921,15 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 }
                 scheduleLintDetection(imported.entryHtml)
                 flushProjectToRoom("Imported file")
-                emitMessage("${imported.suggestedName} (${imported.assets.size + 1} ${strings().assetsCountLabel})")
+                val importedPdf = imported.assets.firstOrNull {
+                    it.path.endsWith(".pdf", ignoreCase = true) ||
+                        it.mimeType.equals("application/pdf", ignoreCase = true)
+                }
+                if (importedPdf != null) {
+                    openPdfAsset(importedPdf.path)
+                } else {
+                    emitMessage("${imported.suggestedName} (${imported.assets.size + 1} ${strings().assetsCountLabel})")
+                }
             }.onFailure { err ->
                 _uiState.update { it.copy(isImporting = false) }
                 emitMessage(err.localizedMessage ?: "Import failed")
@@ -3573,6 +3618,331 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun duplicateProjectAsset(path: String) {
+        val asset = _uiState.value.assets.firstOrNull { it.path == path } ?: return
+        val existing = _uiState.value.assets.map { it.path.lowercase(Locale.US) }.toSet()
+        val extPart = if (asset.path.contains('.')) ".${asset.path.substringAfterLast('.')}" else ""
+        val basePart = if (asset.path.contains('.')) asset.path.substringBeforeLast('.') else asset.path
+        var idx = 1
+        var candidate = "${basePart}_copy$extPart"
+        while (candidate.lowercase(Locale.US) in existing && idx < 99) {
+            idx++
+            candidate = "${basePart}_copy$idx$extPart"
+        }
+        _uiState.update { st ->
+            st.copy(
+                assets = st.assets + asset.copy(path = candidate),
+                previewRevision = st.previewRevision + 1,
+            )
+        }
+        scheduleAutoSave()
+        emitMessage("$candidate ✓")
+    }
+
+    // PDF Support (Internal Reader + External Open With / WPS Office)
+    fun openPdfAsset(assetPath: String, forceOpenWithSheet: Boolean = false) {
+        val asset = _uiState.value.assets.firstOrNull { it.path.equals(assetPath, ignoreCase = true) } ?: return
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@withContext null
+                val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                val key = PdfTextExtractor.computePdfKey(asset.path, bytes)
+                ActivePdfDocument(
+                    fileName = asset.path,
+                    assetPath = asset.path,
+                    pdfKey = key,
+                    cacheFile = cacheFile,
+                    sizeBytes = bytes.size,
+                )
+            }
+            if (doc == null) {
+                emitMessage(if (_uiState.value.settings.language.isRtl) "تعذر قراءة ملف PDF" else "Unable to read PDF file")
+                return@launch
+            }
+            dispatchPdfOpen(doc, forceOpenWithSheet)
+        }
+    }
+
+    fun openExternalPdfUri(uri: Uri, forceOpenWithSheet: Boolean = false) {
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                runCatching {
+                    val asset = ZipArchiveManager.readAssetFromUri(context, uri, "")
+                    val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@runCatching null
+                    val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                    val key = PdfTextExtractor.computePdfKey(asset.path, bytes)
+                    ActivePdfDocument(
+                        fileName = asset.path,
+                        assetPath = null,
+                        pdfKey = key,
+                        cacheFile = cacheFile,
+                        sizeBytes = bytes.size,
+                    )
+                }.getOrNull()
+            }
+            if (doc == null) {
+                emitMessage(if (_uiState.value.settings.language.isRtl) "تعذر فتح ملف PDF المحدد" else "Unable to open selected PDF")
+                return@launch
+            }
+            dispatchPdfOpen(doc, forceOpenWithSheet)
+        }
+    }
+
+    private fun dispatchPdfOpen(doc: ActivePdfDocument, forceOpenWithSheet: Boolean) {
+        if (forceOpenWithSheet) {
+            _uiState.update { it.copy(openWithPdfDocument = doc) }
+            return
+        }
+        val preferred = _uiState.value.settings.defaultPdfViewerPackage
+        if (!preferred.isNullOrBlank() && preferred != "internal" && ExternalPdfOpener.isPackageInstalled(context, preferred)) {
+            suppressNextBackgroundLock()
+            val res = ExternalPdfOpener.openPdfExternal(context, doc.cacheFile, preferred)
+            if (res.isSuccess) return
+            suppressNextBackgroundLockFlag = false
+        }
+        _uiState.update { it.copy(activePdfDocument = doc) }
+    }
+
+    fun openPdfInInternalReader(doc: ActivePdfDocument) {
+        _uiState.update { it.copy(openWithPdfDocument = null, activePdfDocument = doc) }
+    }
+
+    fun openPdfWithExternalApp(doc: ActivePdfDocument, packageName: String?, setAsDefault: Boolean) {
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            if (setAsDefault) {
+                settingsRepo.setDefaultPdfViewerPackage(packageName ?: "internal")
+            }
+        }
+        if (packageName == "internal") {
+            _uiState.update { it.copy(openWithPdfDocument = null, activePdfDocument = doc) }
+            return
+        }
+        _uiState.update { it.copy(openWithPdfDocument = null) }
+        suppressNextBackgroundLock()
+        val res = ExternalPdfOpener.openPdfExternal(
+            context = context,
+            pdfFile = doc.cacheFile,
+            packageName = packageName,
+            chooserTitle = if (isAr) "فتح ملف PDF باستخدام" else "Open PDF With",
+        )
+        if (res.isFailure) {
+            suppressNextBackgroundLockFlag = false
+            emitMessage(
+                if (isAr) "التطبيق المحدد غير متاح، تم الفتح بالعارض الداخلي" else "Selected PDF app unavailable, opening in internal reader",
+            )
+            _uiState.update { it.copy(activePdfDocument = doc) }
+        }
+    }
+
+    fun sharePdfAsset(assetPath: String) {
+        val asset = _uiState.value.assets.firstOrNull { it.path.equals(assetPath, ignoreCase = true) } ?: return
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@withContext null
+                val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                ActivePdfDocument(
+                    fileName = asset.path,
+                    assetPath = asset.path,
+                    pdfKey = PdfTextExtractor.computePdfKey(asset.path, bytes),
+                    cacheFile = cacheFile,
+                    sizeBytes = bytes.size,
+                )
+            } ?: return@launch
+            sharePdfDocument(doc)
+        }
+    }
+
+    fun sharePdfDocument(doc: ActivePdfDocument) {
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            _events.emit(
+                UiEvent.ShareFile(
+                    file = doc.cacheFile,
+                    mimeType = "application/pdf",
+                    chooserTitle = if (isAr) "مشاركة ملف PDF" else "Share PDF",
+                ),
+            )
+        }
+    }
+
+    fun saveCopyPdfDocument(doc: ActivePdfDocument) {
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching { doc.cacheFile.readBytes() }.getOrNull()
+            } ?: return@launch
+            val name = doc.fileName.substringAfterLast('/').ifBlank { "document.pdf" }
+            _events.emit(UiEvent.SaveBytesToSaf(name, "application/pdf", bytes))
+        }
+    }
+
+    fun savePdfLastPage(pdfKey: String, pageIndex: Int) {
+        viewModelScope.launch { settingsRepo.setPdfLastPage(pdfKey, pageIndex) }
+    }
+
+    fun setDefaultPdfViewerPackage(packageName: String?) {
+        viewModelScope.launch { settingsRepo.setDefaultPdfViewerPackage(packageName) }
+    }
+
+    fun dismissPdfReader() {
+        _uiState.update { it.copy(activePdfDocument = null) }
+    }
+
+    fun dismissPdfOpenWithPicker() {
+        _uiState.update { it.copy(openWithPdfDocument = null) }
+    }
+
+    // Biometric & App Lock Lifecycle
+    fun suppressNextBackgroundLock() {
+        suppressNextBackgroundLockFlag = true
+    }
+
+    fun setBiometricPromptActive(active: Boolean) {
+        isBiometricPromptActiveFlag = active
+    }
+
+    fun recordUserInteraction(nowMs: Long = System.currentTimeMillis()) {
+        lastInteractionAtMs = nowMs
+    }
+
+    fun onAppBackgrounded(nowMs: Long = System.currentTimeMillis()) {
+        if (isBiometricPromptActiveFlag) return
+        val settings = _uiState.value.settings
+        if (!settings.biometricLockEnabled) return
+        if (suppressNextBackgroundLockFlag) {
+            lastBackgroundedAtMs = 0L
+            return
+        }
+        lastBackgroundedAtMs = nowMs
+        if (settings.lockOnBackground) {
+            _uiState.update { it.copy(isAppLocked = true) }
+        }
+    }
+
+    fun onAppForegrounded(nowMs: Long = System.currentTimeMillis()) {
+        val wasSuppressed = suppressNextBackgroundLockFlag
+        suppressNextBackgroundLockFlag = false
+        val settings = _uiState.value.settings
+        val shouldLock = computeShouldLockOnResume(
+            biometricLockEnabled = settings.biometricLockEnabled,
+            lockOnBackground = settings.lockOnBackground,
+            inactivityLockMinutes = settings.inactivityLockMinutes,
+            lastBackgroundedAtMs = lastBackgroundedAtMs,
+            nowMs = nowMs,
+            wasSuppressed = wasSuppressed,
+        )
+        if (shouldLock) {
+            _uiState.update { it.copy(isAppLocked = true) }
+        } else if (!_uiState.value.isAppLocked) {
+            lastInteractionAtMs = nowMs
+        }
+        lastBackgroundedAtMs = 0L
+    }
+
+    fun checkForegroundInactivity(nowMs: Long = System.currentTimeMillis()) {
+        val cur = _uiState.value
+        val shouldLock = computeShouldLockOnInactivity(
+            biometricLockEnabled = cur.settings.biometricLockEnabled,
+            inactivityLockMinutes = cur.settings.inactivityLockMinutes,
+            lastInteractionAtMs = lastInteractionAtMs,
+            nowMs = nowMs,
+            isAlreadyLocked = cur.isAppLocked,
+            isPromptActive = isBiometricPromptActiveFlag,
+        )
+        if (shouldLock) {
+            _uiState.update { it.copy(isAppLocked = true) }
+        }
+    }
+
+    fun lockAppNow() {
+        if (_uiState.value.settings.biometricLockEnabled) {
+            _uiState.update { it.copy(isAppLocked = true) }
+        }
+    }
+
+    fun unlockApp() {
+        failedPinAttempts = 0
+        pinLockoutUntilMs = 0L
+        lastBackgroundedAtMs = 0L
+        lastInteractionAtMs = System.currentTimeMillis()
+        _uiState.update { it.copy(isAppLocked = false) }
+    }
+
+    fun getPinLockoutRemainingSeconds(nowMs: Long = System.currentTimeMillis()): Int {
+        val diff = pinLockoutUntilMs - nowMs
+        return if (diff <= 0L) 0 else ((diff + 999L) / 1000L).toInt()
+    }
+
+    fun verifyBackupPinAndUnlock(pin: String, nowMs: Long = System.currentTimeMillis()): PinVerifyResult {
+        val settings = _uiState.value.settings
+        if (!settings.hasBackupPin) return PinVerifyResult.NotConfigured
+        val remaining = getPinLockoutRemainingSeconds(nowMs)
+        if (remaining > 0) return PinVerifyResult.LockedOut(remaining)
+
+        val matched = PinSecurityHelper.verifyPin(pin, settings.backupPinHash, settings.backupPinSalt)
+        return if (matched) {
+            unlockApp()
+            PinVerifyResult.Success
+        } else {
+            failedPinAttempts++
+            if (failedPinAttempts >= PinSecurityHelper.MAX_FAILED_ATTEMPTS) {
+                failedPinAttempts = 0
+                pinLockoutUntilMs = nowMs + PinSecurityHelper.LOCKOUT_COOLDOWN_MS
+                PinVerifyResult.LockedOut((PinSecurityHelper.LOCKOUT_COOLDOWN_MS / 1000L).toInt())
+            } else {
+                PinVerifyResult.Invalid(PinSecurityHelper.MAX_FAILED_ATTEMPTS - failedPinAttempts)
+            }
+        }
+    }
+
+    fun verifyBackupPinOnly(pin: String): Boolean {
+        val settings = _uiState.value.settings
+        return PinSecurityHelper.verifyPin(pin, settings.backupPinHash, settings.backupPinSalt)
+    }
+
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setBiometricLockConfig(enabled = enabled)
+            lastInteractionAtMs = System.currentTimeMillis()
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(
+                if (enabled) {
+                    if (isAr) "تم تفعيل قفل التطبيق بالبصمة ✓" else "Biometric App Lock enabled ✓"
+                } else {
+                    if (isAr) "تم تعطيل قفل التطبيق بالبصمة" else "Biometric App Lock disabled"
+                },
+            )
+        }
+    }
+
+    fun setLockOnBackground(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setBiometricLockConfig(lockOnBackground = enabled) }
+    }
+
+    fun setInactivityLockMinutes(minutes: Int) {
+        viewModelScope.launch { settingsRepo.setBiometricLockConfig(inactivityMinutes = minutes) }
+    }
+
+    fun setAllowDeviceCredentialFallback(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setBiometricLockConfig(allowDeviceCredential = enabled) }
+    }
+
+    fun saveBackupPin(pin: String) {
+        viewModelScope.launch {
+            settingsRepo.setBackupPin(pin)
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم حفظ رمز PIN الاحتياطي بأمان ✓" else "Backup PIN saved securely ✓")
+        }
+    }
+
+    fun removeBackupPin() {
+        viewModelScope.launch {
+            settingsRepo.setBackupPin(null)
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم حذف رمز PIN الاحتياطي" else "Backup PIN removed")
+        }
+    }
+
     // Settings
     fun setLanguage(language: AppLanguage) { viewModelScope.launch { settingsRepo.setLanguage(language) } }
     fun setThemeMode(mode: ThemeMode) { viewModelScope.launch { settingsRepo.setThemeMode(mode) } }
@@ -3612,5 +3982,37 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun emitMessage(text: String) {
         viewModelScope.launch { _events.emit(UiEvent.ShowMessage(text)) }
+    }
+
+    companion object {
+        internal fun computeShouldLockOnResume(
+            biometricLockEnabled: Boolean,
+            lockOnBackground: Boolean,
+            inactivityLockMinutes: Int,
+            lastBackgroundedAtMs: Long,
+            nowMs: Long,
+            wasSuppressed: Boolean,
+        ): Boolean {
+            if (!biometricLockEnabled || wasSuppressed) return false
+            if (lockOnBackground && lastBackgroundedAtMs > 0L) return true
+            if (inactivityLockMinutes > 0 && lastBackgroundedAtMs > 0L) {
+                val elapsedMs = (nowMs - lastBackgroundedAtMs).coerceAtLeast(0L)
+                if (elapsedMs >= inactivityLockMinutes * 60_000L) return true
+            }
+            return false
+        }
+
+        internal fun computeShouldLockOnInactivity(
+            biometricLockEnabled: Boolean,
+            inactivityLockMinutes: Int,
+            lastInteractionAtMs: Long,
+            nowMs: Long,
+            isAlreadyLocked: Boolean,
+            isPromptActive: Boolean,
+        ): Boolean {
+            if (!biometricLockEnabled || isAlreadyLocked || isPromptActive) return false
+            if (inactivityLockMinutes <= 0 || lastInteractionAtMs <= 0L) return false
+            return (nowMs - lastInteractionAtMs) >= inactivityLockMinutes * 60_000L
+        }
     }
 }

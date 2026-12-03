@@ -4,6 +4,21 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/pdf" />
+        </intent>
+        <package android:name="cn.wps.moffice_eng" />
+        <package android:name="cn.wps.moffice_i18n" />
+        <package android:name="cn.wps.moffice" />
+        <package android:name="com.kingsoft.moffice_eng" />
+        <package android:name="com.adobe.reader" />
+        <package android:name="com.google.android.apps.pdfviewer" />
+        <package android:name="com.google.android.apps.docs" />
+    </queries>
 
     <application
         android:name=".WebForgeApplication"

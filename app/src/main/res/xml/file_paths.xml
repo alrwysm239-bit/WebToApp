@@ -2,5 +2,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="shared_exports" path="exports/" />
     <cache-path name="camera_captures" path="camera/" />
+    <cache-path name="pdf_cache" path="pdf_cache/" />
     <files-path name="saved_projects" path="projects/" />
+    <files-path name="project_pdfs" path="project_pdfs/" />
 </paths>

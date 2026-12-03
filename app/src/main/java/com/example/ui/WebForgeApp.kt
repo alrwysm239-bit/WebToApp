@@ -86,8 +86,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.domain.security.BiometricAuthHelper
+import com.example.ui.components.BiometricLockScreen
+import com.example.ui.theme.DisplayFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
@@ -101,6 +120,8 @@ import com.example.ui.components.ExportPreviewConfirmDialog
 import com.example.ui.components.FileManagerSheet
 import com.example.ui.components.GeminiAiStudioSheet
 import com.example.ui.components.OfflineModeBanner
+import com.example.ui.components.PdfOpenWithSheet
+import com.example.ui.components.PdfReaderDialog
 import com.example.ui.components.QrCodeDialog
 import com.example.ui.components.TemplatesBrowserSheet
 import com.example.ui.components.ToolsHubSheet
@@ -180,7 +201,35 @@ fun WebForgeApp(
     var handledDeepLinkStr by remember { mutableStateOf<String?>(null) }
     var pendingImportKeystoreBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pendingImportKeystoreName by remember { mutableStateOf("") }
+    var savedTabRoute by rememberSaveable { mutableStateOf(ROUTE_HOME) }
     val appScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(
+        state.settings.biometricLockEnabled,
+        state.settings.inactivityLockMinutes,
+        state.isAppLocked,
+    ) {
+        if (!state.settings.biometricLockEnabled || state.settings.inactivityLockMinutes <= 0 || state.isAppLocked) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(10_000L)
+            viewModel.checkForegroundInactivity()
+        }
+    }
 
     LaunchedEffect(Unit) {
         // Wait until first UI frame is rendered before initializing optional Firebase/AppCheck/TTS.
@@ -265,6 +314,16 @@ fun WebForgeApp(
     val attachFontAssetLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri -> if (uri != null) viewModel.addAssetFromUri(uri, "fonts") },
+    )
+
+    val attachPdfAssetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.addAssetFromUri(uri, "docs") },
+    )
+
+    val openDevicePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.openExternalPdfUri(uri) },
     )
 
     val pickKeystoreLauncher = rememberLauncherForActivityResult(
@@ -373,6 +432,7 @@ fun WebForgeApp(
             val photoFile = File(camDir, "capture_${System.currentTimeMillis()}.jpg")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
             cameraCaptureUri = uri
+            viewModel.suppressNextBackgroundLock()
             cameraLauncher.launch(uri)
         }.onFailure {
             viewModel.emitMessage(
@@ -395,6 +455,7 @@ fun WebForgeApp(
             )
         }
         runCatching {
+            viewModel.suppressNextBackgroundLock()
             voiceInputLauncher.launch(intent)
         }.onFailure {
             pendingVoiceCallback = null
@@ -437,6 +498,7 @@ fun WebForgeApp(
                 is UiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.text)
                 is UiEvent.SaveBytesToSaf -> {
                     pendingSafSave = event
+                    viewModel.suppressNextBackgroundLock()
                     createDocumentLauncher.launch(event.suggestedName)
                 }
                 is UiEvent.ShareFile -> {
@@ -450,6 +512,7 @@ fun WebForgeApp(
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
+                    viewModel.suppressNextBackgroundLock()
                     context.startActivity(Intent.createChooser(shareIntent, event.chooserTitle))
                 }
             }
@@ -467,6 +530,25 @@ fun WebForgeApp(
             LocalLayoutDirection provides layoutDirection,
             LocalStrings provides strings,
         ) {
+            if (!state.isSecurityReady) {
+                SecuritySplashShield()
+                return@CompositionLocalProvider
+            }
+
+            if (state.isAppLocked) {
+                BiometricLockScreen(
+                    settings = state.settings,
+                    onUnlockSuccess = viewModel::unlockApp,
+                    onVerifyBackupPin = { pin -> viewModel.verifyBackupPinAndUnlock(pin) },
+                    onGetPinLockoutRemainingSec = { viewModel.getPinLockoutRemainingSeconds() },
+                    onPromptActiveChanged = viewModel::setBiometricPromptActive,
+                    onMinimizeApp = {
+                        BiometricAuthHelper.findFragmentActivity(context)?.moveTaskToBack(true)
+                    },
+                )
+                return@CompositionLocalProvider
+            }
+
             if (!state.settings.hasCompletedOnboarding) {
                 OnboardingScreen(
                     isRtl = state.settings.language.isRtl,
@@ -477,7 +559,10 @@ fun WebForgeApp(
 
             val navController = rememberNavController()
             val navBackStackEntry by navController.currentBackStackEntryAsState()
-            val currentRoute = navBackStackEntry?.destination?.route ?: ROUTE_HOME
+            val currentRoute = navBackStackEntry?.destination?.route ?: savedTabRoute
+            LaunchedEffect(currentRoute) {
+                savedTabRoute = currentRoute
+            }
 
             val tabs = listOf(
                 NavTab(ROUTE_HOME, strings.navHome, Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
@@ -524,7 +609,15 @@ fun WebForgeApp(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ambientBackground),
+                    .background(ambientBackground)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                                viewModel.recordUserInteraction()
+                            }
+                        }
+                    },
             ) {
                 val useRail = maxWidth >= 680.dp
 
@@ -625,7 +718,7 @@ fun WebForgeApp(
 
                             NavHost(
                                 navController = navController,
-                                startDestination = ROUTE_HOME,
+                                startDestination = savedTabRoute,
                                 enterTransition = { fadeIn() },
                                 exitTransition = { fadeOut() },
                                 modifier = Modifier.weight(1f),
@@ -664,6 +757,7 @@ fun WebForgeApp(
                                             navigateToTab(ROUTE_EDITOR)
                                         },
                                         onOpenUrl = { url ->
+                                            viewModel.suppressNextBackgroundLock()
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
                                         },
                                     )
@@ -686,6 +780,7 @@ fun WebForgeApp(
                                         },
                                         onPasteHtml = viewModel::pasteHtml,
                                         onUploadClick = {
+                                            viewModel.suppressNextBackgroundLock()
                                             openDocumentLauncher.launch(
                                                 arrayOf("text/html", "application/zip", "application/x-zip-compressed", "*/*"),
                                             )
@@ -732,6 +827,7 @@ fun WebForgeApp(
                                             viewModel.fixConsoleErrorsWithAi(bmp)
                                             showFullGeminiChat = true
                                         },
+                                        onOpenPdfAsset = { path -> viewModel.openPdfAsset(path) },
                                     )
                                 }
 
@@ -770,6 +866,7 @@ fun WebForgeApp(
                                         },
                                         onCheckSubdomains = viewModel::checkAllTenSubdomains,
                                         onPickCustomIcon = {
+                                            viewModel.suppressNextBackgroundLock()
                                             photoPickerLauncher.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                             )
@@ -778,6 +875,7 @@ fun WebForgeApp(
                                         onFixReadiness = viewModel::applyReadinessFix,
                                         onFixAllReadiness = viewModel::applyAllReadinessFixes,
                                         onPickKeystoreFile = {
+                                            viewModel.suppressNextBackgroundLock()
                                             pickKeystoreLauncher.launch(arrayOf("*/*"))
                                         },
                                         onGenerateNewJks = viewModel::generateCustomJks,
@@ -785,6 +883,7 @@ fun WebForgeApp(
                                         onClearCustomKeystore = viewModel::clearCustomKeystore,
                                         onExportCustomJks = viewModel::exportCustomJks,
                                         onOpenUrl = { url ->
+                                            viewModel.suppressNextBackgroundLock()
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
                                         },
                                         onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
@@ -818,9 +917,14 @@ fun WebForgeApp(
                                         onExportBackup = { save -> viewModel.exportFullBackup(save, asZip = false) },
                                         onExportBackupZip = { save -> viewModel.exportFullBackup(save, asZip = true) },
                                         onImportBackup = {
+                                            viewModel.suppressNextBackgroundLock()
                                             importBackupLauncher.launch(
                                                 arrayOf("application/zip", "application/json", "*/*"),
                                             )
+                                        },
+                                        onOpenDevicePdf = {
+                                            viewModel.suppressNextBackgroundLock()
+                                            openDevicePdfLauncher.launch(arrayOf("application/pdf"))
                                         },
                                         onShareProjectZip = { pid -> viewModel.shareSingleProjectZip(pid, saveViaSaf = false) },
                                         onCopyProjectShareLink = { pid ->
@@ -840,11 +944,26 @@ fun WebForgeApp(
                                         onEditorThemeChange = viewModel::setEditorTheme,
                                         onAutoSaveChange = viewModel::setAutoSave,
                                         onOfflineModeChange = viewModel::setOfflineMode,
+                                        onDefaultPdfViewerChange = viewModel::setDefaultPdfViewerPackage,
+                                        onSetBiometricLockEnabled = viewModel::setBiometricLockEnabled,
+                                        onSetLockOnBackground = viewModel::setLockOnBackground,
+                                        onSetInactivityLockMinutes = viewModel::setInactivityLockMinutes,
+                                        onSetAllowDeviceCredential = viewModel::setAllowDeviceCredentialFallback,
+                                        onSaveBackupPin = viewModel::saveBackupPin,
+                                        onRemoveBackupPin = viewModel::removeBackupPin,
+                                        onVerifyBackupPinOnly = viewModel::verifyBackupPinOnly,
+                                        onBiometricPromptActiveChanged = viewModel::setBiometricPromptActive,
+                                        onLockAppNow = viewModel::lockAppNow,
+                                        onOpenDeviceSecuritySettings = {
+                                            viewModel.suppressNextBackgroundLock()
+                                            BiometricAuthHelper.openBiometricEnrollSettings(context)
+                                        },
                                         onClearTokens = viewModel::clearSavedTokens,
                                         onClearAllData = viewModel::clearAllData,
                                         onReopenOnboarding = viewModel::reopenOnboarding,
                                         onNotifyMessage = viewModel::emitMessage,
                                         onOpenUrl = { url ->
+                                            viewModel.suppressNextBackgroundLock()
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
                                         },
                                     )
@@ -876,13 +995,28 @@ fun WebForgeApp(
                     onCreateFile = viewModel::createProjectFile,
                     onRenameFile = viewModel::renameOrMoveFile,
                     onDeleteFile = viewModel::deleteProjectFile,
-                    onAttachLocalFile = { attachAssetLauncher.launch(arrayOf("*/*")) },
+                    onAttachLocalFile = {
+                        viewModel.suppressNextBackgroundLock()
+                        attachAssetLauncher.launch(arrayOf("*/*"))
+                    },
                     onAttachImageFile = {
+                        viewModel.suppressNextBackgroundLock()
                         attachImageAssetLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
                     },
-                    onAttachFontFile = { attachFontAssetLauncher.launch(arrayOf("*/*")) },
+                    onAttachFontFile = {
+                        viewModel.suppressNextBackgroundLock()
+                        attachFontAssetLauncher.launch(arrayOf("*/*"))
+                    },
+                    onAttachPdfFile = {
+                        viewModel.suppressNextBackgroundLock()
+                        attachPdfAssetLauncher.launch(arrayOf("application/pdf"))
+                    },
+                    onOpenPdfFile = { path -> viewModel.openPdfAsset(path) },
+                    onOpenPdfWith = { path -> viewModel.openPdfAsset(path, forceOpenWithSheet = true) },
+                    onSharePdfFile = viewModel::sharePdfAsset,
+                    onDuplicateFile = viewModel::duplicateProjectAsset,
                     onDetectUnused = viewModel::detectUnusedAssets,
                     onDeleteUnused = viewModel::deleteUnusedAssets,
                     onCompressAssetWebP = { path -> viewModel.compressProjectAssetToWebP(path, 80) },
@@ -915,6 +1049,7 @@ fun WebForgeApp(
                         },
                         onQuickAction = viewModel::runAiQuickAction,
                         onPickVisionImage = {
+                            viewModel.suppressNextBackgroundLock()
                             aiVisionPhotoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
@@ -980,6 +1115,7 @@ fun WebForgeApp(
                         onRunDeepReview = viewModel::runAiDeepReview,
                         onGeneratePage = viewModel::generatePageWithAi,
                         onPickScreenshotToHtml = {
+                            viewModel.suppressNextBackgroundLock()
                             screenshotToHtmlPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
@@ -1017,12 +1153,14 @@ fun WebForgeApp(
                     onEditAndResend = viewModel::editAndResendChatMessage,
                     onRetryLast = viewModel::retryLastAiAction,
                     onPickGalleryImage = {
+                        viewModel.suppressNextBackgroundLock()
                         aiVisionPhotoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
                     },
                     onTakeCameraPhoto = ::launchCameraCapture,
                     onPickDocument = {
+                        viewModel.suppressNextBackgroundLock()
                         chatDocumentLauncher.launch(arrayOf("*/*"))
                     },
                     onStartVoiceInput = ::launchVoiceInput,
@@ -1082,6 +1220,7 @@ fun WebForgeApp(
                     onFixAuditWithAi = viewModel::fixAuditIssuesWithAi,
                     onPickImageForWebP = { quality ->
                         pendingWebPQuality = quality
+                        viewModel.suppressNextBackgroundLock()
                         webpPhotoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
@@ -1124,6 +1263,38 @@ fun WebForgeApp(
                         viewModel.importCustomKeystoreBytes(ksBytes, storePass, alias, keyPass)
                     },
                     onDismiss = { pendingImportKeystoreBytes = null },
+                )
+            }
+
+            state.activePdfDocument?.let { activePdf ->
+                val savedPage = state.settings.pdfLastPages[activePdf.pdfKey] ?: 0
+                PdfReaderDialog(
+                    document = activePdf,
+                    initialPage = savedPage,
+                    isRtl = state.settings.language.isRtl,
+                    defaultViewerPackage = state.settings.defaultPdfViewerPackage,
+                    onPageChanged = viewModel::savePdfLastPage,
+                    onSharePdf = viewModel::sharePdfDocument,
+                    onSaveCopyPdf = viewModel::saveCopyPdfDocument,
+                    onOpenWithExternal = viewModel::openPdfWithExternalApp,
+                    onDismiss = viewModel::dismissPdfReader,
+                )
+            }
+
+            state.openWithPdfDocument?.let { targetPdf ->
+                PdfOpenWithSheet(
+                    fileName = targetPdf.fileName,
+                    sizeBytes = targetPdf.sizeBytes,
+                    isRtl = state.settings.language.isRtl,
+                    currentDefaultPackage = state.settings.defaultPdfViewerPackage,
+                    onSelectInternal = { setAsDefault ->
+                        if (setAsDefault) viewModel.setDefaultPdfViewerPackage("internal")
+                        viewModel.openPdfInInternalReader(targetPdf)
+                    },
+                    onSelectExternalApp = { app, setAsDefault ->
+                        viewModel.openPdfWithExternalApp(targetPdf, app?.packageName, setAsDefault)
+                    },
+                    onDismiss = viewModel::dismissPdfOpenWithPicker,
                 )
             }
         }
@@ -1195,4 +1366,44 @@ private fun ImportKeystorePasswordDialog(
             }
         },
     )
+}
+
+@Composable
+private fun SecuritySplashShield() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF0A081C), Color(0xFF17103C), Color(0xFF0C0A20)),
+                ),
+            )
+            .testTag("security_splash_shield"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(
+                painter = painterResource(id = R.drawable.webforge_icon_default),
+                contentDescription = "WebForge",
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(20.dp)),
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "WebForge",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = DisplayFontFamily,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = Color.White,
+            )
+            Spacer(Modifier.height(16.dp))
+            CircularProgressIndicator(
+                color = WebForgePrimary,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
 }

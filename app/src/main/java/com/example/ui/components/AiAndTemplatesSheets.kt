@@ -29,16 +29,20 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -93,6 +97,7 @@ import com.example.data.model.DiffType
 import com.example.data.model.PendingVisionAttachment
 import com.example.data.model.ProjectAsset
 import com.example.data.model.SubdomainCheckResult
+import com.example.data.model.formatByteSize
 import com.example.data.model.TemplateItem
 import com.example.domain.CodeLinterAndAudit
 import com.example.domain.TemplateCatalog
@@ -304,6 +309,11 @@ fun FileManagerSheet(
     onAttachLocalFile: () -> Unit,
     onAttachImageFile: () -> Unit = onAttachLocalFile,
     onAttachFontFile: () -> Unit = onAttachLocalFile,
+    onAttachPdfFile: () -> Unit = onAttachLocalFile,
+    onOpenPdfFile: (String) -> Unit = {},
+    onOpenPdfWith: (String) -> Unit = {},
+    onSharePdfFile: (String) -> Unit = {},
+    onDuplicateFile: (String) -> Unit = {},
     onDetectUnused: () -> Unit = {},
     onDeleteUnused: () -> Unit = {},
     onCompressAssetWebP: (String) -> Unit = {},
@@ -314,6 +324,18 @@ fun FileManagerSheet(
     var newFilePath by remember { mutableStateOf("styles/custom.css") }
     var renamingAsset by remember { mutableStateOf<String?>(null) }
     var renameInput by remember { mutableStateOf("") }
+    var onlyPdfFilter by remember { mutableStateOf(false) }
+
+    val pdfCount = remember(assets) {
+        assets.count { it.path.endsWith(".pdf", true) || it.mimeType.equals("application/pdf", true) }
+    }
+    val visibleAssets = remember(assets, onlyPdfFilter) {
+        if (onlyPdfFilter) {
+            assets.filter { it.path.endsWith(".pdf", true) || it.mimeType.equals("application/pdf", true) }
+        } else {
+            assets
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -358,6 +380,13 @@ fun FileManagerSheet(
             ) {
                 FilterChip(
                     selected = false,
+                    onClick = onAttachPdfFile,
+                    leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, null, Modifier.size(16.dp), tint = Color(0xFFFB7185)) },
+                    label = { Text(if (isRtl) "ملف PDF" else "PDF File") },
+                    modifier = Modifier.testTag("fm_upload_pdf_chip"),
+                )
+                FilterChip(
+                    selected = false,
                     onClick = onAttachImageFile,
                     leadingIcon = { Icon(Icons.Rounded.Image, null, Modifier.size(16.dp), tint = ext.accent) },
                     label = { Text(if (isRtl) "صورة (images/)" else "Image (images/)") },
@@ -385,6 +414,15 @@ fun FileManagerSheet(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (pdfCount > 0) {
+                        FilterChip(
+                            selected = onlyPdfFilter,
+                            onClick = { onlyPdfFilter = !onlyPdfFilter },
+                            leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, null, Modifier.size(16.dp), tint = Color(0xFFFB7185)) },
+                            label = { Text("PDF ($pdfCount)") },
+                            modifier = Modifier.testTag("fm_filter_pdf_chip"),
+                        )
+                    }
                     FilterChip(
                         selected = unusedAssetPaths.isNotEmpty(),
                         onClick = onDetectUnused,
@@ -417,33 +455,40 @@ fun FileManagerSheet(
             }
 
             Spacer(Modifier.height(10.dp))
-            Surface(
-                onClick = {
-                    onSelectFile(null)
-                    onDismiss()
-                },
-                shape = RoundedCornerShape(14.dp),
-                color = if (selectedPath == null) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.background,
-                border = BorderStroke(1.dp, if (selectedPath == null) ext.accent else ext.cardBorder),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            ) {
-                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Description, null, tint = ext.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("index.html (Entry)", fontWeight = FontWeight.Bold)
+            if (!onlyPdfFilter) {
+                Surface(
+                    onClick = {
+                        onSelectFile(null)
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selectedPath == null) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, if (selectedPath == null) ext.accent else ext.cardBorder),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Description, null, tint = ext.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("index.html (Entry)", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
 
-            assets.forEach { asset ->
+            visibleAssets.forEach { asset ->
                 val isSelected = selectedPath == asset.path
                 val isUnused = asset.path in unusedAssetPaths
+                val isPdf = asset.path.endsWith(".pdf", ignoreCase = true) ||
+                    asset.mimeType.equals("application/pdf", ignoreCase = true)
                 val isCompressibleImage = asset.mimeType.startsWith("image/", ignoreCase = true) &&
                     !asset.mimeType.contains("webp", ignoreCase = true) &&
                     !asset.mimeType.contains("svg", ignoreCase = true) &&
                     !asset.base64Content.isNullOrBlank()
                 Surface(
                     onClick = {
-                        if (asset.isText) {
+                        if (isPdf) {
+                            onDismiss()
+                            onOpenPdfFile(asset.path)
+                        } else if (asset.isText) {
                             onSelectFile(asset.path)
                             onDismiss()
                         }
@@ -451,6 +496,7 @@ fun FileManagerSheet(
                     shape = RoundedCornerShape(14.dp),
                     color = when {
                         isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                        isPdf -> Color(0xFFF43F5E).copy(alpha = 0.08f)
                         isUnused -> ext.warning.copy(alpha = 0.1f)
                         else -> MaterialTheme.colorScheme.background
                     },
@@ -458,70 +504,150 @@ fun FileManagerSheet(
                         1.dp,
                         when {
                             isSelected -> ext.accent
+                            isPdf -> Color(0xFFFB7185).copy(alpha = 0.5f)
                             isUnused -> ext.warning.copy(alpha = 0.65f)
                             else -> ext.cardBorder
                         },
                     ),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = asset.path,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (isUnused) {
-                                    Surface(
-                                        color = ext.warning.copy(alpha = 0.2f),
-                                        shape = RoundedCornerShape(6.dp),
-                                    ) {
-                                        Text(
-                                            text = if (isRtl) "غير مستخدم" else "Unused",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ext.warning,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isPdf) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFFF43F5E).copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.PictureAsPdf, null, tint = Color(0xFFFB7185), modifier = Modifier.size(20.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = asset.path,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isPdf) {
+                                        Surface(
+                                            color = Color(0xFFF43F5E).copy(alpha = 0.18f),
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "PDF",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFFB7185),
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    if (isUnused && !isPdf) {
+                                        Surface(
+                                            color = ext.warning.copy(alpha = 0.2f),
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                text = if (isRtl) "غير مستخدم" else "Unused",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.warning,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            Text(
-                                text = "${asset.mimeType} • ${asset.sizeBytes} B",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (isCompressibleImage) {
-                            TextButton(
-                                onClick = { onCompressAssetWebP(asset.path) },
-                                modifier = Modifier.testTag("compress_webp_${asset.path}"),
-                            ) {
-                                Icon(Icons.Rounded.Compress, null, tint = ext.success, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text("WebP", color = ext.success, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "${asset.mimeType} • ${formatByteSize(asset.sizeBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
-                        IconButton(
-                            onClick = {
-                                renamingAsset = asset.path
-                                renameInput = asset.path
-                            },
-                            modifier = Modifier.size(48.dp),
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(Icons.Rounded.DriveFileRenameOutline, "Rename", tint = ext.accent, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(
-                            onClick = { onDeleteFile(asset.path) },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                            if (isPdf) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenPdfFile(asset.path)
+                                        },
+                                        modifier = Modifier.testTag("fm_open_pdf_${asset.path}"),
+                                    ) {
+                                        Icon(Icons.Rounded.PictureAsPdf, null, tint = Color(0xFFFB7185), modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (isRtl) "فتح" else "Open", color = Color(0xFFFB7185), fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenPdfWith(asset.path)
+                                        },
+                                        modifier = Modifier.testTag("fm_open_with_pdf_${asset.path}"),
+                                    ) {
+                                        Icon(Icons.Rounded.OpenInNew, null, tint = ext.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (isRtl) "فتح باستخدام" else "Open With", color = ext.accent)
+                                    }
+                                }
+                            } else if (isCompressibleImage) {
+                                TextButton(
+                                    onClick = { onCompressAssetWebP(asset.path) },
+                                    modifier = Modifier.testTag("compress_webp_${asset.path}"),
+                                ) {
+                                    Icon(Icons.Rounded.Compress, null, tint = ext.success, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("WebP", color = ext.success, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Spacer(Modifier.width(1.dp))
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isPdf) {
+                                    IconButton(
+                                        onClick = { onSharePdfFile(asset.path) },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Share, if (isRtl) "مشاركة" else "Share", tint = ext.accent, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onDuplicateFile(asset.path) },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, if (isRtl) "نسخ" else "Copy", tint = ext.accent, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        renamingAsset = asset.path
+                                        renameInput = asset.path
+                                    },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(Icons.Rounded.DriveFileRenameOutline, "Rename", tint = ext.accent, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { onDeleteFile(asset.path) },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                                }
+                            }
                         }
                     }
                 }

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ProjectSummary
+import com.example.data.model.formatByteSize
 import com.example.domain.TemplateCatalog
 import com.example.ui.WebForgeUiState
 import com.example.ui.components.GlowingFrameCard
@@ -398,11 +399,17 @@ fun HomeScreen(
                                     )
                                 }
                                 Text(
-                                    text = "${proj.assetCount + 1} ${strings.assetsCountLabel} • ${proj.htmlSizeBytes} B",
+                                    text = buildString {
+                                        append("${proj.assetCount + 1} ${strings.assetsCountLabel} • ${formatByteSize(proj.totalSizeBytes)}")
+                                        if (proj.pdfCount > 0) append(" • PDF ×${proj.pdfCount}")
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = strings.reopenProject,
                                 style = MaterialTheme.typography.labelMedium,

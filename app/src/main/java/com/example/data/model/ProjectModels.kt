@@ -108,6 +108,7 @@ enum class HostingProvider(val key: String, val title: String) {
 enum class ProjectSort(val key: String) {
     RECENT("recent"),
     NAME("name"),
+    SIZE("size"),
     FAVORITES("favorites"),
 }
 
@@ -263,7 +264,19 @@ data class ProjectSummary(
     val isFavorite: Boolean = false,
     val htmlSizeBytes: Int = htmlLength,
     val thumbnailPath: String? = null,
+    val createdAt: Long = updatedAt,
+    val totalSizeBytes: Int = htmlSizeBytes,
+    val pdfCount: Int = 0,
 )
+
+fun formatByteSize(bytes: Int): String {
+    val safe = bytes.coerceAtLeast(0)
+    return when {
+        safe < 1024 -> "$safe B"
+        safe < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", safe / 1024f)
+        else -> String.format(Locale.US, "%.2f MB", safe / (1024f * 1024f))
+    }
+}
 
 enum class ExportKind {
     WEBSITE_ZIP,

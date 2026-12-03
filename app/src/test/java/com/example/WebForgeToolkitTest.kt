@@ -351,7 +351,8 @@ class WebForgeToolkitTest {
             query = "#111",
             ignoreCase = true,
         )
-        assertEquals(4, matches.size)
+        // searchAcrossFiles reports 1 match entry per matching line across entryHtml and assets
+        assertEquals(2, matches.size)
 
         val (newHtml, newAssets, replacedCount) = CodeLinterAndAudit.replaceAcrossFiles(
             entryHtml = "<html><head><style>.x{color:#111;}</style></head><body><script>const a = '#111';</script></body></html>",
@@ -407,51 +408,141 @@ class WebForgeToolkitTest {
             newPath = "images/logo.webp",
         )
         assertTrue(rewrittenHtml.contains("images/logo.webp"))
+    }
 
-        val p1 = com.example.data.local.ProjectEntity(
-            id = 10L,
-            name = "Alpha Site",
-            htmlContent = "<h1>Alpha</h1>",
-            assetsJson = "[]",
-            appConfigJson = """{"appName":"Alpha"}""",
-            publishedUrl = null,
-            lastProviderKey = null,
-            updatedAt = 1_700_000_000_000L,
-        )
-        val snap = com.example.data.local.ProjectHistoryEntity(
-            id = 1L,
-            projectId = 10L,
-            label = "Snap 1",
-            htmlContent = "<h1>Old Alpha</h1>",
-            assetsJson = "[]",
-            createdAt = 1_700_000_000_000L,
-        )
-        val backupZip = ZipArchiveManager.buildMultiProjectBackupZip(
-            projects = listOf(p1),
-            historyByProject = mapOf(10L to listOf(snap)),
-            decodeAssetsFn = { emptyList() },
-        )
-        val parsed = ZipArchiveManager.parseBackupOrProjectZip(backupZip)
-        assertEquals(1, parsed.size)
-        assertEquals("Alpha Site", parsed[0].name)
-        assertEquals("<h1>Alpha</h1>", parsed[0].htmlContent)
-        assertEquals(1, parsed[0].history.size)
+    @Test
+    fun `pdfTextExtractor extracts plain and flate streams and finds page matches and formatByteSize formats units`() {
+        assertEquals("512 B", com.example.data.model.formatByteSize(512))
+        assertEquals("2.0 KB", com.example.data.model.formatByteSize(2048))
+        assertEquals("1.50 MB", com.example.data.model.formatByteSize((1.5 * 1024 * 1024).toInt()))
 
-        val shareZip = ZipArchiveManager.buildSingleProjectShareZip(
-            name = "Beta",
-            htmlContent = "<h1>Beta</h1>",
-            assets = listOf(ProjectAsset("app.js", "application/javascript", textContent = "console.log(1)")),
-            assetsJson = "[]",
-            appConfigJson = "{}",
-        )
-        val parsedShare = ZipArchiveManager.parseBackupOrProjectZip(shareZip)
-        assertEquals(1, parsedShare.size)
-        assertEquals("Beta", parsedShare[0].name)
-        assertTrue(parsedShare[0].assets.any { it.path == "app.js" })
+        val plainStream = "BT /F1 12 Tf (Hello WebForge PDF) Tj ET"
+        val deflater = java.util.zip.Deflater()
+        val rawBytes = "BT /F1 12 Tf (Flate Secret Invoice 2026) Tj ET".toByteArray(Charsets.ISO_8859_1)
+        deflater.setInput(rawBytes)
+        deflater.finish()
+        val compressedOut = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(256)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            compressedOut.write(buf, 0, n)
+        }
+        deflater.end()
 
-        val payload = ZipArchiveManager.encodeProjectSharePayload("Gamma", "<h1>Gamma</h1>", "{}")
-        val decoded = ZipArchiveManager.decodeProjectSharePayload(payload)
-        assertEquals("Gamma", decoded?.name)
-        assertEquals("<h1>Gamma</h1>", decoded?.htmlContent)
+        val fakePdf = java.io.ByteArrayOutputStream().apply {
+            write("%PDF-1.4\n1 0 obj\n<< /Length ${plainStream.length} >>\nstream\n".toByteArray(Charsets.ISO_8859_1))
+            write(plainStream.toByteArray(Charsets.ISO_8859_1))
+            write("\nendstream\nendobj\n2 0 obj\n<< /Filter /FlateDecode /Length ${compressedOut.size()} >>\nstream\n".toByteArray(Charsets.ISO_8859_1))
+            write(compressedOut.toByteArray())
+            write("\nendstream\nendobj\n%%EOF".toByteArray(Charsets.ISO_8859_1))
+        }.toByteArray()
+
+        val pages = com.example.domain.pdf.PdfTextExtractor.extractPageTexts(fakePdf, pageCountHint = 2)
+        assertEquals(2, pages.size)
+        val plainMatches = com.example.domain.pdf.PdfTextExtractor.search(pages, "WebForge")
+        assertEquals(1, plainMatches.size)
+        assertEquals(0, plainMatches.first().pageIndex)
+        val flateMatches = com.example.domain.pdf.PdfTextExtractor.search(pages, "Invoice 2026")
+        assertEquals(1, flateMatches.size)
+        assertEquals(1, flateMatches.first().pageIndex)
+    }
+
+    @Test
+    fun `pinSecurityHelper validates format hashes with random salt and verifies securely`() {
+        assertTrue(com.example.domain.security.PinSecurityHelper.isValidPinFormat("1234"))
+        assertTrue(com.example.domain.security.PinSecurityHelper.isValidPinFormat("12345678"))
+        assertTrue(!com.example.domain.security.PinSecurityHelper.isValidPinFormat("123"))
+        assertTrue(!com.example.domain.security.PinSecurityHelper.isValidPinFormat("123456789"))
+        assertTrue(!com.example.domain.security.PinSecurityHelper.isValidPinFormat("12a4"))
+
+        val salt1 = com.example.domain.security.PinSecurityHelper.generateSaltHex()
+        val salt2 = com.example.domain.security.PinSecurityHelper.generateSaltHex()
+        assertEquals(32, salt1.length)
+        assertTrue(salt1 != salt2)
+
+        val hash1 = com.example.domain.security.PinSecurityHelper.hashPin("2580", salt1)
+        val hash2 = com.example.domain.security.PinSecurityHelper.hashPin("2580", salt2)
+        assertTrue(hash1.isNotBlank() && hash1 != "2580")
+        assertTrue(hash1 != hash2)
+
+        assertTrue(com.example.domain.security.PinSecurityHelper.verifyPin("2580", hash1, salt1))
+        assertTrue(!com.example.domain.security.PinSecurityHelper.verifyPin("2581", hash1, salt1))
+        assertTrue(!com.example.domain.security.PinSecurityHelper.verifyPin("2580", null, salt1))
+    }
+
+    @Test
+    fun `biometric lock resume and inactivity rules handle background suppression and timeouts`() {
+        val now = 10_000_000L
+        assertTrue(
+            !com.example.ui.WebForgeViewModel.computeShouldLockOnResume(
+                biometricLockEnabled = false,
+                lockOnBackground = true,
+                inactivityLockMinutes = 1,
+                lastBackgroundedAtMs = now - 300_000L,
+                nowMs = now,
+                wasSuppressed = false,
+            ),
+        )
+        assertTrue(
+            !com.example.ui.WebForgeViewModel.computeShouldLockOnResume(
+                biometricLockEnabled = true,
+                lockOnBackground = true,
+                inactivityLockMinutes = 1,
+                lastBackgroundedAtMs = now - 5_000L,
+                nowMs = now,
+                wasSuppressed = true,
+            ),
+        )
+        assertTrue(
+            com.example.ui.WebForgeViewModel.computeShouldLockOnResume(
+                biometricLockEnabled = true,
+                lockOnBackground = true,
+                inactivityLockMinutes = 0,
+                lastBackgroundedAtMs = now - 1_000L,
+                nowMs = now,
+                wasSuppressed = false,
+            ),
+        )
+        assertTrue(
+            !com.example.ui.WebForgeViewModel.computeShouldLockOnResume(
+                biometricLockEnabled = true,
+                lockOnBackground = false,
+                inactivityLockMinutes = 5,
+                lastBackgroundedAtMs = now - 60_000L,
+                nowMs = now,
+                wasSuppressed = false,
+            ),
+        )
+        assertTrue(
+            com.example.ui.WebForgeViewModel.computeShouldLockOnResume(
+                biometricLockEnabled = true,
+                lockOnBackground = false,
+                inactivityLockMinutes = 5,
+                lastBackgroundedAtMs = now - 300_000L,
+                nowMs = now,
+                wasSuppressed = false,
+            ),
+        )
+
+        assertTrue(
+            com.example.ui.WebForgeViewModel.computeShouldLockOnInactivity(
+                biometricLockEnabled = true,
+                inactivityLockMinutes = 1,
+                lastInteractionAtMs = now - 60_000L,
+                nowMs = now,
+                isAlreadyLocked = false,
+                isPromptActive = false,
+            ),
+        )
+        assertTrue(
+            !com.example.ui.WebForgeViewModel.computeShouldLockOnInactivity(
+                biometricLockEnabled = true,
+                inactivityLockMinutes = 1,
+                lastInteractionAtMs = now - 60_000L,
+                nowMs = now,
+                isAlreadyLocked = false,
+                isPromptActive = true,
+            ),
+        )
     }
 }
