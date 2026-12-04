@@ -31,6 +31,7 @@ import com.example.data.model.AiFilePatch
 import com.example.data.model.AiIconStyle
 import com.example.data.model.AiIdentitySuggestion
 import com.example.data.model.AiTaskState
+import com.example.data.model.AppAdsConfig
 import com.example.data.model.AppExportConfig
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSourceMode
@@ -62,6 +63,7 @@ import com.example.domain.ExportReadinessChecker
 import com.example.domain.ExportReadinessReport
 import com.example.domain.HostingDeployer
 import com.example.domain.HtmlToolkit
+import com.example.domain.ProToolkit
 import com.example.domain.ProjectThumbnailGenerator
 import com.example.domain.QrCodeGenerator
 import com.example.domain.ReadinessFixType
@@ -69,6 +71,10 @@ import com.example.domain.SiteIdentityMetadata
 import com.example.domain.WebImporter
 import com.example.domain.WebPConversionResult
 import com.example.domain.ZipArchiveManager
+import com.example.domain.ads.AdsManager
+import com.example.domain.ads.GlobalMonetizationConfig
+import com.example.domain.ads.WebAdHtmlInjector
+import com.example.domain.ads.WebAdProvider
 import com.example.domain.apk.CustomKeystoreManager
 import com.example.domain.apk.OnDeviceApkBuilder
 import com.example.domain.pdf.ExternalPdfOpener
@@ -145,6 +151,10 @@ data class WebForgeUiState(
     val openWithPdfDocument: ActivePdfDocument? = null,
     val isSecurityReady: Boolean = false,
     val isAppLocked: Boolean = false,
+    val isProjectDirty: Boolean = false,
+    val buildStatusMessage: String? = null,
+    val lastBuildError: String? = null,
+    val isExplainingBuildError: Boolean = false,
 ) {
     fun readinessReport(): ExportReadinessReport = ExportReadinessChecker.evaluate(
         projectName = projectName,
@@ -246,6 +256,10 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val trashedProjects: StateFlow<List<ProjectSummary>> = projectRepo.trashedProjects
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val cachedAiResponses: StateFlow<List<CachedAiResponseEntity>> = offlineAiRepo.cachedResponses
         .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -313,18 +327,11 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 .catch { emit(UserSettings()) }
                 .collect { settings ->
                     _uiState.update { cur ->
-                        val nextLocked = if (!hasEvaluatedInitialLock) {
-                            hasEvaluatedInitialLock = true
-                            settings.biometricLockEnabled
-                        } else if (!settings.biometricLockEnabled) {
-                            false
-                        } else {
-                            cur.isAppLocked
-                        }
+                        hasEvaluatedInitialLock = true
                         cur.copy(
                             settings = settings,
                             isSecurityReady = true,
-                            isAppLocked = nextLocked,
+                            isAppLocked = false,
                         )
                     }
                 }
@@ -499,12 +506,12 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepo.setOnboardingDone(false) }
     }
 
-    private fun scheduleLintDetection(code: String) {
+    private fun scheduleLintDetection(code: String, filePath: String? = _uiState.value.selectedAssetPath) {
         lintJob?.cancel()
         lintJob = viewModelScope.launch {
             delay(380)
             val issues = withContext(Dispatchers.Default) {
-                CodeLinterAndAudit.detectCodeIssues(code)
+                CodeLinterAndAudit.detectCodeIssues(code, filePath)
             }
             _uiState.update { it.copy(codeIssues = issues) }
         }
@@ -557,12 +564,13 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     projectName = nextName,
                     appConfig = nextConfig,
                     htmlContent = newCode,
+                    isProjectDirty = true,
                     previewRevision = st.previewRevision + 1,
                     canUndo = fileUndo.isNotEmpty(),
                     canRedo = fileRedo.isNotEmpty(),
                 )
             }
-            scheduleLintDetection(newCode)
+            scheduleLintDetection(newCode, null)
         } else {
             _uiState.update { st ->
                 val updatedAssets = st.assets.map { asset ->
@@ -572,11 +580,13 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 }
                 st.copy(
                     assets = updatedAssets,
+                    isProjectDirty = true,
                     previewRevision = st.previewRevision + 1,
                     canUndo = fileUndo.isNotEmpty(),
                     canRedo = fileRedo.isNotEmpty(),
                 )
             }
+            scheduleLintDetection(newCode, selected)
         }
         scheduleAutoSave()
     }
@@ -612,6 +622,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 canRedo = !redoStacksByFile[key].isNullOrEmpty(),
             )
         }
+        scheduleLintDetection(_uiState.value.currentEditorCode, path)
     }
 
     // Multi-file manager operations
@@ -817,7 +828,10 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         websiteCustomizeUndoHtml = null
         val isAr = prev.settings.language.isRtl
         val name = if (isAr) template.titleAr else template.titleEn
-        val pkg = HtmlToolkit.generateAutoPackageName(template.id, "webforge", false)
+        val prefix = prev.settings.defaultPackagePrefix.trim().ifBlank { "com.webforge" }
+        val pkgSlug = HtmlToolkit.slugify(template.id).replace("-", "").ifBlank { "app" }
+        val pkg = "$prefix.$pkgSlug"
+        val defaultDir = prev.settings.defaultSiteDir.trim()
         _uiState.update {
             it.copy(
                 activeProjectId = 0L,
@@ -827,15 +841,21 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 selectedAssetPath = null,
                 publishedUrl = null,
                 isFavorite = false,
+                isProjectDirty = false,
                 canUndo = false,
                 canRedo = false,
                 aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false),
                 pendingExportConfirmation = null,
-                appConfig = AppExportConfig(appName = name, packageName = pkg, siteSlug = HtmlToolkit.slugify(name)),
+                appConfig = AppExportConfig(
+                    appName = name,
+                    packageName = pkg,
+                    siteSlug = HtmlToolkit.slugify(name),
+                    siteDir = defaultDir,
+                ),
                 previewRevision = it.previewRevision + 1,
             )
         }
-        scheduleLintDetection(template.html)
+        scheduleLintDetection(template.html, null)
         val switchEpoch = projectEpoch
         viewModelScope.launch {
             if (projectEpoch == switchEpoch) {
@@ -852,8 +872,16 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         clearAllUndoRedoStacks()
         websiteCustomizeUndoHtml = null
         val isAr = prev.settings.language.isRtl
-        val html = HtmlToolkit.defaultStarterHtml(isAr)
+        val defaultDir = prev.settings.defaultSiteDir.trim()
+        val effectiveRtlHtml = when (defaultDir) {
+            "ltr" -> false
+            "rtl" -> true
+            else -> isAr
+        }
+        val html = HtmlToolkit.defaultStarterHtml(effectiveRtlHtml)
         val name = if (isAr) "مشروع جديد" else "New Project"
+        val prefix = prev.settings.defaultPackagePrefix.trim().ifBlank { "com.webforge" }
+        val pkg = "$prefix.mywebapp"
         _uiState.update {
             it.copy(
                 activeProjectId = 0L,
@@ -863,15 +891,20 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 selectedAssetPath = null,
                 publishedUrl = null,
                 isFavorite = false,
+                isProjectDirty = false,
                 canUndo = false,
                 canRedo = false,
                 aiExt = it.aiExt.copy(canUndoWebsiteCustomize = false),
                 pendingExportConfirmation = null,
-                appConfig = AppExportConfig(appName = name),
+                appConfig = AppExportConfig(
+                    appName = name,
+                    packageName = pkg,
+                    siteDir = defaultDir,
+                ),
                 previewRevision = it.previewRevision + 1,
             )
         }
-        scheduleLintDetection(html)
+        scheduleLintDetection(html, null)
     }
 
     fun clearCode() = updateCode("")
@@ -1631,11 +1664,21 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     fun buildDirectApk(saveViaSaf: Boolean) {
         if (_uiState.value.isBuildingApk) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBuildingApk = true) }
+            val isAr = _uiState.value.settings.language.isRtl
+            _uiState.update {
+                it.copy(
+                    isBuildingApk = true,
+                    lastBuildError = null,
+                    buildStatusMessage = if (isAr) "جاري تجهيز الموارد وبناء APK..." else "Packaging assets & building APK...",
+                )
+            }
             flushProjectToRoom(null, renderThumbnail = false)
             val st = _uiState.value
             val entryHtml = st.effectiveEntryHtml
             runCatching {
+                _uiState.update {
+                    it.copy(buildStatusMessage = if (isAr) "تجميع وتوقيع ملف APK..." else "Compiling & signing APK...")
+                }
                 val apkBytes = withContext(Dispatchers.IO) {
                     OnDeviceApkBuilder.buildSignedApk(
                         context = context,
@@ -1644,6 +1687,9 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                         assets = st.assets,
                         config = st.appConfig,
                     )
+                }
+                _uiState.update {
+                    it.copy(buildStatusMessage = if (isAr) "التحقق من سلامة الملف..." else "Verifying archive integrity...")
                 }
                 withContext(Dispatchers.Default) {
                     if (st.appConfig.sourceMode == AppSourceMode.HTML) {
@@ -1663,13 +1709,26 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 }
                 apkBytes
             }.onSuccess { apkBytes ->
-                _uiState.update { it.copy(isBuildingApk = false) }
+                _uiState.update {
+                    it.copy(
+                        isBuildingApk = false,
+                        buildStatusMessage = null,
+                        lastBuildError = null,
+                    )
+                }
                 val safeFile = HtmlToolkit.safeFileName(st.appConfig.appName.ifBlank { st.projectName })
                 dispatchExport("$safeFile.apk", "application/vnd.android.package-archive", apkBytes, saveViaSaf)
                 emitMessage(strings().apkBuiltSuccessMsg)
             }.onFailure { err ->
-                _uiState.update { it.copy(isBuildingApk = false) }
-                emitMessage(err.localizedMessage ?: "APK build failed")
+                val msg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                _uiState.update {
+                    it.copy(
+                        isBuildingApk = false,
+                        buildStatusMessage = null,
+                        lastBuildError = msg,
+                    )
+                }
+                emitMessage(msg)
             }
         }
     }
@@ -3415,10 +3474,17 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             if (projectEpoch == epochBefore && savedId > 0L) {
-                if (savedId != st.activeProjectId) {
-                    _uiState.update { cur ->
-                        if (projectEpoch == epochBefore) cur.copy(activeProjectId = savedId) else cur
+                _uiState.update { cur ->
+                    if (projectEpoch == epochBefore) {
+                        cur.copy(
+                            activeProjectId = if (savedId != cur.activeProjectId) savedId else cur.activeProjectId,
+                            isProjectDirty = false,
+                        )
+                    } else {
+                        cur
                     }
+                }
+                if (savedId != st.activeProjectId) {
                     settingsRepo.setLastProjectId(savedId)
                 }
                 if (snapshotLabel != null) {
@@ -3458,6 +3524,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     publishedUrl = loaded.publishedUrl,
                     lastProvider = loaded.lastProvider,
                     isFavorite = loaded.isFavorite,
+                    isProjectDirty = false,
                     canUndo = false,
                     canRedo = false,
                     unusedAssetPaths = emptySet(),
@@ -3466,7 +3533,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     previewRevision = it.previewRevision + 1,
                 )
             }
-            scheduleLintDetection(loaded.htmlContent)
+            scheduleLintDetection(loaded.htmlContent, null)
             settingsRepo.setLastProjectId(loaded.id)
             if (ProjectThumbnailGenerator.existingThumbnailPath(context, loaded.id) == null) {
                 scheduleThumbnailRender(loaded.id, loaded.htmlContent)
@@ -3533,8 +3600,270 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             }
             projectRepo.deleteProject(projectId)
             if (deletingActive) {
-                _uiState.update { it.copy(activeProjectId = 0L, pendingExportConfirmation = null) }
+                _uiState.update { it.copy(activeProjectId = 0L, pendingExportConfirmation = null, isProjectDirty = false) }
                 settingsRepo.setLastProjectId(0L)
+            }
+        }
+    }
+
+    fun renameProject(projectId: Long, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            projectRepo.renameProject(projectId, clean)
+            if (_uiState.value.activeProjectId == projectId) {
+                _uiState.update { st ->
+                    st.copy(
+                        projectName = clean,
+                        appConfig = st.appConfig.copy(appName = clean),
+                    )
+                }
+            }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم تغيير اسم المشروع إلى $clean ✓" else "Project renamed to $clean ✓")
+        }
+    }
+
+    fun softDeleteProject(projectId: Long) {
+        viewModelScope.launch {
+            val deletingActive = _uiState.value.activeProjectId == projectId
+            if (deletingActive) {
+                projectEpoch++
+                autoSaveJob?.cancel()
+            }
+            projectRepo.softDeleteProject(projectId)
+            if (deletingActive) {
+                _uiState.update { it.copy(activeProjectId = 0L, pendingExportConfirmation = null, isProjectDirty = false) }
+                settingsRepo.setLastProjectId(0L)
+            }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم نقل المشروع إلى سلة المحذوفات ✓" else "Moved project to Trash ✓")
+        }
+    }
+
+    fun restoreTrashedProject(projectId: Long) {
+        viewModelScope.launch {
+            projectRepo.restoreProject(projectId)
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تمت استعادة المشروع بنجاح ✓" else "Project restored ✓")
+        }
+    }
+
+    fun permanentlyDeleteProject(projectId: Long) {
+        deleteProject(projectId)
+        val isAr = _uiState.value.settings.language.isRtl
+        emitMessage(if (isAr) "تم حذف المشروع نهائياً" else "Project permanently deleted")
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            projectRepo.emptyTrash()
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم تفريغ سلة المحذوفات ✓" else "Trash emptied ✓")
+        }
+    }
+
+    // Monetization Studio & AdMob / Web Ads
+    fun setMonetizationConfig(config: GlobalMonetizationConfig) {
+        viewModelScope.launch {
+            settingsRepo.setMonetizationConfig(config)
+            AdsManager.initializeIfNeeded(context, config)
+        }
+    }
+
+    fun syncProjectAdsFromGlobal() {
+        val g = _uiState.value.settings.monetization
+        updateAppConfig { cur ->
+            cur.copy(
+                ads = cur.ads.copy(
+                    adsEnabled = g.adsEnabled,
+                    admobEnabled = g.admobEnabled,
+                    admobAppId = g.admobAppId,
+                    admobBannerId = g.admobBannerId,
+                    admobInterstitialId = g.admobInterstitialId,
+                    admobRewardedId = g.admobRewardedId,
+                    admobNativeId = g.admobNativeId,
+                    admobAppOpenId = g.admobAppOpenId,
+                    bannerEnabled = g.bannerEnabled,
+                    interstitialEnabled = g.interstitialEnabled,
+                    rewardedEnabled = g.rewardedEnabled,
+                    nativeEnabled = g.nativeEnabled,
+                    appOpenEnabled = g.appOpenEnabled,
+                    useTestAds = g.useTestAds,
+                    interstitialCooldownSec = g.interstitialCooldownSec,
+                    webAdsEnabled = g.webAdsEnabled,
+                    webAdProvider = g.webAdProvider.key,
+                    customHtmlAdScript = g.webAdCode,
+                    adPlacementBottomBanner = g.bannerEnabled,
+                ),
+            )
+        }
+        val isAr = _uiState.value.settings.language.isRtl
+        emitMessage(if (isAr) "تمت مزامنة إعدادات الإعلانات للمشروع ✓" else "Synced global ad settings to project ✓")
+    }
+
+    fun saveProjectAdsToGlobal() {
+        val st = _uiState.value
+        val a = st.appConfig.ads
+        val g = GlobalMonetizationConfig(
+            adsEnabled = a.adsEnabled,
+            admobEnabled = a.admobEnabled,
+            admobAppId = a.admobAppId,
+            admobBannerId = a.admobBannerId,
+            admobInterstitialId = a.admobInterstitialId,
+            admobRewardedId = a.admobRewardedId,
+            admobNativeId = a.admobNativeId,
+            admobAppOpenId = a.admobAppOpenId,
+            bannerEnabled = a.bannerEnabled,
+            interstitialEnabled = a.interstitialEnabled,
+            rewardedEnabled = a.rewardedEnabled,
+            nativeEnabled = a.nativeEnabled,
+            appOpenEnabled = a.appOpenEnabled,
+            useTestAds = a.useTestAds,
+            interstitialCooldownSec = a.interstitialCooldownSec,
+            interstitialActionThreshold = st.settings.monetization.interstitialActionThreshold,
+            webAdsEnabled = a.webAdsEnabled,
+            webAdProvider = WebAdProvider.fromKey(a.webAdProvider),
+            webAdCode = a.customHtmlAdScript,
+        )
+        setMonetizationConfig(g)
+        val isAr = st.settings.language.isRtl
+        emitMessage(if (isAr) "تم حفظ إعدادات الإعلانات كإعدادات عامة ✓" else "Saved project ad settings as global defaults ✓")
+    }
+
+    fun injectWebAdIntoProjectHtml(provider: WebAdProvider, code: String) {
+        val st = _uiState.value
+        val baseHtml = st.effectiveEntryHtml
+        val updated = WebAdHtmlInjector.injectIntoHtml(baseHtml, provider, code)
+        if (updated == baseHtml && code.isBlank()) {
+            emitMessage(if (st.settings.language.isRtl) "أدخل كود الإعلان أولاً" else "Enter ad HTML/JS code first")
+            return
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                htmlContent = updated,
+                selectedAssetPath = null,
+                isProjectDirty = true,
+                previewRevision = cur.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(updated, null)
+        scheduleAutoSave()
+        val isAr = st.settings.language.isRtl
+        emitMessage(if (isAr) "تم حقن كود إعلانات ${provider.labelAr} داخل HTML ✓" else "Injected ${provider.labelEn} script into HTML ✓")
+    }
+
+    // Build Defaults & Pro Toolkit Studio
+    fun setBuildDefaults(packagePrefix: String, siteDir: String) {
+        viewModelScope.launch {
+            settingsRepo.setBuildDefaults(packagePrefix, siteDir)
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم حفظ الإعدادات الافتراضية للبناء ✓" else "Build defaults saved ✓")
+        }
+    }
+
+    fun togglePlugin(pluginId: String, enabled: Boolean) {
+        val next = if (enabled) {
+            _uiState.value.settings.enabledPlugins + pluginId
+        } else {
+            _uiState.value.settings.enabledPlugins - pluginId
+        }
+        viewModelScope.launch {
+            settingsRepo.setEnabledPlugins(next)
+        }
+    }
+
+    fun applyEnabledPluginsToProject() {
+        val st = _uiState.value
+        val updated = ProToolkit.applyPluginsToHtml(
+            html = st.effectiveEntryHtml,
+            enabledIds = st.settings.enabledPlugins,
+            isRtl = st.settings.language.isRtl,
+        )
+        _uiState.update { cur ->
+            cur.copy(
+                htmlContent = updated,
+                selectedAssetPath = null,
+                isProjectDirty = true,
+                previewRevision = cur.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(updated, null)
+        scheduleAutoSave()
+        val isAr = st.settings.language.isRtl
+        emitMessage(if (isAr) "تم تطبيق الإضافات المفعّلة على المشروع ✓" else "Applied enabled plugins to project ✓")
+    }
+
+    fun insertCssIntoProject(cssRule: String) {
+        val st = _uiState.value
+        val updated = ProToolkit.injectCssIntoProjectHtml(st.effectiveEntryHtml, cssRule)
+        _uiState.update { cur ->
+            cur.copy(
+                htmlContent = updated,
+                selectedAssetPath = null,
+                isProjectDirty = true,
+                previewRevision = cur.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(updated, null)
+        scheduleAutoSave()
+        val isAr = st.settings.language.isRtl
+        emitMessage(if (isAr) "تم إدراج كود CSS في المشروع ✓" else "Inserted CSS rule into project ✓")
+    }
+
+    fun insertHtmlComponentIntoProject(snippet: String) {
+        val st = _uiState.value
+        val updated = ProToolkit.insertHtmlSnippetBeforeBodyEnd(st.effectiveEntryHtml, snippet)
+        _uiState.update { cur ->
+            cur.copy(
+                htmlContent = updated,
+                selectedAssetPath = null,
+                isProjectDirty = true,
+                previewRevision = cur.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(updated, null)
+        scheduleAutoSave()
+        val isAr = st.settings.language.isRtl
+        emitMessage(if (isAr) "تمت إضافة المكون إلى الصفحة ✓" else "Component inserted into HTML ✓")
+    }
+
+    fun clearLastBuildError() {
+        _uiState.update { it.copy(lastBuildError = null) }
+    }
+
+    fun explainBuildErrorWithAi(errorText: String) {
+        if (errorText.isBlank() || _uiState.value.isExplainingBuildError) return
+        val st = _uiState.value
+        val isAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            emitMessage(if (isAr) "يتطلب شرح الخطأ اتصالاً بالإنترنت" else "Internet connection required for AI error explanation")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExplainingBuildError = true) }
+            runCatching {
+                geminiAssistant.explainBuildError(
+                    errorText = errorText,
+                    projectName = st.projectName,
+                    packageName = st.appConfig.packageName,
+                    preferArabic = isAr,
+                )
+            }.onSuccess { explanation ->
+                _uiState.update { cur ->
+                    val prefix = if (isAr) "✨ تشخيص الذكاء الاصطناعي:" else "✨ AI Diagnosis:"
+                    cur.copy(
+                        isExplainingBuildError = false,
+                        lastBuildError = if (explanation.isNotBlank()) {
+                            "$errorText\n\n$prefix\n$explanation"
+                        } else {
+                            cur.lastBuildError
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isExplainingBuildError = false) }
+                emitMessage(err.localizedMessage ?: "AI diagnosis failed")
             }
         }
     }
@@ -3807,57 +4136,28 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun onAppBackgrounded(nowMs: Long = System.currentTimeMillis()) {
         if (isBiometricPromptActiveFlag) return
-        val settings = _uiState.value.settings
-        if (!settings.biometricLockEnabled) return
         if (suppressNextBackgroundLockFlag) {
             lastBackgroundedAtMs = 0L
             return
         }
         lastBackgroundedAtMs = nowMs
-        if (settings.lockOnBackground) {
-            _uiState.update { it.copy(isAppLocked = true) }
-        }
     }
 
     fun onAppForegrounded(nowMs: Long = System.currentTimeMillis()) {
-        val wasSuppressed = suppressNextBackgroundLockFlag
         suppressNextBackgroundLockFlag = false
-        val settings = _uiState.value.settings
-        val shouldLock = computeShouldLockOnResume(
-            biometricLockEnabled = settings.biometricLockEnabled,
-            lockOnBackground = settings.lockOnBackground,
-            inactivityLockMinutes = settings.inactivityLockMinutes,
-            lastBackgroundedAtMs = lastBackgroundedAtMs,
-            nowMs = nowMs,
-            wasSuppressed = wasSuppressed,
-        )
-        if (shouldLock) {
-            _uiState.update { it.copy(isAppLocked = true) }
-        } else if (!_uiState.value.isAppLocked) {
-            lastInteractionAtMs = nowMs
-        }
+        lastInteractionAtMs = nowMs
         lastBackgroundedAtMs = 0L
+        if (_uiState.value.isAppLocked) {
+            _uiState.update { it.copy(isAppLocked = false) }
+        }
     }
 
     fun checkForegroundInactivity(nowMs: Long = System.currentTimeMillis()) {
-        val cur = _uiState.value
-        val shouldLock = computeShouldLockOnInactivity(
-            biometricLockEnabled = cur.settings.biometricLockEnabled,
-            inactivityLockMinutes = cur.settings.inactivityLockMinutes,
-            lastInteractionAtMs = lastInteractionAtMs,
-            nowMs = nowMs,
-            isAlreadyLocked = cur.isAppLocked,
-            isPromptActive = isBiometricPromptActiveFlag,
-        )
-        if (shouldLock) {
-            _uiState.update { it.copy(isAppLocked = true) }
-        }
+        // Biometric locking is exclusively configured per-project for Generated Apps.
     }
 
     fun lockAppNow() {
-        if (_uiState.value.settings.biometricLockEnabled) {
-            _uiState.update { it.copy(isAppLocked = true) }
-        }
+        // No-op for WebForge Studio itself; generated app biometric lock is per-project.
     }
 
     fun unlockApp() {

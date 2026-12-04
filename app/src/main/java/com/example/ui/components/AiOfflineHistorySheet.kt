@@ -29,11 +29,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,6 +39,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -76,10 +76,12 @@ fun AiOfflineHistorySheet(
     val formatter = remember { SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()) }
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    LockedModalBottomSheet(
+        title = strings.offlineHistoryTitle,
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "offline_history_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -89,15 +91,7 @@ fun AiOfflineHistorySheet(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.History, contentDescription = null, tint = ext.accent)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = strings.offlineHistoryTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+            Spacer(Modifier.height(2.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(

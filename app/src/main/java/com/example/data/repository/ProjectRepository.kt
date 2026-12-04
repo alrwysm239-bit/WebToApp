@@ -7,10 +7,12 @@ import com.example.data.local.ProjectHistoryEntity
 import com.example.data.model.AppExportConfig
 import com.example.data.model.AppOrientation
 import com.example.data.model.BackButtonBehavior
+import com.example.data.model.BuildVersionRecord
 import com.example.data.model.HostingProvider
 import com.example.data.model.ProjectAsset
 import com.example.data.model.ProjectSnapshot
 import com.example.data.model.ProjectSummary
+import com.example.data.model.ProjectType
 import com.example.domain.ProjectThumbnailGenerator
 import com.example.domain.RestoredZipProject
 import com.example.domain.ZipArchiveManager
@@ -37,26 +39,38 @@ class ProjectRepository(
 ) {
 
     val allProjects: Flow<List<ProjectSummary>> = dao.observeAllProjects().map { entities ->
-        entities.map { entity ->
-            val assetStats = summarizeAssets(entity.assetsJson)
-            val htmlBytes = entity.htmlContent.toByteArray(Charsets.UTF_8).size
-            val createdAt = extractCreatedAt(entity.appConfigJson, entity.updatedAt)
-            ProjectSummary(
-                id = entity.id,
-                name = entity.name,
-                updatedAt = entity.updatedAt,
-                assetCount = assetStats.count,
-                htmlLength = entity.htmlContent.length,
-                publishedUrl = entity.publishedUrl,
-                lastProvider = HostingProvider.fromKey(entity.lastProviderKey),
-                isFavorite = entity.isFavorite,
-                htmlSizeBytes = htmlBytes,
-                thumbnailPath = ProjectThumbnailGenerator.existingThumbnailPath(context, entity.id),
-                createdAt = createdAt,
-                totalSizeBytes = htmlBytes + assetStats.totalBytes,
-                pdfCount = assetStats.pdfCount,
-            )
-        }
+        entities.map { entity -> entity.toSummary() }
+    }
+
+    val trashedProjects: Flow<List<ProjectSummary>> = dao.observeDeletedProjects().map { entities ->
+        entities.map { entity -> entity.toSummary() }
+    }
+
+    private fun ProjectEntity.toSummary(): ProjectSummary {
+        val assetStats = summarizeAssets(assetsJson)
+        val htmlBytes = htmlContent.toByteArray(Charsets.UTF_8).size
+        val createdAt = extractCreatedAt(appConfigJson, updatedAt)
+        return ProjectSummary(
+            id = id,
+            name = name,
+            updatedAt = updatedAt,
+            assetCount = assetStats.count,
+            htmlLength = htmlContent.length,
+            publishedUrl = publishedUrl,
+            lastProvider = HostingProvider.fromKey(lastProviderKey),
+            isFavorite = isFavorite,
+            htmlSizeBytes = htmlBytes,
+            thumbnailPath = ProjectThumbnailGenerator.existingThumbnailPath(context, id),
+            createdAt = createdAt,
+            totalSizeBytes = htmlBytes + assetStats.totalBytes,
+            pdfCount = assetStats.pdfCount,
+            isDeleted = isDeleted,
+            deletedAt = deletedAt,
+            projectType = ProjectType.fromKey(projectType),
+            lastBuildStatus = lastBuildStatus,
+            lastBuildFormat = lastBuildFormat,
+            lastBuildAt = lastBuildAt,
+        )
     }
 
     fun observeHistory(projectId: Long): Flow<List<ProjectSnapshot>> =
@@ -88,13 +102,8 @@ class ProjectRepository(
         isFavorite: Boolean,
     ): Long {
         val now = System.currentTimeMillis()
-        val existingCreatedAt = if (id > 0L) {
-            dao.getProjectById(id)?.let { existing ->
-                extractCreatedAt(existing.appConfigJson, existing.updatedAt)
-            } ?: now
-        } else {
-            now
-        }
+        val existingEntity = if (id > 0L) dao.getProjectById(id) else null
+        val existingCreatedAt = existingEntity?.let { extractCreatedAt(it.appConfigJson, it.updatedAt) } ?: now
         val configJson = runCatching {
             JSONObject(encodeConfig(config)).apply {
                 put("createdAt", existingCreatedAt)
@@ -110,8 +119,22 @@ class ProjectRepository(
             lastProviderKey = lastProvider?.key,
             isFavorite = isFavorite,
             updatedAt = now,
+            projectType = config.projectType.key,
+            lastBuildStatus = existingEntity?.lastBuildStatus ?: "NONE",
+            lastBuildFormat = existingEntity?.lastBuildFormat ?: "",
+            lastBuildAt = existingEntity?.lastBuildAt ?: 0L,
         )
         return dao.upsertProject(entity)
+    }
+
+    suspend fun recordBuildStatus(
+        projectId: Long,
+        status: String,
+        format: String,
+        at: Long,
+    ) {
+        if (projectId <= 0L) return
+        dao.updateBuildStatus(projectId, status, format, at)
     }
 
     suspend fun toggleFavorite(id: Long, favorite: Boolean) {
@@ -154,6 +177,24 @@ class ProjectRepository(
             updatedAt = System.currentTimeMillis(),
         )
         return dao.upsertProject(copy)
+    }
+
+    suspend fun renameProject(projectId: Long, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        dao.renameProject(projectId, clean, System.currentTimeMillis())
+    }
+
+    suspend fun softDeleteProject(projectId: Long) {
+        dao.softDeleteProject(projectId, System.currentTimeMillis())
+    }
+
+    suspend fun restoreProject(projectId: Long) {
+        dao.restoreProject(projectId)
+    }
+
+    suspend fun emptyTrash() {
+        dao.purgeDeletedProjects()
     }
 
     suspend fun deleteProject(projectId: Long) {
@@ -353,11 +394,21 @@ class ProjectRepository(
         put("appLockPassword", config.appLockPassword)
         put("appLockTitle", config.appLockTitle)
         put("adsEnabled", config.adsEnabled)
+        put("admobEnabled", config.admobEnabled)
         put("admobBannerId", config.admobBannerId)
         put("admobInterstitialId", config.admobInterstitialId)
-        put("metaAudienceBannerId", config.metaAudienceBannerId)
-        put("unityGameId", config.unityGameId)
-        put("appLovinSdkKey", config.appLovinSdkKey)
+        put("admobRewardedId", config.admobRewardedId)
+        put("admobNativeId", config.admobNativeId)
+        put("admobAppOpenId", config.admobAppOpenId)
+        put("bannerEnabled", config.ads.bannerEnabled)
+        put("interstitialEnabled", config.ads.interstitialEnabled)
+        put("rewardedEnabled", config.ads.rewardedEnabled)
+        put("nativeEnabled", config.ads.nativeEnabled)
+        put("appOpenEnabled", config.ads.appOpenEnabled)
+        put("useTestAds", config.ads.useTestAds)
+        put("interstitialCooldownSec", config.ads.interstitialCooldownSec)
+        put("webAdsEnabled", config.ads.webAdsEnabled)
+        put("webAdProvider", config.ads.webAdProvider)
         put("customHtmlAdScript", config.customHtmlAdScript)
         put("adPlacementBottomBanner", config.adPlacementBottomBanner)
         put("blockAdsTrackers", config.blockAdsTrackers)
@@ -371,10 +422,42 @@ class ProjectRepository(
         put("siteLang", config.siteLang)
         put("siteDir", config.siteDir)
         put("faviconUrl", config.faviconUrl)
+        put("projectType", config.projectType.key)
+        put(
+            "buildHistory",
+            JSONArray().apply {
+                config.buildHistory.take(40).forEach { rec ->
+                    put(
+                        JSONObject().apply {
+                            put("id", rec.id)
+                            put("timestamp", rec.timestamp)
+                            put("format", rec.format)
+                            put("versionName", rec.versionName)
+                            put("versionCode", rec.versionCode)
+                            put("sizeBytes", rec.sizeBytes)
+                            put("success", rec.success)
+                            if (!rec.errorMessage.isNullOrBlank()) put("errorMessage", rec.errorMessage)
+                        },
+                    )
+                }
+            },
+        )
         put("biometricLockEnabled", config.biometricLockEnabled)
+        put("biometricTriggerMode", config.biometricTriggerMode)
+        put("biometricProtectedPages", JSONArray(config.biometricProtectedPages))
+        put("biometricBackupPin", config.biometricBackupPin)
+        put("biometricAllowDeviceCredential", config.biometricAllowDeviceCredential)
         put("localNotificationsEnabled", config.localNotificationsEnabled)
         put("shareTargetEnabled", config.shareTargetEnabled)
         put("printPdfEnabled", config.printPdfEnabled)
+        put("webOfficePdfEnabled", config.webOfficePdfEnabled)
+        put("pdfAllowConvert", config.pdfAllowConvert)
+        put("pdfAllowView", config.pdfAllowView)
+        put("pdfAllowZoomNav", config.pdfAllowZoomNav)
+        put("pdfAllowShare", config.pdfAllowShare)
+        put("pdfAllowDownload", config.pdfAllowDownload)
+        put("pdfNightModeDefault", config.pdfNightModeDefault)
+        put("pdfDefaultViewerMode", config.pdfDefaultViewerMode)
         put("offlinePageCacheEnabled", config.offlinePageCacheEnabled)
         put("customOfflineHtml", config.customOfflineHtml)
     }.toString()
@@ -428,14 +511,45 @@ class ProjectRepository(
                 siteLang = obj.optString("siteLang", ""),
                 siteDir = obj.optString("siteDir", ""),
                 faviconUrl = obj.optString("faviconUrl", ""),
+                projectType = ProjectType.fromKey(obj.optString("projectType")),
+                buildHistory = buildList {
+                    val arr = obj.optJSONArray("buildHistory")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            add(
+                                BuildVersionRecord(
+                                    id = item.optString("id", "b_$i"),
+                                    timestamp = item.optLong("timestamp", 0L),
+                                    format = item.optString("format", "APK"),
+                                    versionName = item.optString("versionName", "1.0.0"),
+                                    versionCode = item.optInt("versionCode", 1),
+                                    sizeBytes = item.optInt("sizeBytes", 0),
+                                    success = item.optBoolean("success", true),
+                                    errorMessage = item.optString("errorMessage").takeIf { it.isNotBlank() },
+                                ),
+                            )
+                        }
+                    }
+                },
                 ads = com.example.data.model.AppAdsConfig(
                     adsEnabled = obj.optBoolean("adsEnabled", false),
+                    admobEnabled = obj.optBoolean("admobEnabled", true),
                     admobAppId = obj.optString("admobAppId", ""),
                     admobBannerId = obj.optString("admobBannerId", ""),
                     admobInterstitialId = obj.optString("admobInterstitialId", ""),
-                    metaAudienceBannerId = obj.optString("metaAudienceBannerId", ""),
-                    unityGameId = obj.optString("unityGameId", ""),
-                    appLovinSdkKey = obj.optString("appLovinSdkKey", ""),
+                    admobRewardedId = obj.optString("admobRewardedId", ""),
+                    admobNativeId = obj.optString("admobNativeId", ""),
+                    admobAppOpenId = obj.optString("admobAppOpenId", ""),
+                    bannerEnabled = obj.optBoolean("bannerEnabled", true),
+                    interstitialEnabled = obj.optBoolean("interstitialEnabled", true),
+                    rewardedEnabled = obj.optBoolean("rewardedEnabled", false),
+                    nativeEnabled = obj.optBoolean("nativeEnabled", false),
+                    appOpenEnabled = obj.optBoolean("appOpenEnabled", false),
+                    useTestAds = obj.optBoolean("useTestAds", false),
+                    interstitialCooldownSec = obj.optInt("interstitialCooldownSec", 120),
+                    webAdsEnabled = obj.optBoolean("webAdsEnabled", false),
+                    webAdProvider = obj.optString("webAdProvider", "adsense"),
                     customHtmlAdScript = obj.optString("customHtmlAdScript", ""),
                     adPlacementBottomBanner = obj.optBoolean("adPlacementBottomBanner", true),
                 ),
@@ -450,9 +564,29 @@ class ProjectRepository(
                     deepLinkScheme = obj.optString("deepLinkScheme", ""),
                     aboutAppText = obj.optString("aboutAppText", ""),
                     biometricLockEnabled = obj.optBoolean("biometricLockEnabled", false),
+                    biometricTriggerMode = obj.optString("biometricTriggerMode", "launch"),
+                    biometricProtectedPages = buildList {
+                        val pagesArr = obj.optJSONArray("biometricProtectedPages")
+                        if (pagesArr != null) {
+                            for (i in 0 until pagesArr.length()) {
+                                val p = pagesArr.optString(i).trim()
+                                if (p.isNotEmpty()) add(p)
+                            }
+                        }
+                    },
+                    biometricBackupPin = obj.optString("biometricBackupPin", ""),
+                    biometricAllowDeviceCredential = obj.optBoolean("biometricAllowDeviceCredential", true),
                     localNotificationsEnabled = obj.optBoolean("localNotificationsEnabled", false),
                     shareTargetEnabled = obj.optBoolean("shareTargetEnabled", false),
                     printPdfEnabled = obj.optBoolean("printPdfEnabled", false),
+                    webOfficePdfEnabled = obj.optBoolean("webOfficePdfEnabled", false),
+                    pdfAllowConvert = obj.optBoolean("pdfAllowConvert", true),
+                    pdfAllowView = obj.optBoolean("pdfAllowView", true),
+                    pdfAllowZoomNav = obj.optBoolean("pdfAllowZoomNav", true),
+                    pdfAllowShare = obj.optBoolean("pdfAllowShare", true),
+                    pdfAllowDownload = obj.optBoolean("pdfAllowDownload", true),
+                    pdfNightModeDefault = obj.optBoolean("pdfNightModeDefault", false),
+                    pdfDefaultViewerMode = obj.optString("pdfDefaultViewerMode", "weboffice"),
                     offlinePageCacheEnabled = obj.optBoolean("offlinePageCacheEnabled", false),
                     customOfflineHtml = obj.optString("customOfflineHtml", ""),
                 ),

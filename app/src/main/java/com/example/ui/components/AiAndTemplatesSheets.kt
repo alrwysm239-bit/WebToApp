@@ -50,12 +50,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -182,10 +180,11 @@ fun TemplatesBrowserSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    LockedModalBottomSheet(
+        title = strings.templatesTitle,
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "templates_sheet_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -195,10 +194,9 @@ fun TemplatesBrowserSheet(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(strings.templatesTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Surface(
                     color = ext.accent.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(50.dp),
@@ -337,10 +335,11 @@ fun FileManagerSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    LockedModalBottomSheet(
+        title = strings.fileManagerTitle,
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "file_manager_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -348,8 +347,7 @@ fun FileManagerSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
-            Text(strings.fileManagerTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(4.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -866,10 +864,11 @@ fun GeminiAiStudioSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    LockedModalBottomSheet(
+        title = if (isRtl) "استوديو Gemini المتكامل للذكاء الاصطناعي" else "Full Gemini AI Studio",
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "ai_studio_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -881,11 +880,6 @@ fun GeminiAiStudioSheet(
                 Icon(Icons.Rounded.AutoAwesome, null, tint = ext.accent)
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isRtl) "استوديو Gemini المتكامل للذكاء الاصطناعي" else "Full Gemini AI Studio",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
                     Text(
                         text = if (isRtl) "بناء، دردشة حرة، فحص صور المشاكل، توليد اسم وباكج وأيقونة ودومين" else "Build, ask anything, screenshot debugging, AI brand/icon/domain",
                         style = MaterialTheme.typography.labelSmall,

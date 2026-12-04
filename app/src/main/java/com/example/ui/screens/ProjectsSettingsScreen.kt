@@ -87,9 +87,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.GeminiConfig
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.TextStyle
@@ -101,26 +109,27 @@ import com.example.data.model.EditorTheme
 import com.example.data.model.ProjectSnapshot
 import com.example.data.model.ProjectSort
 import com.example.data.model.ProjectSummary
+import com.example.data.model.ProjectType
 import com.example.data.model.ThemeMode
 import com.example.data.model.formatByteSize
-import com.example.domain.pdf.ExternalPdfOpener
-import com.example.domain.security.BiometricAuthHelper
-import com.example.domain.security.BiometricErrorKind
-import com.example.domain.security.BiometricStatus
+import com.example.domain.ProToolkit
+import com.example.domain.ads.GlobalMonetizationConfig
+import com.example.domain.ads.WebAdProvider
 import com.example.ui.WebForgeUiState
 import com.example.ui.components.AdminControlPanelDialog
 import com.example.ui.components.ColorPickerDialog
 import com.example.ui.components.GlowingFrameCard
 import com.example.ui.components.GradientButton
+import com.example.ui.components.MonetizationStudioCard
 import com.example.ui.components.OutlinedGlowButton
 import com.example.ui.components.ProjectThumbnailImage
-import com.example.ui.components.SetBackupPinDialog
-import com.example.ui.components.VerifyPinBeforeChangeDialog
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.WebForgeAccentPresets
 import com.example.ui.theme.accessibleOnColor
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.Tune
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -132,6 +141,7 @@ import kotlin.math.roundToInt
 fun ProjectsSettingsScreen(
     state: WebForgeUiState,
     savedProjects: List<ProjectSummary>,
+    trashedProjects: List<ProjectSummary> = emptyList(),
     historySnapshots: List<ProjectSnapshot>,
     pendingOfflineCount: Int,
     cachedOfflineCount: Int,
@@ -139,9 +149,13 @@ fun ProjectsSettingsScreen(
     onSaveProjectNow: () -> Unit,
     onSaveSnapshot: () -> Unit,
     onReopenProject: (Long) -> Unit,
+    onRenameProject: (Long, String) -> Unit = { _, _ -> },
     onToggleFavorite: (Long, Boolean) -> Unit,
     onDuplicateProject: (Long) -> Unit,
     onDeleteProject: (Long) -> Unit,
+    onRestoreTrashedProject: (Long) -> Unit = {},
+    onPermanentDeleteProject: (Long) -> Unit = {},
+    onEmptyTrash: () -> Unit = {},
     onRestoreSnapshot: (Long) -> Unit,
     onExportBackup: (saveToDevice: Boolean) -> Unit,
     onExportBackupZip: (saveToDevice: Boolean) -> Unit = onExportBackup,
@@ -161,6 +175,9 @@ fun ProjectsSettingsScreen(
     onAutoSaveChange: (Boolean) -> Unit,
     onOfflineModeChange: (Boolean) -> Unit,
     onDefaultPdfViewerChange: (String?) -> Unit = {},
+    onSetMonetizationConfig: (GlobalMonetizationConfig) -> Unit = {},
+    onInjectWebAdIntoProject: (WebAdProvider, String) -> Unit = { _, _ -> },
+    onSetBuildDefaults: (packagePrefix: String, siteDir: String) -> Unit = { _, _ -> },
     onSetBiometricLockEnabled: (Boolean) -> Unit = {},
     onSetLockOnBackground: (Boolean) -> Unit = {},
     onSetInactivityLockMinutes: (Int) -> Unit = {},
@@ -174,6 +191,7 @@ fun ProjectsSettingsScreen(
     onClearTokens: () -> Unit,
     onClearAllData: () -> Unit,
     onReopenOnboarding: () -> Unit,
+    onOpenGeneratedAppSettings: (Long) -> Unit = {},
     onNotifyMessage: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -191,115 +209,19 @@ fun ProjectsSettingsScreen(
     var showAdminPanel by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
     var shareTargetProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var renameTargetProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var deleteConfirmProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var showTrashSection by remember { mutableStateOf(false) }
+    var showEmptyTrashConfirm by remember { mutableStateOf(false) }
+    var permanentDeleteConfirmProject by remember { mutableStateOf<ProjectSummary?>(null) }
     var snapshotDiffData by remember { mutableStateOf<Triple<Long, String, List<DiffLine>>?>(null) }
-    var showSetPinDialog by remember { mutableStateOf(false) }
-    var enableLockAfterPinSetup by remember { mutableStateOf(false) }
-    var pendingPinVerificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var typeFilter by remember { mutableStateOf<ProjectType?>(null) }
 
-    fun authenticateBeforeSecurityAction(
-        subtitleAr: String,
-        subtitleEn: String,
-        onAuthorized: () -> Unit,
-    ) {
-        val capability = BiometricAuthHelper.checkBiometricCapability(context)
-        val activity = BiometricAuthHelper.findFragmentActivity(context)
-        if (activity != null && capability.canAuthenticateWithBiometrics) {
-            onBiometricPromptActiveChanged(true)
-            val launched = BiometricAuthHelper.launchBiometricPrompt(
-                activity = activity,
-                title = if (isRtl) "تأكيد الهوية" else "Verify Identity",
-                subtitle = if (isRtl) subtitleAr else subtitleEn,
-                negativeButtonText = if (state.settings.hasBackupPin) {
-                    if (isRtl) "استخدام رمز PIN" else "Use PIN"
-                } else {
-                    if (isRtl) "إلغاء" else "Cancel"
-                },
-                allowDeviceCredentialOnly = false,
-                onSuccess = {
-                    onBiometricPromptActiveChanged(false)
-                    onAuthorized()
-                },
-                onFailedAttempt = {},
-                onError = { kind, err ->
-                    onBiometricPromptActiveChanged(false)
-                    if (kind == BiometricErrorKind.NEGATIVE_BUTTON && state.settings.hasBackupPin) {
-                        pendingPinVerificationAction = onAuthorized
-                    } else if (kind != BiometricErrorKind.USER_CANCELED && kind != BiometricErrorKind.NEGATIVE_BUTTON) {
-                        onNotifyMessage(err.ifBlank { if (isRtl) "فشل التحقق" else "Verification failed" })
-                    }
-                },
-            )
-            if (!launched) onBiometricPromptActiveChanged(false)
-        } else if (activity != null && capability.hasDeviceCredential && state.settings.allowDeviceCredentialFallback) {
-            onBiometricPromptActiveChanged(true)
-            val launched = BiometricAuthHelper.launchBiometricPrompt(
-                activity = activity,
-                title = if (isRtl) "تأكيد الهوية" else "Verify Identity",
-                subtitle = if (isRtl) subtitleAr else subtitleEn,
-                negativeButtonText = "",
-                allowDeviceCredentialOnly = true,
-                onSuccess = {
-                    onBiometricPromptActiveChanged(false)
-                    onAuthorized()
-                },
-                onError = { kind, err ->
-                    onBiometricPromptActiveChanged(false)
-                    if (kind != BiometricErrorKind.USER_CANCELED) {
-                        if (state.settings.hasBackupPin) {
-                            pendingPinVerificationAction = onAuthorized
-                        } else {
-                            onNotifyMessage(err)
-                        }
-                    }
-                },
-            )
-            if (!launched) onBiometricPromptActiveChanged(false)
-        } else if (state.settings.hasBackupPin) {
-            pendingPinVerificationAction = onAuthorized
-        } else {
-            onAuthorized()
-        }
-    }
-
-    fun handleBiometricLockToggle(desiredEnabled: Boolean) {
-        if (desiredEnabled) {
-            val capability = BiometricAuthHelper.checkBiometricCapability(context)
-            when {
-                capability.canAuthenticateWithBiometrics ||
-                    (capability.hasDeviceCredential && state.settings.allowDeviceCredentialFallback) -> {
-                    authenticateBeforeSecurityAction(
-                        subtitleAr = "تحقق من بصمتك لتفعيل قفل التطبيق",
-                        subtitleEn = "Verify your identity to enable App Lock",
-                        onAuthorized = { onSetBiometricLockEnabled(true) },
-                    )
-                }
-                state.settings.hasBackupPin -> {
-                    onSetBiometricLockEnabled(true)
-                }
-                else -> {
-                    enableLockAfterPinSetup = true
-                    showSetPinDialog = true
-                    onNotifyMessage(
-                        if (isRtl) {
-                            "لا توجد بصمة مسجلة حالياً — أنشئ رمز PIN احتياطي أو فعّل البصمة من إعدادات الجهاز"
-                        } else {
-                            "No biometrics enrolled — set a backup PIN or enroll biometrics in Settings"
-                        },
-                    )
-                }
-            }
-        } else {
-            authenticateBeforeSecurityAction(
-                subtitleAr = "تحقق من هويتك لتعطيل قفل التطبيق بالبصمة",
-                subtitleEn = "Verify your identity to disable Biometric App Lock",
-                onAuthorized = { onSetBiometricLockEnabled(false) },
-            )
-        }
-    }
-
-    val displayedProjects = remember(savedProjects, searchQuery, sortBy) {
-        val filtered = savedProjects.filter {
-            searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+    val displayedProjects = remember(savedProjects, searchQuery, sortBy, typeFilter) {
+        val filtered = savedProjects.filter { p ->
+            (searchQuery.isBlank() || p.name.contains(searchQuery, ignoreCase = true)) &&
+                (typeFilter == null || p.projectType == typeFilter)
         }
         when (sortBy) {
             ProjectSort.RECENT -> filtered.sortedByDescending { it.updatedAt }
@@ -403,6 +325,15 @@ fun ProjectsSettingsScreen(
                 modifier = Modifier.fillMaxWidth().testTag("projects_search_input"),
             )
             Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(typeFilter == null, { typeFilter = null }, { Text(if (isRtl) "الكل (${savedProjects.size})" else "All (${savedProjects.size})") })
+                FilterChip(typeFilter == ProjectType.APP, { typeFilter = ProjectType.APP }, { Text(if (isRtl) "تطبيقات أندرويد" else "Android Apps") })
+                FilterChip(typeFilter == ProjectType.WEBSITE, { typeFilter == ProjectType.WEBSITE }, { Text(if (isRtl) "مواقع ويب" else "Websites") })
+            }
+            Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -521,6 +452,52 @@ fun ProjectsSettingsScreen(
                                                     )
                                                 }
                                             }
+                                            if (project.projectType == ProjectType.APP) {
+                                                Surface(
+                                                    color = ext.accent.copy(alpha = 0.16f),
+                                                    shape = RoundedCornerShape(50.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (isRtl) "تطبيق أندرويد" else "Android App",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ext.accent,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                Surface(
+                                                    color = ext.softViolet.copy(alpha = 0.16f),
+                                                    shape = RoundedCornerShape(50.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (isRtl) "موقع ويب" else "Website",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ext.softViolet,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (project.lastBuildStatus != "NONE") {
+                                                val ok = project.lastBuildStatus == "SUCCESS"
+                                                Surface(
+                                                    color = (if (ok) ext.success else MaterialTheme.colorScheme.error).copy(alpha = 0.16f),
+                                                    shape = RoundedCornerShape(50.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (ok) {
+                                                            if (isRtl) "بناء ناجح ✓ ${project.lastBuildFormat}" else "Built ✓ ${project.lastBuildFormat}"
+                                                        } else {
+                                                            if (isRtl) "فشل البناء" else "Build Failed"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (ok) ext.success else MaterialTheme.colorScheme.error,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
                                             if (project.pdfCount > 0) {
                                                 Surface(
                                                     color = Color(0xFFF43F5E).copy(alpha = 0.18f),
@@ -586,6 +563,32 @@ fun ProjectsSettingsScreen(
                                     }
                                 }
 
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    onClick = { onOpenGeneratedAppSettings(project.id) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = ext.softViolet.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, ext.softViolet.copy(alpha = 0.32f)),
+                                    modifier = Modifier.fillMaxWidth().testTag("project_generated_settings_${project.id}"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(Icons.Rounded.Tune, null, tint = ext.softViolet, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isRtl) "إعدادات التطبيق المُولّد (البصمة • PDF • الهوية)" else "Generated App Settings (Biometric • PDF • Type)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.softViolet,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
                                 HorizontalDivider(
                                     modifier = Modifier.padding(vertical = 10.dp),
                                     color = ext.cardBorder,
@@ -635,36 +638,198 @@ fun ProjectsSettingsScreen(
 
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                                     ) {
                                         IconButton(
-                                            onClick = { shareTargetProject = project },
-                                            modifier = Modifier.size(48.dp).testTag("share_project_${project.id}"),
+                                            onClick = {
+                                                renameTargetProject = project
+                                                renameDraft = project.name
+                                            },
+                                            modifier = Modifier.size(44.dp).testTag("rename_project_${project.id}"),
                                         ) {
-                                            Icon(Icons.Rounded.Share, if (isRtl) "مشاركة" else "Share", tint = ext.accent, modifier = Modifier.size(19.dp))
+                                            Icon(Icons.Rounded.Edit, if (isRtl) "إعادة تسمية" else "Rename", tint = ext.accent, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { shareTargetProject = project },
+                                            modifier = Modifier.size(44.dp).testTag("share_project_${project.id}"),
+                                        ) {
+                                            Icon(Icons.Rounded.Share, if (isRtl) "مشاركة" else "Share", tint = ext.accent, modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(
                                             onClick = { onToggleFavorite(project.id, project.isFavorite) },
-                                            modifier = Modifier.size(48.dp).testTag("favorite_project_${project.id}"),
+                                            modifier = Modifier.size(44.dp).testTag("favorite_project_${project.id}"),
                                         ) {
                                             Icon(
                                                 imageVector = if (project.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                                 contentDescription = strings.sortFavorites,
                                                 tint = if (project.isFavorite) ext.warning else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(20.dp),
+                                                modifier = Modifier.size(19.dp),
                                             )
                                         }
                                         IconButton(
                                             onClick = { onDuplicateProject(project.id) },
-                                            modifier = Modifier.size(48.dp).testTag("duplicate_project_${project.id}"),
+                                            modifier = Modifier.size(44.dp).testTag("duplicate_project_${project.id}"),
                                         ) {
-                                            Icon(Icons.Rounded.ContentCopy, strings.duplicateProject, tint = ext.accent, modifier = Modifier.size(19.dp))
+                                            Icon(Icons.Rounded.ContentCopy, strings.duplicateProject, tint = ext.accent, modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(
-                                            onClick = { onDeleteProject(project.id) },
-                                            modifier = Modifier.size(48.dp).testTag("delete_project_${project.id}"),
+                                            onClick = { deleteConfirmProject = project },
+                                            modifier = Modifier.size(44.dp).testTag("delete_project_${project.id}"),
                                         ) {
-                                            Icon(Icons.Rounded.DeleteOutline, strings.deleteProject, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                                            Icon(Icons.Rounded.DeleteOutline, strings.deleteProject, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Project Statistics Card
+            val stats = remember(savedProjects.size, state.htmlContent, state.assets) {
+                ProToolkit.computeProjectStats(savedProjects.size, state.effectiveEntryHtml, state.assets)
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            GlowingFrameCard(modifier = Modifier.fillMaxWidth().testTag("project_stats_card"), glowing = false) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Analytics, null, tint = ext.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isRtl) "إحصائيات المشروع النشط والمكتبة" else "Workspace & Active Project Statistics",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val chips = listOf(
+                            (if (isRtl) "المشاريع: ${stats.totalProjects}" else "Projects: ${stats.totalProjects}"),
+                            (if (isRtl) "الملفات: ${stats.activeFilesCount}" else "Files: ${stats.activeFilesCount}"),
+                            "HTML: ${formatByteSize(stats.htmlBytes)}",
+                            "CSS: ${formatByteSize(stats.cssBytes)}",
+                            "JS: ${formatByteSize(stats.jsBytes)}",
+                            (if (isRtl) "وسائط: ${formatByteSize(stats.mediaBytes)}" else "Media: ${formatByteSize(stats.mediaBytes)}"),
+                            "PDF: ${formatByteSize(stats.pdfBytes)}",
+                        )
+                        chips.forEach { label ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(1.dp, ext.cardBorder),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Soft-Deleted Trash / Recycle Bin
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, if (trashedProjects.isNotEmpty()) MaterialTheme.colorScheme.error.copy(alpha = 0.35f) else ext.cardBorder),
+                modifier = Modifier.fillMaxWidth().testTag("trash_section_card"),
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showTrashSection = !showTrashSection },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.DeleteSweep, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isRtl) "سلة المحذوفات (${trashedProjects.size})" else "Trash / Recycle Bin (${trashedProjects.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showTrashSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showTrashSection) {
+                        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (trashedProjects.isEmpty()) {
+                                Text(
+                                    text = if (isRtl) "سلة المحذوفات فارغة." else "Recycle bin is empty.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = { showEmptyTrashConfirm = true },
+                                        modifier = Modifier.testTag("empty_trash_btn"),
+                                    ) {
+                                        Text(
+                                            text = if (isRtl) "تفريغ السلة نهائياً" else "Empty Trash",
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                trashedProjects.forEach { trashed ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.background,
+                                        border = BorderStroke(1.dp, ext.cardBorder),
+                                        modifier = Modifier.fillMaxWidth().testTag("trashed_project_${trashed.id}"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = trashed.name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = formatByteSize(trashed.totalSizeBytes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onRestoreTrashedProject(trashed.id) },
+                                                modifier = Modifier.size(44.dp).testTag("restore_trashed_${trashed.id}"),
+                                            ) {
+                                                Icon(Icons.Rounded.RestoreFromTrash, if (isRtl) "استعادة" else "Restore", tint = ext.success)
+                                            }
+                                            IconButton(
+                                                onClick = { permanentDeleteConfirmProject = trashed },
+                                                modifier = Modifier.size(44.dp).testTag("purge_trashed_${trashed.id}"),
+                                            ) {
+                                                Icon(Icons.Rounded.DeleteForever, if (isRtl) "حذف نهائي" else "Delete Forever", tint = MaterialTheme.colorScheme.error)
+                                            }
                                         }
                                     }
                                 }
@@ -746,287 +911,113 @@ fun ProjectsSettingsScreen(
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Biometric App Lock & Security Card
-            val bioCapability = remember(context, state.settings.biometricLockEnabled, state.settings.hasBackupPin) {
-                BiometricAuthHelper.checkBiometricCapability(context)
+            // Monetization Studio (AdMob SDK & WebView Ad Networks)
+            MonetizationStudioCard(
+                config = state.settings.monetization,
+                isRtl = isRtl,
+                onConfigChange = onSetMonetizationConfig,
+                onStatusMessage = onNotifyMessage,
+                onInjectWebAdIntoProject = onInjectWebAdIntoProject,
+                modifier = Modifier.testTag("settings_monetization_card"),
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Build Defaults Card (Default Package Prefix & Default Page Direction)
+            var pkgPrefixDraft by remember(state.settings.defaultPackagePrefix) {
+                mutableStateOf(state.settings.defaultPackagePrefix)
             }
-            val lockEnabled = state.settings.biometricLockEnabled
-            GlowingFrameCard(
-                modifier = Modifier.fillMaxWidth().testTag("biometric_settings_card"),
-                glowing = lockEnabled,
-            ) {
+            var siteDirDraft by remember(state.settings.defaultSiteDir) {
+                mutableStateOf(state.settings.defaultSiteDir)
+            }
+            GlowingFrameCard(modifier = Modifier.fillMaxWidth().testTag("build_defaults_card"), glowing = false) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                Color(0xFF5B3DF5).copy(alpha = if (lockEnabled) 0.35f else 0.18f),
-                                                ext.accent.copy(alpha = if (lockEnabled) 0.25f else 0.12f),
-                                            ),
-                                        ),
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (lockEnabled) Color(0xFF9B7BFF) else ext.cardBorder,
-                                        CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Fingerprint,
-                                    contentDescription = if (isRtl) "قفل التطبيق بالبصمة" else "Biometric App Lock",
-                                    tint = if (lockEnabled) Color(0xFF9B7BFF) else ext.accent,
-                                    modifier = Modifier.size(25.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = if (isRtl) "قفل التطبيق بالبصمة" else "Biometric App Lock",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = when {
-                                        lockEnabled -> if (isRtl) "الحماية مفعّلة — يتطلب البصمة عند الفتح" else "Active — identity required on open"
-                                        bioCapability.canAuthenticateWithBiometrics -> if (isRtl) "يدعم بصمة الإصبع والوجه" else "Fingerprint & Face unlock ready"
-                                        bioCapability.status == BiometricStatus.NONE_ENROLLED -> if (isRtl) "لم تُسجّل بصمة في الجهاز بعد" else "No biometric enrolled in device"
-                                        else -> if (isRtl) "حماية عبر رمز PIN الاحتياطي أو قفل الجهاز" else "Backup PIN / device lock supported"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (lockEnabled) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-
-                        Switch(
-                            checked = lockEnabled,
-                            onCheckedChange = { handleBiometricLockToggle(it) },
-                            colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF5B3DF5)),
-                            modifier = Modifier.testTag("biometric_lock_switch"),
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Build, null, tint = ext.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isRtl) "الإعدادات الافتراضية لبناء APK والمشاريع" else "Default Build & Project Preferences",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
-
-                    // Prominent Fingerprint Button in Settings
-                    GradientButton(
-                        text = if (lockEnabled) {
-                            if (isRtl) "قفل التطبيق الآن بالبصمة" else "Lock App Now with Biometrics"
-                        } else {
-                            if (isRtl) "تفعيل قفل التطبيق بالبصمة" else "Enable Biometric App Lock"
-                        },
-                        icon = Icons.Rounded.Fingerprint,
-                        onClick = {
-                            if (lockEnabled) {
-                                onLockAppNow()
-                            } else {
-                                handleBiometricLockToggle(true)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        testTag = "biometric_settings_action_button",
+                    OutlinedTextField(
+                        value = pkgPrefixDraft,
+                        onValueChange = { pkgPrefixDraft = it.trim() },
+                        label = { Text(if (isRtl) "بادئة اسم الحزمة الافتراضية (Package Prefix)" else "Default Package Prefix") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("default_pkg_prefix_input"),
                     )
-
-                    if (!bioCapability.canAuthenticateWithBiometrics) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = ext.warning.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = when (bioCapability.status) {
-                                        BiometricStatus.NONE_ENROLLED -> if (isRtl) "لا توجد بصمة مسجلة على الجهاز." else "No fingerprint or face enrolled yet."
-                                        BiometricStatus.NO_HARDWARE, BiometricStatus.UNSUPPORTED -> if (isRtl) "الجهاز لا يحتوي مستشعراً حيوياً، يمكنك استخدام رمز PIN." else "No biometric sensor; you can use Backup PIN."
-                                        else -> if (isRtl) "المستشعر الحيوي غير متاح حالياً." else "Biometric sensor unavailable right now."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                )
-                                if (bioCapability.status == BiometricStatus.NONE_ENROLLED) {
-                                    TextButton(
-                                        onClick = onOpenDeviceSecuritySettings,
-                                        modifier = Modifier.testTag("open_biometric_enroll_btn"),
-                                    ) {
-                                        Icon(Icons.Rounded.Settings, null, tint = ext.accent, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(if (isRtl) "الإعداد" else "Enroll", color = ext.accent)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = ext.cardBorder)
-
-                    // Security Sub-Options: Lock on Exit
+                    Text(
+                        text = if (isRtl) "اتجاه الصفحات الافتراضي" else "Default Page Direction",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Lock, null, tint = ext.softViolet, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (isRtl) "القفل عند الخروج من التطبيق" else "Auto-Lock on App Exit",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            Text(
-                                text = if (isRtl) "يطلب البصمة فور إغلاق التطبيق أو الانتقال لتطبيق آخر" else "Requires unlock when leaving or reopening the app",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = state.settings.lockOnBackground,
-                            onCheckedChange = { next ->
-                                if (lockEnabled) {
-                                    authenticateBeforeSecurityAction(
-                                        subtitleAr = "تحقق لتعديل خيار القفل عند الخروج",
-                                        subtitleEn = "Verify identity to change exit lock option",
-                                        onAuthorized = { onSetLockOnBackground(next) },
-                                    )
-                                } else {
-                                    onSetLockOnBackground(next)
-                                }
-                            },
-                            colors = SwitchDefaults.colors(checkedTrackColor = ext.accent),
-                            modifier = Modifier.testTag("lock_on_background_switch"),
+                        FilterChip(
+                            selected = siteDirDraft.isBlank(),
+                            onClick = { siteDirDraft = "" },
+                            label = { Text(if (isRtl) "تلقائي" else "Auto") },
+                        )
+                        FilterChip(
+                            selected = siteDirDraft == "rtl",
+                            onClick = { siteDirDraft = "rtl" },
+                            label = { Text("RTL (عربي)") },
+                        )
+                        FilterChip(
+                            selected = siteDirDraft == "ltr",
+                            onClick = { siteDirDraft = "ltr" },
+                            label = { Text("LTR (English)") },
                         )
                     }
-
-                    // Auto-Lock Inactivity Timeout
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Timer, null, tint = ext.accent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isRtl) "القفل التلقائي بعد فترة عدم الاستخدام" else "Auto-Lock After Inactivity",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            val timeoutOptions = listOf(
-                                1 to (if (isRtl) "1 دقيقة" else "1 min"),
-                                5 to (if (isRtl) "5 دقائق" else "5 min"),
-                                15 to (if (isRtl) "15 دقيقة" else "15 min"),
-                                0 to (if (isRtl) "معطّل" else "Off"),
-                            )
-                            timeoutOptions.forEach { (mins, label) ->
-                                FilterChip(
-                                    selected = state.settings.inactivityLockMinutes == mins,
-                                    onClick = {
-                                        if (lockEnabled && state.settings.inactivityLockMinutes != mins) {
-                                            authenticateBeforeSecurityAction(
-                                                subtitleAr = "تحقق لتغيير مهلة القفل التلقائي",
-                                                subtitleEn = "Verify identity to change inactivity timeout",
-                                                onAuthorized = { onSetInactivityLockMinutes(mins) },
-                                            )
-                                        } else {
-                                            onSetInactivityLockMinutes(mins)
-                                        }
-                                    },
-                                    label = { Text(label) },
-                                    modifier = Modifier.testTag("inactivity_lock_${mins}_chip"),
-                                )
-                            }
-                        }
-                    }
-
-                    // Device Credential Fallback Toggle
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Security, null, tint = ext.accent, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (isRtl) "السماح بقفل شاشة الجهاز كبديل" else "Allow Device Screen Lock Fallback",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            Text(
-                                text = if (isRtl) "يسمح بفتح التطبيق برمز أو نمط الجهاز عند الحاجة" else "Use system PIN/Pattern if biometric sensor fails",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = state.settings.allowDeviceCredentialFallback,
-                            onCheckedChange = { next ->
-                                if (lockEnabled) {
-                                    authenticateBeforeSecurityAction(
-                                        subtitleAr = "تحقق لتعديل خيار قفل الجهاز البديل",
-                                        subtitleEn = "Verify identity to update fallback setting",
-                                        onAuthorized = { onSetAllowDeviceCredential(next) },
-                                    )
-                                } else {
-                                    onSetAllowDeviceCredential(next)
-                                }
-                            },
-                            colors = SwitchDefaults.colors(checkedTrackColor = ext.accent),
-                            modifier = Modifier.testTag("allow_device_credential_switch"),
-                        )
-                    }
-
-                    // Optional Backup PIN Setup / Change Button
                     OutlinedGlowButton(
-                        text = if (state.settings.hasBackupPin) {
-                            if (isRtl) "تغيير / إدارة رمز PIN الاحتياطي (مفعّل ✓)" else "Manage Backup PIN (Configured ✓)"
-                        } else {
-                            if (isRtl) "إعداد رمز PIN احتياطي اختياري" else "Set Optional Backup PIN"
-                        },
-                        icon = Icons.Rounded.Password,
-                        onClick = {
-                            if (lockEnabled) {
-                                authenticateBeforeSecurityAction(
-                                    subtitleAr = "تحقق قبل تعديل رمز PIN الاحتياطي",
-                                    subtitleEn = "Verify identity before changing Backup PIN",
-                                    onAuthorized = {
-                                        enableLockAfterPinSetup = false
-                                        showSetPinDialog = true
-                                    },
-                                )
-                            } else {
-                                enableLockAfterPinSetup = false
-                                showSetPinDialog = true
-                            }
-                        },
+                        text = if (isRtl) "حفظ إعدادات البناء الافتراضية" else "Save Build Defaults",
+                        icon = Icons.Rounded.Save,
+                        onClick = { onSetBuildDefaults(pkgPrefixDraft, siteDirDraft) },
                         modifier = Modifier.fillMaxWidth(),
-                        testTag = "manage_backup_pin_button",
+                        testTag = "save_build_defaults_btn",
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Per-project Generated App Settings (Biometric & Web Office PDF) Entry Card
+            GlowingFrameCard(
+                modifier = Modifier.fillMaxWidth().testTag("generated_app_settings_entry_card"),
+                glowing = false,
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Tune, null, tint = ext.accent, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isRtl) "إعدادات التطبيق المُولّد (بصمة • Web Office PDF)" else "Generated App Settings (Biometric • Web Office PDF)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        text = if (isRtl) {
+                            "قفل البصمة وأدوات PDF عبر Web Office تُضبط بشكل مستقل لكل تطبيق أو موقع تقوم ببنائه، بدون قفل تطبيق WebForge نفسه."
+                        } else {
+                            "Biometric lock and Web Office PDF tools are configured independently per generated app/site without locking WebForge."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedGlowButton(
+                        text = if (isRtl) "فتح إعدادات التطبيق المُولّد للمشروع النشط" else "Open Generated App Settings for Active Project",
+                        icon = Icons.Rounded.Tune,
+                        onClick = { onOpenGeneratedAppSettings(state.activeProjectId) },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "open_active_generated_settings_btn",
                     )
                 }
             }
@@ -1322,42 +1313,6 @@ fun ProjectsSettingsScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = ext.cardBorder)
 
-                    // Default PDF Viewer Preference (Internal vs WPS Office / Installed Apps)
-                    val installedPdfApps = remember(context) { ExternalPdfOpener.queryInstalledPdfApps(context) }
-                    val currentPdfPkg = state.settings.defaultPdfViewerPackage
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.PictureAsPdf, null, tint = Color(0xFFFB7185), modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isRtl) "عارض ملفات PDF الافتراضي" else "Default PDF Viewer",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilterChip(
-                            selected = currentPdfPkg == null || currentPdfPkg == "internal",
-                            onClick = { onDefaultPdfViewerChange("internal") },
-                            label = { Text(if (isRtl) "عارض التطبيق الداخلي" else "Internal Reader") },
-                            modifier = Modifier.testTag("default_pdf_internal_chip"),
-                        )
-                        installedPdfApps.forEach { app ->
-                            FilterChip(
-                                selected = currentPdfPkg == app.packageName,
-                                onClick = { onDefaultPdfViewerChange(app.packageName) },
-                                label = { Text(app.appName) },
-                                modifier = Modifier.testTag("default_pdf_${app.packageName}"),
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = ext.cardBorder)
-
                     TextButton(onClick = onClearTokens) {
                         Text(strings.clearTokens, color = ext.warning)
                     }
@@ -1460,60 +1415,12 @@ fun ProjectsSettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
-                    if (state.settings.biometricLockEnabled) {
-                        authenticateBeforeSecurityAction(
-                            subtitleAr = "تحقق من هويتك قبل مسح كافة البيانات",
-                            subtitleEn = "Verify identity before clearing all data",
-                            onAuthorized = onClearAllData,
-                        )
-                    } else {
-                        onClearAllData()
-                    }
+                    onClearAllData()
                 }) { Text(strings.deleteProject, color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) { Text(strings.cancel) }
             },
-        )
-    }
-
-    if (showSetPinDialog) {
-        SetBackupPinDialog(
-            isRtl = isRtl,
-            hasExistingPin = state.settings.hasBackupPin,
-            onSavePin = { pin ->
-                onSaveBackupPin(pin)
-                if (enableLockAfterPinSetup) {
-                    enableLockAfterPinSetup = false
-                    onSetBiometricLockEnabled(true)
-                }
-            },
-            onRemovePin = if (state.settings.hasBackupPin) {
-                {
-                    val cap = BiometricAuthHelper.checkBiometricCapability(context)
-                    if (state.settings.biometricLockEnabled && !cap.canAuthenticateWithBiometrics &&
-                        !(cap.hasDeviceCredential && state.settings.allowDeviceCredentialFallback)
-                    ) {
-                        onSetBiometricLockEnabled(false)
-                    }
-                    onRemoveBackupPin()
-                }
-            } else {
-                null
-            },
-            onDismiss = {
-                enableLockAfterPinSetup = false
-                showSetPinDialog = false
-            },
-        )
-    }
-
-    pendingPinVerificationAction?.let { verifiedAction ->
-        VerifyPinBeforeChangeDialog(
-            isRtl = isRtl,
-            onVerifyPin = onVerifyBackupPinOnly,
-            onVerified = verifiedAction,
-            onDismiss = { pendingPinVerificationAction = null },
         )
     }
 
@@ -1640,6 +1547,154 @@ fun ProjectsSettingsScreen(
                 TextButton(onClick = { snapshotDiffData = null }) {
                     Text(strings.cancel)
                 }
+            },
+        )
+    }
+
+    renameTargetProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTargetProject = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (isRtl) "إعادة تسمية المشروع" else "Rename Project",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text(if (isRtl) "اسم المشروع الجديد" else "New Project Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("rename_project_input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        onRenameProject(target.id, renameDraft.trim())
+                        renameTargetProject = null
+                    },
+                    modifier = Modifier.testTag("rename_project_confirm_btn"),
+                ) {
+                    Text(if (isRtl) "حفظ" else "Save", fontWeight = FontWeight.Bold, color = ext.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTargetProject = null }) {
+                    Text(strings.cancel)
+                }
+            },
+        )
+    }
+
+    deleteConfirmProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmProject = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (isRtl) "نقل المشروع لسلة المحذوفات؟" else "Move Project to Trash?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = if (isRtl) {
+                        "سيتم نقل \"${target.name}\" إلى سلة المحذوفات ويمكنك استعادته لاحقاً في أي وقت."
+                    } else {
+                        "\"${target.name}\" will be moved to the Recycle Bin and can be restored later."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = target.id
+                        deleteConfirmProject = null
+                        onDeleteProject(id)
+                    },
+                    modifier = Modifier.testTag("confirm_soft_delete_btn"),
+                ) {
+                    Text(
+                        text = if (isRtl) "نقل للسلة" else "Move to Trash",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmProject = null }) {
+                    Text(strings.cancel)
+                }
+            },
+        )
+    }
+
+    permanentDeleteConfirmProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { permanentDeleteConfirmProject = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (isRtl) "حذف نهائي؟" else "Delete Permanently?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = if (isRtl) {
+                        "هل أنت متأكد من الحذف النهائي لمشروع \"${target.name}\"؟ لا يمكن التراجع عن هذا الإجراء."
+                    } else {
+                        "Permanently delete \"${target.name}\"? This action cannot be undone."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = target.id
+                        permanentDeleteConfirmProject = null
+                        onPermanentDeleteProject(id)
+                    },
+                ) {
+                    Text(strings.deleteProject, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { permanentDeleteConfirmProject = null }) {
+                    Text(strings.cancel)
+                }
+            },
+        )
+    }
+
+    if (showEmptyTrashConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyTrashConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(if (isRtl) "تفريغ سلة المحذوفات؟" else "Empty Trash?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (isRtl) "سيتم حذف جميع المشاريع داخل السلة نهائياً."
+                    else "All projects inside Trash will be permanently deleted.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEmptyTrashConfirm = false
+                        onEmptyTrash()
+                    },
+                ) {
+                    Text(if (isRtl) "تفريغ" else "Empty", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyTrashConfirm = false }) { Text(strings.cancel) }
             },
         )
     }

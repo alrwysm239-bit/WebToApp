@@ -14,6 +14,12 @@ data class ProjectEntity(
     val lastProviderKey: String?,
     val isFavorite: Boolean = false,
     val updatedAt: Long,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val projectType: String = "website",
+    val lastBuildStatus: String = "NONE",
+    val lastBuildFormat: String = "",
+    val lastBuildAt: Long = 0L,
 )
 
 @Entity(tableName = "project_history")

@@ -27,12 +27,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,6 +63,7 @@ fun ToolsHubSheet(
     onExportIconSplashPack: (saveToDevice: Boolean) -> Unit,
     onExportSingleHtml: (saveToDevice: Boolean) -> Unit,
     onInjectTrackingAndCookies: (gaId: String, adsenseId: String, includeBanner: Boolean) -> Unit,
+    onOpenProToolkit: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -74,10 +73,11 @@ fun ToolsHubSheet(
     var adsenseId by remember { mutableStateOf("") }
     var includeCookieBanner by remember { mutableStateOf(true) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    LockedModalBottomSheet(
+        title = strings.toolsHubTitle,
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "tools_hub_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -86,7 +86,17 @@ fun ToolsHubSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(strings.toolsHubTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (onOpenProToolkit != null) {
+                GradientButton(
+                    text = if (isRtl) "أدوات Pro Studio (CSS / مكونات / أيقونات / إضافات) ✨" else "Open Pro Toolkit Studio (CSS / Components / Plugins) ✨",
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = {
+                        onDismiss()
+                        onOpenProToolkit()
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("open_pro_toolkit_from_hub_btn"),
+                )
+            }
 
             // 1. Comprehensive 5-Pillar Site Audit
             Surface(

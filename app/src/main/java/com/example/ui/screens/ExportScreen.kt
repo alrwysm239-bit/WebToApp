@@ -63,6 +63,8 @@ import com.example.data.model.HostingProvider
 import com.example.domain.ExportReadinessReport
 import com.example.domain.ReadinessFixType
 import com.example.domain.ReadinessStatus
+import com.example.domain.ads.GlobalMonetizationConfig
+import com.example.domain.ads.WebAdProvider
 import com.example.ui.WebForgeUiState
 import com.example.ui.components.AndroidConfigSheet
 import com.example.ui.components.AppShellPreviewDialog
@@ -125,6 +127,12 @@ fun ExportScreen(
     onToggleCustomSigning: (Boolean) -> Unit = {},
     onClearCustomKeystore: () -> Unit = {},
     onExportCustomJks: (saveToDevice: Boolean) -> Unit = {},
+    onStatusMessage: (String) -> Unit = {},
+    onInjectWebAdIntoProject: (WebAdProvider, String) -> Unit = { _, _ -> },
+    onSyncGlobalAds: () -> Unit = {},
+    onSaveAdsToGlobal: () -> Unit = {},
+    onExplainBuildError: (String) -> Unit = {},
+    onClearBuildError: () -> Unit = {},
     onOpenUrl: (String) -> Unit,
     onCopiedFeedback: () -> Unit,
     modifier: Modifier = Modifier,
@@ -442,6 +450,10 @@ fun ExportScreen(
             aiIdentitySuggestion = state.aiIdentitySuggestion,
             keystoreInfo = state.keystoreInfo,
             isRtl = state.settings.language.isRtl,
+            buildStatusMessage = state.buildStatusMessage,
+            lastBuildError = state.lastBuildError,
+            isExplainingBuildError = state.isExplainingBuildError,
+            globalMonetization = state.settings.monetization,
             onConfigChange = onUpdateAppConfig,
             onAutoDetectIdentity = onAutoDetectIdentity,
             onSuggestIdentityWithAi = onSuggestIdentityWithAi,
@@ -454,6 +466,12 @@ fun ExportScreen(
             onClearCustomKeystore = onClearCustomKeystore,
             onExportCustomJks = onExportCustomJks,
             onCopiedFeedback = onCopiedFeedback,
+            onStatusMessage = onStatusMessage,
+            onInjectWebAdIntoProject = onInjectWebAdIntoProject,
+            onSyncGlobalAds = onSyncGlobalAds,
+            onSaveAdsToGlobal = onSaveAdsToGlobal,
+            onExplainBuildError = onExplainBuildError,
+            onClearBuildError = onClearBuildError,
             onBuildDirectApk = onBuildDirectApk,
             onExportAndroidProject = onExportAndroidZip,
             onExportKeystoreGuide = onExportKeystoreGuide,

@@ -696,11 +696,12 @@ object ZipArchiveManager {
                 hasFavicon = true,
             )
         }
-        return if (config.adsEnabled && config.customHtmlAdScript.isNotBlank()) {
+        val withAds = if (config.adsEnabled && config.customHtmlAdScript.isNotBlank()) {
             com.example.domain.apk.OnDeviceApkBuilder.injectIosRuntimeShellHtml(baseHtml, safeAppName, config)
         } else {
             baseHtml
         }
+        return com.example.domain.apk.OnDeviceApkBuilder.injectGeneratedAppRuntimeBridge(withAds, safeAppName, config)
     }
 
     fun buildAndroidWebViewProjectZip(
@@ -769,6 +770,15 @@ object ZipArchiveManager {
             zipStorePath=wrapper/dists
         """.trimIndent().toByteArray(Charsets.UTF_8)
 
+        val includeAdMob = config.adsEnabled && config.admobEnabled &&
+            (config.admobAppId.isNotBlank() || config.admobBannerId.isNotBlank() || config.admobInterstitialId.isNotBlank())
+        val admobDepLine = if (includeAdMob) {
+            "\n                implementation(\"com.google.android.gms:play-services-ads:23.6.0\")"
+        } else ""
+        val biometricDepLine = if (config.biometricLockEnabled) {
+            "\n                implementation(\"androidx.biometric:biometric:1.1.0\")"
+        } else ""
+
         files["app/build.gradle.kts"] = """
             plugins {
                 id("com.android.application")
@@ -805,26 +815,38 @@ object ZipArchiveManager {
                 implementation("androidx.core:core-ktx:1.15.0")
                 implementation("androidx.appcompat:appcompat:1.7.0")
                 implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
-                implementation("androidx.webkit:webkit:1.12.1")
+                implementation("androidx.webkit:webkit:1.12.1")$admobDepLine$biometricDepLine
             }
         """.trimIndent().toByteArray(Charsets.UTF_8)
 
         files["app/proguard-rules.pro"] = "# WebForge ProGuard\n".toByteArray(Charsets.UTF_8)
 
-        val permTags = config.permissions.joinToString("\n") { p ->
+        val resolvedPerms = buildSet {
+            addAll(config.permissions)
+            if (config.biometricLockEnabled) add("USE_BIOMETRIC")
+            if (config.localNotificationsEnabled) add("POST_NOTIFICATIONS")
+        }
+        val permTags = resolvedPerms.joinToString("\n") { p ->
             when (p) {
                 "CAMERA" -> """    <uses-permission android:name="android.permission.CAMERA" />"""
-                "LOCATION" -> """    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />"""
+                "LOCATION" -> """    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />"""
+                "RECORD_AUDIO", "AUDIO", "MICROPHONE" -> """    <uses-permission android:name="android.permission.RECORD_AUDIO" />"""
+                "POST_NOTIFICATIONS" -> """    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />"""
+                "USE_BIOMETRIC" -> """    <uses-permission android:name="android.permission.USE_BIOMETRIC" />"""
                 "VIBRATE" -> """    <uses-permission android:name="android.permission.VIBRATE" />"""
                 "ACCESS_NETWORK_STATE" -> """    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />"""
                 else -> """    <uses-permission android:name="android.permission.INTERNET" />"""
             }
         }
-        val admobMeta = if (config.admobAppId.isNotBlank()) {
+        val effectiveExportAppId = config.admobAppId.trim().ifBlank {
+            if (includeAdMob) com.example.domain.ads.GoogleTestAdIds.APP_ID else ""
+        }
+        val admobMeta = if (effectiveExportAppId.isNotBlank()) {
             """
                 <meta-data
                     android:name="com.google.android.gms.ads.APPLICATION_ID"
-                    android:value="${escapeXml(config.admobAppId.trim())}" />
+                    android:value="${escapeXml(effectiveExportAppId)}" />
             """.trimIndent()
         } else ""
         val deepLinkFilter = if (config.deepLinkScheme.isNotBlank()) {
@@ -899,17 +921,103 @@ object ZipArchiveManager {
             "https://appassets.androidplatform.net/assets/www/index.html"
         }
 
+        val resolvedBannerUnit = if (config.ads.useTestAds) com.example.domain.ads.GoogleTestAdIds.BANNER else config.admobBannerId.trim()
+        val resolvedInterstitialUnit = if (config.ads.useTestAds) com.example.domain.ads.GoogleTestAdIds.INTERSTITIAL else config.admobInterstitialId.trim()
+        val enableBannerSdk = includeAdMob && config.ads.bannerEnabled && config.adPlacementBottomBanner && resolvedBannerUnit.isNotBlank()
+        val enableInterstitialSdk = includeAdMob && config.ads.interstitialEnabled && resolvedInterstitialUnit.isNotBlank()
+        val admobImports = if (includeAdMob) {
+            """
+            import android.widget.LinearLayout
+            import com.google.android.gms.ads.AdRequest
+            import com.google.android.gms.ads.AdSize
+            import com.google.android.gms.ads.AdView
+            import com.google.android.gms.ads.LoadAdError
+            import com.google.android.gms.ads.MobileAds
+            import com.google.android.gms.ads.interstitial.InterstitialAd
+            import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+            """.trimIndent()
+        } else {
+            "import android.widget.LinearLayout"
+        }
+
+        val enablePdfBridge = config.webOfficePdfEnabled || config.printPdfEnabled
+        val enableBiometric = config.biometricLockEnabled
+        val enableBottomBar = config.bottomNavBarEnabled || config.aboutAppText.isNotBlank()
+        val protectedPagesArr = config.biometricProtectedPages.joinToString(", ") { "\"${escapeKotlinString(it)}\"" }
+
+        if (enablePdfBridge) {
+            files["app/src/main/res/xml/file_paths.xml"] = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <paths>
+                    <cache-path name="pdf_cache" path="." />
+                    <files-path name="pdf_files" path="." />
+                </paths>
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+        }
+
+        val providerTag = if (enablePdfBridge) {
+            """
+                    <provider
+                        android:name="androidx.core.content.FileProvider"
+                        android:authorities="$packageName.fileprovider"
+                        android:exported="false"
+                        android:grantUriPermissions="true">
+                        <meta-data
+                            android:name="android.support.FILE_PROVIDER_PATHS"
+                            android:resource="@xml/file_paths" />
+                    </provider>
+            """.trimIndent()
+        } else ""
+
+        if (providerTag.isNotEmpty()) {
+            val manifestKey = "app/src/main/AndroidManifest.xml"
+            val curManifest = files[manifestKey]?.toString(Charsets.UTF_8).orEmpty()
+            files[manifestKey] = curManifest.replace("</application>", "$providerTag\n    </application>")
+                .toByteArray(Charsets.UTF_8)
+        }
+
+        val biometricImports = if (enableBiometric) {
+            """
+            import androidx.biometric.BiometricManager
+            import androidx.biometric.BiometricPrompt
+            import androidx.core.content.ContextCompat
+            """.trimIndent()
+        } else ""
+
+        val pdfImports = if (enablePdfBridge) {
+            """
+            import android.content.Intent
+            import android.net.Uri
+            import android.print.PrintAttributes
+            import android.print.PrintManager
+            import androidx.core.content.FileProvider
+            import java.io.File
+            """.trimIndent()
+        } else ""
+
+        val navImports = if (enableBottomBar) {
+            """
+            import android.widget.Button
+            """.trimIndent()
+        } else ""
+
         files["app/src/main/java/$packagePath/MainActivity.kt"] = """
             package $packageName
 
+            import android.Manifest
             import android.annotation.SuppressLint
+            import android.content.pm.PackageManager
             import android.graphics.Color
+            import android.os.Build
             import android.os.Bundle
             import android.text.InputType
             import android.view.Gravity
             import android.view.View
             import android.view.WindowManager
+            import android.webkit.JavascriptInterface
+            import android.webkit.PermissionRequest
             import android.webkit.WebChromeClient
+            import android.webkit.WebResourceError
             import android.webkit.WebResourceRequest
             import android.webkit.WebResourceResponse
             import android.webkit.WebSettings
@@ -922,16 +1030,24 @@ object ZipArchiveManager {
             import androidx.activity.OnBackPressedCallback
             import androidx.appcompat.app.AlertDialog
             import androidx.appcompat.app.AppCompatActivity
+            import androidx.core.app.ActivityCompat
             import androidx.core.view.WindowCompat
             import androidx.core.view.WindowInsetsCompat
             import androidx.core.view.WindowInsetsControllerCompat
             import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
             import androidx.webkit.WebViewAssetLoader
+            $admobImports
+            $biometricImports
+            $pdfImports
+            $navImports
 
             class MainActivity : AppCompatActivity() {
 
                 private lateinit var webView: WebView
                 private var lastBackPressMs = 0L
+                private var sessionBiometricVerified = false
+                private val protectedPagePatterns = listOf($protectedPagesArr)
+                ${if (enableInterstitialSdk) "private var mInterstitialAd: InterstitialAd? = null\n                private var lastInterstitialMs = 0L" else ""}
 
                 @SuppressLint("SetJavaScriptEnabled")
                 override fun onCreate(savedInstanceState: Bundle?) {
@@ -956,6 +1072,10 @@ object ZipArchiveManager {
                     }
 
                     val root = FrameLayout(this).apply { setBackgroundColor(bgColor) }
+                    val contentColumn = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setBackgroundColor(bgColor)
+                    }
                     webView = WebView(this).apply {
                         setBackgroundColor(bgColor)
                         settings.javaScriptEnabled = true
@@ -963,13 +1083,116 @@ object ZipArchiveManager {
                         settings.cacheMode = WebSettings.LOAD_DEFAULT
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        settings.setSupportZoom(${config.enableZoom})
+                        settings.builtInZoomControls = ${config.enableZoom}
+                        settings.displayZoomControls = false
+                        if ("${escapeKotlinString(config.customUserAgent)}".isNotBlank()) {
+                            settings.userAgentString = "${escapeKotlinString(config.customUserAgent)}"
+                        }
                     }
+
+                    ${if (enableBiometric) """
+                    webView.addJavascriptInterface(object {
+                        @JavascriptInterface
+                        fun requestBiometric(title: String?) {
+                            runOnUiThread {
+                                showGeneratedBiometricGate(title ?: "${escapeKotlinString(safeAppName)}") {
+                                    webView.evaluateJavascript("window.__wfOnBiometricSuccess && window.__wfOnBiometricSuccess();", null)
+                                }
+                            }
+                        }
+                    }, "WebForgeSecurity")
+                    """.trimIndent() else ""}
+
+                    ${if (enablePdfBridge) """
+                    webView.addJavascriptInterface(object {
+                        @JavascriptInterface
+                        fun printPageToPdf() {
+                            runOnUiThread {
+                                val pm = getSystemService(PRINT_SERVICE) as PrintManager
+                                val adapter = webView.createPrintDocumentAdapter("${escapeKotlinString(safeAppName)}")
+                                pm.print("${escapeKotlinString(safeAppName)}", adapter, PrintAttributes.Builder().build())
+                            }
+                        }
+
+                        @JavascriptInterface
+                        fun openPdf(assetPath: String) {
+                            runOnUiThread { openBundledPdfInWebOffice(assetPath, shareOnly = false) }
+                        }
+
+                        @JavascriptInterface
+                        fun sharePdf(assetPath: String) {
+                            runOnUiThread { openBundledPdfInWebOffice(assetPath, shareOnly = true) }
+                        }
+
+                        @JavascriptInterface
+                        fun shareCurrentPage() {
+                            runOnUiThread {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "${escapeKotlinString(safeAppName)}")
+                                    putExtra(Intent.EXTRA_TEXT, webView.url ?: "")
+                                }
+                                startActivity(Intent.createChooser(sendIntent, "Share"))
+                            }
+                        }
+                    }, "WebForgePdf")
+                    """.trimIndent() else ""}
 
                     val swipeRefresh = SwipeRefreshLayout(this).apply {
                         isEnabled = ${config.pullToRefresh}
                         setOnRefreshListener { webView.reload() }
                         addView(webView)
                     }
+                    contentColumn.addView(swipeRefresh, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+                    ${if (enableBottomBar) """
+                    val bottomBar = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setBackgroundColor(statusColor)
+                        gravity = Gravity.CENTER
+                    }
+                    fun barBtn(label: String, action: () -> Unit): Button = Button(this).apply {
+                        text = label
+                        setTextColor(Color.WHITE)
+                        setBackgroundColor(Color.TRANSPARENT)
+                        setOnClickListener { action() }
+                    }
+                    bottomBar.addView(barBtn("◀") { if (webView.canGoBack()) webView.goBack() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    bottomBar.addView(barBtn("↻") { webView.reload() }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    bottomBar.addView(barBtn("ℹ") {
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("${escapeKotlinString(safeAppName)}")
+                            .setMessage("${escapeKotlinString(config.aboutAppText.ifBlank { config.seoDescription })}")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    contentColumn.addView(bottomBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                    """.trimIndent() else ""}
+
+                    ${if (includeAdMob) "MobileAds.initialize(this) {}" else ""}
+                    ${if (enableBannerSdk) """
+                    val adView = AdView(this).apply {
+                        adUnitId = "${escapeKotlinString(resolvedBannerUnit)}"
+                        setAdSize(AdSize.BANNER)
+                        loadAd(AdRequest.Builder().build())
+                    }
+                    contentColumn.addView(adView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                    """.trimIndent() else ""}
+                    ${if (enableInterstitialSdk) """
+                    fun loadInterstitial() {
+                        InterstitialAd.load(
+                            this,
+                            "${escapeKotlinString(resolvedInterstitialUnit)}",
+                            AdRequest.Builder().build(),
+                            object : InterstitialAdLoadCallback() {
+                                override fun onAdLoaded(ad: InterstitialAd) { mInterstitialAd = ad }
+                                override fun onAdFailedToLoad(err: LoadAdError) { mInterstitialAd = null }
+                            },
+                        )
+                    }
+                    loadInterstitial()
+                    """.trimIndent() else ""}
 
                     val splashOverlay = FrameLayout(this).apply {
                         setBackgroundColor(bgColor)
@@ -982,26 +1205,77 @@ object ZipArchiveManager {
                         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
                         .build()
 
-                    webView.webChromeClient = WebChromeClient()
+                    webView.webChromeClient = object : WebChromeClient() {
+                        override fun onPermissionRequest(request: PermissionRequest?) {
+                            request?.grant(request.resources)
+                        }
+                    }
                     webView.webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                             assetLoader.shouldInterceptRequest(request.url)
+
+                        ${if (enablePdfBridge) """
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val rawUrl = request?.url?.toString().orEmpty()
+                            if (rawUrl.lowercase().endsWith(".pdf")) {
+                                val assetRel = rawUrl.substringAfter("/assets/www/", "")
+                                if (assetRel.isNotEmpty()) {
+                                    openBundledPdfInWebOffice(assetRel, shareOnly = false)
+                                    return true
+                                }
+                            }
+                            return false
+                        }
+                        """.trimIndent() else ""}
+
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true && "${escapeKotlinString(config.customOfflineHtml)}".isNotBlank()) {
+                                view?.loadDataWithBaseURL(null, "${escapeKotlinString(config.customOfflineHtml)}", "text/html", "UTF-8", null)
+                            }
+                        }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             swipeRefresh.isRefreshing = false
                             splashOverlay.animate().alpha(0f).setDuration(260).withEndAction {
                                 splashOverlay.visibility = View.GONE
                             }.start()
+                            ${if (enableBiometric) """
+                            val cur = (url ?: "").lowercase()
+                            if ("${escapeKotlinString(config.biometricTriggerMode)}" == "pages" &&
+                                protectedPagePatterns.any { p -> p.isNotBlank() && cur.contains(p.lowercase()) }
+                            ) {
+                                showGeneratedBiometricGate("${escapeKotlinString(config.appLockTitle.ifBlank { safeAppName })}") {}
+                            }
+                            """.trimIndent() else ""}
+                            ${if (enableInterstitialSdk) """
+                            val now = System.currentTimeMillis()
+                            if (mInterstitialAd != null && now - lastInterstitialMs > ${config.ads.interstitialCooldownSec.coerceIn(30, 900) * 1000L}) {
+                                lastInterstitialMs = now
+                                mInterstitialAd?.show(this@MainActivity)
+                                mInterstitialAd = null
+                                loadInterstitial()
+                            }
+                            """.trimIndent() else ""}
                         }
                     }
 
-                    root.addView(swipeRefresh)
+                    root.addView(contentColumn)
                     root.addView(splashOverlay)
                     setContentView(root)
+
+                    requestDeclaredRuntimePermissions()
 
                     if (${config.appLockEnabled && config.appLockPassword.isNotBlank()}) {
                         promptUnlock("${escapeKotlinString(config.appLockPassword)}")
                     }
+                    ${if (enableBiometric && config.biometricTriggerMode != "pages") """
+                    if (!sessionBiometricVerified) {
+                        showGeneratedBiometricGate("${escapeKotlinString(config.appLockTitle.ifBlank { safeAppName })}") {
+                            sessionBiometricVerified = true
+                        }
+                    }
+                    """.trimIndent() else ""}
 
                     webView.loadUrl("${escapeKotlinString(launchTargetUrl)}")
 
@@ -1032,6 +1306,91 @@ object ZipArchiveManager {
                         }
                     })
                 }
+
+                private fun requestDeclaredRuntimePermissions() {
+                    val toRequest = mutableListOf<String>()
+                    if (${"CAMERA" in resolvedPerms} && ActivityCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        toRequest.add(Manifest.permission.CAMERA)
+                    }
+                    if (${"LOCATION" in resolvedPerms} && ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                        toRequest.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                    }
+                    if (${"POST_NOTIFICATIONS" in resolvedPerms} && Build.VERSION.SDK_INT >= 33 && ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        toRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    if (toRequest.isNotEmpty()) {
+                        ActivityCompat.requestPermissions(this, toRequest.toTypedArray(), 2026)
+                    }
+                }
+
+                ${if (enableBiometric) """
+                private fun showGeneratedBiometricGate(title: String, onSuccess: () -> Unit) {
+                    val executor = ContextCompat.getMainExecutor(this)
+                    val prompt = BiometricPrompt(
+                        this,
+                        executor,
+                        object : BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                super.onAuthenticationSucceeded(result)
+                                onSuccess()
+                            }
+                            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                super.onAuthenticationError(errorCode, errString)
+                                val backupPin = "${escapeKotlinString(config.biometricBackupPin)}"
+                                if (backupPin.isNotBlank()) {
+                                    promptUnlock(backupPin)
+                                }
+                            }
+                        },
+                    )
+                    val builder = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle(title)
+                        .setSubtitle("Verify identity to continue")
+                    if (${config.biometricAllowDeviceCredential}) {
+                        builder.setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                                BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                        )
+                    } else {
+                        builder.setNegativeButtonText("PIN / Cancel")
+                    }
+                    runCatching { prompt.authenticate(builder.build()) }
+                        .onFailure {
+                            val backupPin = "${escapeKotlinString(config.biometricBackupPin)}"
+                            if (backupPin.isNotBlank()) promptUnlock(backupPin)
+                        }
+                }
+                """.trimIndent() else ""}
+
+                ${if (enablePdfBridge) """
+                private fun openBundledPdfInWebOffice(assetRelPath: String, shareOnly: Boolean) {
+                    runCatching {
+                        val cleanRel = assetRelPath.trimStart('/').removePrefix("www/")
+                        val outFile = File(cacheDir, cleanRel.substringAfterLast('/'))
+                        assets.open("www/" + cleanRel).use { input ->
+                            outFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        val uri = FileProvider.getUriForFile(this, packageName + ".fileprovider", outFile)
+                        if (shareOnly) {
+                            val s = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/pdf"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(s, "Share PDF"))
+                        } else {
+                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/pdf")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(viewIntent, "Open PDF"))
+                        }
+                    }.onFailure {
+                        Toast.makeText(this, "Unable to open PDF", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                """.trimIndent() else ""}
 
                 private fun promptUnlock(expected: String) {
                     val input = EditText(this).apply {
@@ -1095,7 +1454,7 @@ object ZipArchiveManager {
             # $safeAppName — Android APK & Google Play AAB Project
             Generated by **WebForge Studio**.
             - Push to GitHub to trigger `.github/workflows/build-apk.yml` for automatic **Google Play `.aab`** + **`.apk`** builds!
-            - Ads Config: AdMob=${config.admobAppId}, Meta=${config.metaAudienceBannerId}, Unity=${config.unityGameId}, AppLovin=${config.appLovinSdkKey}
+            - Ads Config: AdMob App=${config.admobAppId}, Banner=${config.admobBannerId}, Interstitial=${config.admobInterstitialId}, WebAds=${config.ads.webAdProvider}
         """.trimIndent().toByteArray(Charsets.UTF_8)
 
         return zipFileMap(files)

@@ -40,6 +40,8 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,13 +49,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,6 +82,8 @@ import com.example.data.model.DeployState
 import com.example.data.model.HostingProvider
 import com.example.domain.HostingDeployer
 import com.example.domain.HtmlToolkit
+import com.example.domain.ads.GlobalMonetizationConfig
+import com.example.domain.ads.WebAdProvider
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.MonoFontFamily
@@ -188,10 +191,11 @@ fun HostingDeploySheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    LockedModalBottomSheet(
+        title = strings.directHostingDeploy,
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "hosting_sheet_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -199,8 +203,7 @@ fun HostingDeploySheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
-            Text(strings.directHostingDeploy, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedGlowButton(
@@ -654,7 +657,6 @@ fun HostingDeploySheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AndroidConfigSheet(
     config: AppExportConfig,
@@ -666,6 +668,10 @@ fun AndroidConfigSheet(
     aiIdentitySuggestion: AiIdentitySuggestion? = null,
     keystoreInfo: CustomKeystoreManager.SavedKeystoreInfo = CustomKeystoreManager.SavedKeystoreInfo(),
     isRtl: Boolean,
+    buildStatusMessage: String? = null,
+    lastBuildError: String? = null,
+    isExplainingBuildError: Boolean = false,
+    globalMonetization: GlobalMonetizationConfig = GlobalMonetizationConfig(),
     onConfigChange: ((AppExportConfig) -> AppExportConfig) -> Unit,
     onAutoDetectIdentity: () -> Unit = {},
     onSuggestIdentityWithAi: () -> Unit = {},
@@ -678,6 +684,12 @@ fun AndroidConfigSheet(
     onClearCustomKeystore: () -> Unit = {},
     onExportCustomJks: (saveToDevice: Boolean) -> Unit = {},
     onCopiedFeedback: () -> Unit = {},
+    onStatusMessage: (String) -> Unit = {},
+    onInjectWebAdIntoProject: (WebAdProvider, String) -> Unit = { _, _ -> },
+    onSyncGlobalAds: () -> Unit = {},
+    onSaveAdsToGlobal: () -> Unit = {},
+    onExplainBuildError: (String) -> Unit = {},
+    onClearBuildError: () -> Unit = {},
     onBuildDirectApk: (saveToDevice: Boolean) -> Unit,
     onExportAndroidProject: (saveToDevice: Boolean) -> Unit,
     onExportKeystoreGuide: (saveToDevice: Boolean) -> Unit,
@@ -693,10 +705,11 @@ fun AndroidConfigSheet(
     var showAdvancedDeveloper by remember { mutableStateOf(false) }
     var showGenerateJksDialog by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    LockedModalBottomSheet(
+        title = strings.androidConfigTitle,
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "android_config_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -704,8 +717,7 @@ fun AndroidConfigSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
-            Text(strings.androidConfigTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             Surface(
                 color = ext.success.copy(alpha = 0.12f),
@@ -1013,6 +1025,29 @@ fun AndroidConfigSheet(
                 FilterChip(config.orientation == AppOrientation.LANDSCAPE, { onConfigChange { it.copy(orientation = AppOrientation.LANDSCAPE) } }, { Text(strings.orientationLandscape) })
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (isRtl) "اتجاه واجهة الموقع والتطبيق (RTL / LTR)" else "App & Content Layout Direction (RTL / LTR)",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = config.siteDir.isBlank(),
+                    onClick = { onConfigChange { it.copy(siteDir = "") } },
+                    label = { Text(if (isRtl) "تلقائي" else "Auto") },
+                )
+                FilterChip(
+                    selected = config.siteDir.equals("rtl", ignoreCase = true),
+                    onClick = { onConfigChange { it.copy(siteDir = "rtl", siteLang = it.siteLang.ifBlank { "ar" }) } },
+                    label = { Text("RTL (العربية)") },
+                )
+                FilterChip(
+                    selected = config.siteDir.equals("ltr", ignoreCase = true),
+                    onClick = { onConfigChange { it.copy(siteDir = "ltr", siteLang = it.siteLang.ifBlank { "en" }) } },
+                    label = { Text("LTR (English)") },
+                )
+            }
+
             // Rich Native WebToApp Behavior Toggles
             ToggleLine(if (isRtl) "وضع ملء الشاشة (Fullscreen)" else "Fullscreen Immersive Mode", config.fullscreen) {
                 onConfigChange { c -> c.copy(fullscreen = it) }
@@ -1138,87 +1173,75 @@ fun AndroidConfigSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Multi-Network In-App Ads Monetization Card (Android & iOS)
-            Surface(
-                color = MaterialTheme.colorScheme.background,
-                border = BorderStroke(1.dp, ext.cardBorder),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.MonetizationOn, null, tint = ext.success, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.adsSectionTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ext.success)
+            val monetizationState = remember(config.ads, globalMonetization) {
+                GlobalMonetizationConfig(
+                    adsEnabled = config.ads.adsEnabled,
+                    admobEnabled = config.ads.admobEnabled,
+                    admobAppId = config.ads.admobAppId.ifBlank { globalMonetization.admobAppId },
+                    admobBannerId = config.ads.admobBannerId.ifBlank { globalMonetization.admobBannerId },
+                    admobInterstitialId = config.ads.admobInterstitialId.ifBlank { globalMonetization.admobInterstitialId },
+                    admobRewardedId = config.ads.admobRewardedId.ifBlank { globalMonetization.admobRewardedId },
+                    admobNativeId = config.ads.admobNativeId.ifBlank { globalMonetization.admobNativeId },
+                    admobAppOpenId = config.ads.admobAppOpenId.ifBlank { globalMonetization.admobAppOpenId },
+                    bannerEnabled = config.ads.bannerEnabled,
+                    interstitialEnabled = config.ads.interstitialEnabled,
+                    rewardedEnabled = config.ads.rewardedEnabled,
+                    nativeEnabled = config.ads.nativeEnabled,
+                    appOpenEnabled = config.ads.appOpenEnabled,
+                    useTestAds = config.ads.useTestAds,
+                    interstitialCooldownSec = config.ads.interstitialCooldownSec,
+                    webAdsEnabled = config.ads.webAdsEnabled,
+                    webAdProvider = WebAdProvider.fromKey(config.ads.webAdProvider),
+                    webAdCode = config.ads.customHtmlAdScript,
+                )
+            }
+
+            MonetizationStudioCard(
+                config = monetizationState,
+                isRtl = isRtl,
+                onConfigChange = { next ->
+                    onConfigChange { c ->
+                        c.copy(
+                            ads = c.ads.copy(
+                                adsEnabled = next.adsEnabled,
+                                admobEnabled = next.admobEnabled,
+                                admobAppId = next.admobAppId,
+                                admobBannerId = next.admobBannerId,
+                                admobInterstitialId = next.admobInterstitialId,
+                                admobRewardedId = next.admobRewardedId,
+                                admobNativeId = next.admobNativeId,
+                                admobAppOpenId = next.admobAppOpenId,
+                                bannerEnabled = next.bannerEnabled,
+                                interstitialEnabled = next.interstitialEnabled,
+                                rewardedEnabled = next.rewardedEnabled,
+                                nativeEnabled = next.nativeEnabled,
+                                appOpenEnabled = next.appOpenEnabled,
+                                useTestAds = next.useTestAds,
+                                interstitialCooldownSec = next.interstitialCooldownSec,
+                                webAdsEnabled = next.webAdsEnabled,
+                                webAdProvider = next.webAdProvider.key,
+                                customHtmlAdScript = next.webAdCode,
+                                adPlacementBottomBanner = next.bannerEnabled,
+                            ),
+                        )
                     }
-                    ToggleLine(strings.adsEnabledLabel, config.adsEnabled) {
-                        onConfigChange { c -> c.copy(ads = c.ads.copy(adsEnabled = it)) }
-                    }
-                    AnimatedVisibility(visible = config.adsEnabled) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ToggleLine(if (isRtl) "إظهار بانر الإعلان بالأسفل" else "Show Bottom Ad Banner", config.adPlacementBottomBanner) {
-                                onConfigChange { c -> c.copy(ads = c.ads.copy(adPlacementBottomBanner = it)) }
-                            }
-                            OutlinedTextField(
-                                value = config.admobAppId,
-                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(admobAppId = v)) } },
-                                label = { Text("AdMob App ID (ca-app-pub-...)") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = config.admobBannerId,
-                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(admobBannerId = v)) } },
-                                label = { Text("AdMob Banner ID") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = config.admobInterstitialId,
-                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(admobInterstitialId = v)) } },
-                                label = { Text("AdMob Interstitial ID") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = config.metaAudienceBannerId,
-                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(metaAudienceBannerId = v)) } },
-                                label = { Text("Meta / Facebook Audience Placement ID") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = config.unityGameId,
-                                    onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(unityGameId = v)) } },
-                                    label = { Text("Unity Game ID") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedTextField(
-                                    value = config.appLovinSdkKey,
-                                    onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(appLovinSdkKey = v)) } },
-                                    label = { Text("AppLovin Key") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            OutlinedTextField(
-                                value = config.customHtmlAdScript,
-                                onValueChange = { v -> onConfigChange { it.copy(ads = it.ads.copy(customHtmlAdScript = v)) } },
-                                label = { Text(if (isRtl) "كود إعلانات HTML/JS (AdSense / Adsterra / Monetag)" else "Custom HTML/JS Ad Script (AdSense/Adsterra)") },
-                                maxLines = 3,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
+                },
+                onStatusMessage = onStatusMessage,
+                onInjectWebAdIntoProject = onInjectWebAdIntoProject,
+                syncButtonLabel = if (isRtl) "مزامنة المعرفات من الإعدادات العامة ↻" else "Sync Ad IDs from Global Settings ↻",
+                onSyncAction = onSyncGlobalAds,
+            )
+
+            AnimatedVisibility(visible = config.adsEnabled) {
+                OutlinedButton(
+                    onClick = onSaveAdsToGlobal,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) {
+                    Text(
+                        text = if (isRtl) "حفظ هذه المعرفات في إعدادات التطبيق العامة" else "Save These Ad IDs to App Settings",
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
 
@@ -1398,7 +1421,68 @@ fun AndroidConfigSheet(
                 Column(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = ext.success)
                     Spacer(Modifier.height(4.dp))
-                    Text(strings.buildingApkMsg, style = MaterialTheme.typography.bodySmall, color = ext.success)
+                    Text(
+                        text = buildStatusMessage?.takeIf { it.isNotBlank() } ?: strings.buildingApkMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.success,
+                    )
+                }
+            }
+
+            if (!lastBuildError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("apk_build_error_card"),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isRtl) "تعذر إكمال البناء" else "Build Failed",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = onClearBuildError) {
+                                Text(if (isRtl) "إخفاء" else "Dismiss")
+                            }
+                        }
+                        Text(
+                            text = lastBuildError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                enabled = !isBuildingApk,
+                                onClick = { onBuildDirectApk(true) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (isRtl) "إعادة المحاولة" else "Retry Build")
+                            }
+                            OutlinedButton(
+                                enabled = !isExplainingBuildError && !isOffline,
+                                onClick = { onExplainBuildError(lastBuildError) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).testTag("explain_build_error_ai_btn"),
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    if (isExplainingBuildError) {
+                                        if (isRtl) "جاري التحليل..." else "Analyzing..."
+                                    } else {
+                                        if (isRtl) "شرح بالذكاء ✨" else "Explain w/ AI ✨"
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

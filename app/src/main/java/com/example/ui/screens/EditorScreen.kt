@@ -124,6 +124,7 @@ fun EditorScreen(
     onConsoleLog: (String, String) -> Unit,
     onCopiedFeedback: () -> Unit,
     onReplaceAllAcrossProject: (find: String, replace: String, ignoreCase: Boolean) -> Unit = { _, _, _ -> },
+    onOpenProToolkit: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -371,6 +372,13 @@ fun EditorScreen(
                 ToolChip(strings.toolAutoSeo, Icons.Rounded.Language, ext.warning, onAutoSeoClick, "tool_auto_seo_button")
                 ToolChip(strings.templatesTitle, Icons.Rounded.DashboardCustomize, ext.accent, onOpenTemplates, "editor_templates_button")
                 ToolChip(strings.importFromUrl, Icons.Rounded.CloudDownload, ext.softViolet, onOpenUrlGithubImport, "editor_url_import_button")
+                ToolChip(
+                    label = if (state.settings.language.isRtl) "أدوات Pro ✨" else "Pro Toolkit ✨",
+                    icon = Icons.Rounded.AutoAwesome,
+                    tint = ext.success,
+                    onClick = onOpenProToolkit,
+                    testTag = "editor_pro_toolkit_button",
+                )
             }
 
             Spacer(modifier = Modifier.height(14.dp))

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +52,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -104,6 +107,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.domain.ads.AdBannerSlot
+import com.example.domain.ads.AdsManager
 import com.example.domain.security.BiometricAuthHelper
 import com.example.ui.components.BiometricLockScreen
 import com.example.ui.theme.DisplayFontFamily
@@ -122,6 +127,7 @@ import com.example.ui.components.GeminiAiStudioSheet
 import com.example.ui.components.OfflineModeBanner
 import com.example.ui.components.PdfOpenWithSheet
 import com.example.ui.components.PdfReaderDialog
+import com.example.ui.components.ProToolkitSheet
 import com.example.ui.components.QrCodeDialog
 import com.example.ui.components.TemplatesBrowserSheet
 import com.example.ui.components.ToolsHubSheet
@@ -162,6 +168,7 @@ fun WebForgeApp(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val savedProjects by viewModel.savedProjects.collectAsStateWithLifecycle()
+    val trashedProjects by viewModel.trashedProjects.collectAsStateWithLifecycle()
     val historySnapshots by viewModel.activeHistory.collectAsStateWithLifecycle()
     val cachedAiResponses by viewModel.cachedAiResponses.collectAsStateWithLifecycle()
     val pendingAiRequests by viewModel.pendingAiRequests.collectAsStateWithLifecycle()
@@ -189,6 +196,7 @@ fun WebForgeApp(
     var showOfflineHistorySheet by remember { mutableStateOf(false) }
     var offlineHistoryInitialTab by remember { mutableIntStateOf(0) }
     var showToolsHubSheet by remember { mutableStateOf(false) }
+    var showProToolkitSheet by remember { mutableStateOf(false) }
     var showPreviewQrDialog by remember { mutableStateOf(false) }
     var pendingAutoFreeDeploy by remember { mutableStateOf(false) }
     var pendingAutoApkBuilder by remember { mutableStateOf(false) }
@@ -202,6 +210,11 @@ fun WebForgeApp(
     var pendingImportKeystoreBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pendingImportKeystoreName by remember { mutableStateOf("") }
     var savedTabRoute by rememberSaveable { mutableStateOf(ROUTE_HOME) }
+    var currentRouteForLifecycle by remember { mutableStateOf(ROUTE_HOME) }
+    var showDirtyLeaveDialog by remember { mutableStateOf(false) }
+    var pendingLeaveTargetRoute by remember { mutableStateOf<String?>(null) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+    val tabHistory = remember { mutableStateListOf<String>() }
     val appScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -210,6 +223,21 @@ fun WebForgeApp(
             when (event) {
                 Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
                 Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                Lifecycle.Event.ON_RESUME -> {
+                    val cur = viewModel.uiState.value
+                    if (cur.settings.monetization.adsEnabled &&
+                        !cur.isAppLocked &&
+                        cur.activePdfDocument == null &&
+                        currentRouteForLifecycle != ROUTE_EDITOR
+                    ) {
+                        AdsManager.maybeShowAppOpenOnForeground(
+                            activity = BiometricAuthHelper.findFragmentActivity(context),
+                            config = cur.settings.monetization,
+                            isLocked = cur.isAppLocked,
+                            hasOpenPdf = cur.activePdfDocument != null,
+                        )
+                    }
+                }
                 else -> Unit
             }
         }
@@ -238,6 +266,12 @@ fun WebForgeApp(
         delay(250L)
         withContext(Dispatchers.IO) {
             runCatching { configureAppCheck(context.applicationContext, launchIntent) }
+        }
+    }
+
+    LaunchedEffect(postFirstFrameReady, state.settings.monetization) {
+        if (postFirstFrameReady && state.settings.monetization.adsEnabled) {
+            AdsManager.initializeIfNeeded(context.applicationContext, state.settings.monetization)
         }
     }
 
@@ -370,6 +404,13 @@ fun WebForgeApp(
                     }
                 }.onSuccess {
                     viewModel.emitMessage(strings.exportedSuccess)
+                    AdsManager.recordMajorActionAndMaybeShowInterstitial(
+                        activity = BiometricAuthHelper.findFragmentActivity(context),
+                        config = state.settings.monetization,
+                        route = currentRouteForLifecycle,
+                        hasOpenPdf = state.activePdfDocument != null,
+                        isLocked = state.isAppLocked,
+                    )
                 }.onFailure { err ->
                     viewModel.emitMessage(err.localizedMessage ?: "Export failed")
                 }
@@ -562,6 +603,7 @@ fun WebForgeApp(
             val currentRoute = navBackStackEntry?.destination?.route ?: savedTabRoute
             LaunchedEffect(currentRoute) {
                 savedTabRoute = currentRoute
+                currentRouteForLifecycle = currentRoute
             }
 
             val tabs = listOf(
@@ -572,11 +614,57 @@ fun WebForgeApp(
                 NavTab(ROUTE_PROJECTS, strings.navProjects, Icons.Rounded.FolderCopy, Icons.Outlined.FolderCopy, "nav_projects"),
             )
 
-            fun navigateToTab(route: String) {
+            fun navigateToTab(route: String, pushHistory: Boolean = true) {
+                if (pushHistory && route != currentRoute) {
+                    if (tabHistory.lastOrNull() != currentRoute) {
+                        tabHistory.add(currentRoute)
+                        if (tabHistory.size > 10) tabHistory.removeAt(0)
+                    }
+                }
                 navController.navigate(route) {
                     popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                     launchSingleTop = true
                     restoreState = true
+                }
+            }
+
+            BackHandler(
+                enabled = !showTemplatesSheet &&
+                    !showFileManagerSheet &&
+                    !showUrlGithubDialog &&
+                    !showAiStudioSheet &&
+                    !showFullGeminiChat &&
+                    !showOfflineHistorySheet &&
+                    !showToolsHubSheet &&
+                    !showProToolkitSheet &&
+                    !showPreviewQrDialog &&
+                    !showDirtyLeaveDialog &&
+                    state.pendingExportConfirmation == null &&
+                    pendingImportKeystoreBytes == null &&
+                    state.activePdfDocument == null &&
+                    state.openWithPdfDocument == null,
+            ) {
+                when {
+                    currentRoute == ROUTE_EDITOR && state.isProjectDirty -> {
+                        pendingLeaveTargetRoute = tabHistory.removeLastOrNull() ?: ROUTE_HOME
+                        showDirtyLeaveDialog = true
+                    }
+                    currentRoute != ROUTE_HOME -> {
+                        val prev = tabHistory.removeLastOrNull() ?: ROUTE_HOME
+                        navigateToTab(prev, pushHistory = false)
+                    }
+                    else -> {
+                        val now = System.currentTimeMillis()
+                        if (now - lastBackPressMs <= 2000L) {
+                            BiometricAuthHelper.findFragmentActivity(context)?.finish()
+                        } else {
+                            lastBackPressMs = now
+                            viewModel.emitMessage(
+                                if (state.settings.language.isRtl) "اضغط رجوع مرة أخرى للخروج من التطبيق"
+                                else "Press back again to exit",
+                            )
+                        }
+                    }
                 }
             }
 
@@ -628,38 +716,46 @@ fun WebForgeApp(
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     bottomBar = {
                         if (!useRail) {
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                                tonalElevation = 0.dp,
-                                modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
-                            ) {
-                                tabs.forEach { tab ->
-                                    val selected = currentRoute == tab.route
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { navigateToTab(tab.route) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = tab.label,
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = tab.label,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = ext.accent,
-                                            selectedTextColor = ext.accent,
-                                            indicatorColor = WebForgePrimary.copy(alpha = 0.25f),
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        ),
-                                        modifier = Modifier.testTag(tab.testTag),
-                                    )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                AdBannerSlot(
+                                    config = state.settings.monetization,
+                                    currentRoute = currentRoute,
+                                    hasOpenPdf = state.activePdfDocument != null,
+                                    isLocked = state.isAppLocked,
+                                )
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                                    tonalElevation = 0.dp,
+                                    modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
+                                ) {
+                                    tabs.forEach { tab ->
+                                        val selected = currentRoute == tab.route
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { navigateToTab(tab.route) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = tab.label,
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = ext.accent,
+                                                selectedTextColor = ext.accent,
+                                                indicatorColor = WebForgePrimary.copy(alpha = 0.25f),
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            ),
+                                            modifier = Modifier.testTag(tab.testTag),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -802,6 +898,7 @@ fun WebForgeApp(
                                         onLoadStarter = viewModel::createBlankNewProject,
                                         onClearCode = viewModel::clearCode,
                                         onSaveProject = { viewModel.saveCurrentProject(withSnapshot = true) },
+                                        onOpenProToolkit = { showProToolkitSheet = true },
                                         onConsoleLog = viewModel::appendConsoleLog,
                                         onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
                                         onReplaceAllAcrossProject = { find, replace, ignoreCase ->
@@ -882,6 +979,12 @@ fun WebForgeApp(
                                         onToggleCustomSigning = viewModel::toggleUseCustomSigning,
                                         onClearCustomKeystore = viewModel::clearCustomKeystore,
                                         onExportCustomJks = viewModel::exportCustomJks,
+                                        onStatusMessage = viewModel::emitMessage,
+                                        onInjectWebAdIntoProject = viewModel::injectWebAdIntoProjectHtml,
+                                        onSyncGlobalAds = viewModel::syncProjectAdsFromGlobal,
+                                        onSaveAdsToGlobal = viewModel::saveProjectAdsToGlobal,
+                                        onExplainBuildError = viewModel::explainBuildErrorWithAi,
+                                        onClearBuildError = viewModel::clearLastBuildError,
                                         onOpenUrl = { url ->
                                             viewModel.suppressNextBackgroundLock()
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
@@ -894,6 +997,7 @@ fun WebForgeApp(
                                     ProjectsSettingsScreen(
                                         state = state,
                                         savedProjects = savedProjects,
+                                        trashedProjects = trashedProjects,
                                         historySnapshots = historySnapshots,
                                         pendingOfflineCount = pendingAiRequests.size,
                                         cachedOfflineCount = cachedAiResponses.size,
@@ -907,9 +1011,13 @@ fun WebForgeApp(
                                             viewModel.reopenProject(id)
                                             navigateToTab(ROUTE_EDITOR)
                                         },
+                                        onRenameProject = viewModel::renameProject,
                                         onToggleFavorite = viewModel::toggleFavoriteProject,
                                         onDuplicateProject = viewModel::duplicateProject,
-                                        onDeleteProject = viewModel::deleteProject,
+                                        onDeleteProject = viewModel::softDeleteProject,
+                                        onRestoreTrashedProject = viewModel::restoreTrashedProject,
+                                        onPermanentDeleteProject = viewModel::permanentlyDeleteProject,
+                                        onEmptyTrash = viewModel::emptyTrash,
                                         onRestoreSnapshot = { snapId ->
                                             viewModel.restoreSnapshot(snapId)
                                             navigateToTab(ROUTE_EDITOR)
@@ -945,6 +1053,9 @@ fun WebForgeApp(
                                         onAutoSaveChange = viewModel::setAutoSave,
                                         onOfflineModeChange = viewModel::setOfflineMode,
                                         onDefaultPdfViewerChange = viewModel::setDefaultPdfViewerPackage,
+                                        onSetMonetizationConfig = viewModel::setMonetizationConfig,
+                                        onInjectWebAdIntoProject = viewModel::injectWebAdIntoProjectHtml,
+                                        onSetBuildDefaults = viewModel::setBuildDefaults,
                                         onSetBiometricLockEnabled = viewModel::setBiometricLockEnabled,
                                         onSetLockOnBackground = viewModel::setLockOnBackground,
                                         onSetInactivityLockMinutes = viewModel::setInactivityLockMinutes,
@@ -968,6 +1079,15 @@ fun WebForgeApp(
                                         },
                                     )
                                 }
+                            }
+
+                            if (useRail) {
+                                AdBannerSlot(
+                                    config = state.settings.monetization,
+                                    currentRoute = currentRoute,
+                                    hasOpenPdf = state.activePdfDocument != null,
+                                    isLocked = state.isAppLocked,
+                                )
                             }
                         }
                     }
@@ -1229,7 +1349,78 @@ fun WebForgeApp(
                     onExportIconSplashPack = viewModel::exportIconSplashPackZip,
                     onExportSingleHtml = viewModel::requestExportSingleHtml,
                     onInjectTrackingAndCookies = viewModel::injectTrackingAndCookies,
+                    onOpenProToolkit = { showProToolkitSheet = true },
                     onDismiss = { showToolsHubSheet = false },
+                )
+            }
+
+            if (showProToolkitSheet) {
+                ProToolkitSheet(
+                    isRtl = state.settings.language.isRtl,
+                    assets = state.assets,
+                    enabledPlugins = state.settings.enabledPlugins,
+                    onTogglePlugin = viewModel::togglePlugin,
+                    onApplyPluginsToProject = viewModel::applyEnabledPluginsToProject,
+                    onInsertCssBlock = viewModel::insertCssIntoProject,
+                    onInsertHtmlComponent = viewModel::insertHtmlComponentIntoProject,
+                    onInsertSvgIcon = viewModel::insertHtmlComponentIntoProject,
+                    onImportFontFile = {
+                        viewModel.suppressNextBackgroundLock()
+                        attachFontAssetLauncher.launch(arrayOf("*/*"))
+                    },
+                    onInsertFontFaceCss = viewModel::insertCssIntoProject,
+                    onDismiss = { showProToolkitSheet = false },
+                )
+            }
+
+            if (showDirtyLeaveDialog) {
+                val isAr = state.settings.language.isRtl
+                AlertDialog(
+                    onDismissRequest = { showDirtyLeaveDialog = false },
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    title = {
+                        Text(
+                            text = if (isAr) "تعديلات غير محفوظة" else "Unsaved Changes",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    text = {
+                        Text(
+                            if (isAr) "هل تريد حفظ تعديلات المحرر قبل المغادرة؟"
+                            else "Save your recent edits before leaving the editor?",
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val target = pendingLeaveTargetRoute ?: ROUTE_HOME
+                                showDirtyLeaveDialog = false
+                                pendingLeaveTargetRoute = null
+                                viewModel.saveCurrentProject(withSnapshot = false)
+                                navigateToTab(target, pushHistory = false)
+                            },
+                            modifier = Modifier.testTag("dirty_save_leave_btn"),
+                        ) {
+                            Text(if (isAr) "حفظ ومغادرة" else "Save & Leave", fontWeight = FontWeight.Bold, color = ext.accent)
+                        }
+                    },
+                    dismissButton = {
+                        Row {
+                            TextButton(
+                                onClick = {
+                                    val target = pendingLeaveTargetRoute ?: ROUTE_HOME
+                                    showDirtyLeaveDialog = false
+                                    pendingLeaveTargetRoute = null
+                                    navigateToTab(target, pushHistory = false)
+                                },
+                            ) {
+                                Text(if (isAr) "تجاهل" else "Discard")
+                            }
+                            TextButton(onClick = { showDirtyLeaveDialog = false }) {
+                                Text(strings.cancel)
+                            }
+                        }
+                    },
                 )
             }
 

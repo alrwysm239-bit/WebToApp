@@ -20,6 +20,97 @@ object WebImporter {
 
     private val textExtensions = setOf("html", "htm", "css", "js", "mjs", "json", "svg", "txt", "xml")
 
+    data class UrlAnalysisResult(
+        val finalUrl: String,
+        val title: String,
+        val description: String,
+        val themePaletteHexes: List<String>,
+        val navLinksCount: Int,
+        val stylesheetCount: Int,
+        val imported: ImportedProjectResult,
+    )
+
+    suspend fun analyzeAndImportFromUrl(rawUrl: String): UrlAnalysisResult = withContext(Dispatchers.IO) {
+        val base = importFromUrl(rawUrl)
+        val url = rawUrl.trim().let {
+            if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
+        }
+        val origin = runCatching {
+            val u = java.net.URI(url)
+            "${u.scheme ?: "https"}://${u.authority ?: ""}"
+        }.getOrDefault("")
+
+        val html = base.entryHtml
+        val description = Regex("""<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1).orEmpty()
+
+        val cssUrls = Regex("""<link[^>]+rel=["'][^"']*stylesheet[^"']*["'][^>]+href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("data:", true) }
+            .map { href ->
+                when {
+                    href.startsWith("http://", true) || href.startsWith("https://", true) -> href
+                    href.startsWith("//") -> "https:$href"
+                    href.startsWith("/") && origin.isNotEmpty() -> "$origin$href"
+                    else -> if (origin.isNotEmpty()) "$origin/$href" else href
+                }
+            }
+            .distinct()
+            .take(3)
+            .toList()
+
+        val cssBuilder = StringBuilder()
+        var loadedCssCount = 0
+        cssUrls.forEach { cssUrl ->
+            runCatching {
+                val req = Request.Builder().url(cssUrl).header("User-Agent", "WebForge-Studio/2.0").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val txt = resp.body?.string().orEmpty()
+                        if (txt.isNotBlank() && txt.length <= 250_000) {
+                            cssBuilder.append("/* Source: ").append(cssUrl).append(" */\n")
+                            cssBuilder.append(txt).append("\n\n")
+                            loadedCssCount++
+                        }
+                    }
+                }
+            }
+        }
+
+        val combinedForColors = html.take(60_000) + "\n" + cssBuilder.toString().take(40_000)
+        val hexes = Regex("""#[0-9a-fA-F]{6}\b""")
+            .findAll(combinedForColors)
+            .map { it.value.uppercase(Locale.US) }
+            .distinct()
+            .take(6)
+            .toList()
+        val navCount = Regex("""<a\s+[^>]*href=""", RegexOption.IGNORE_CASE).findAll(html).count()
+
+        val extraAssets = buildList {
+            if (cssBuilder.isNotBlank()) {
+                val cssStr = cssBuilder.toString()
+                add(
+                    ProjectAsset(
+                        path = "styles/imported_site.css",
+                        mimeType = "text/css",
+                        textContent = cssStr,
+                        sizeBytes = cssStr.toByteArray(Charsets.UTF_8).size,
+                    ),
+                )
+            }
+        }
+        UrlAnalysisResult(
+            finalUrl = url,
+            title = base.suggestedName,
+            description = description,
+            themePaletteHexes = hexes,
+            navLinksCount = navCount,
+            stylesheetCount = loadedCssCount,
+            imported = base.copy(assets = extraAssets),
+        )
+    }
+
     suspend fun importFromUrl(rawUrl: String): ImportedProjectResult = withContext(Dispatchers.IO) {
         val url = rawUrl.trim().let {
             if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"

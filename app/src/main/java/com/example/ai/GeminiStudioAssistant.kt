@@ -959,6 +959,28 @@ class GeminiStudioAssistant {
         return stripCodeFence(resp.text.orEmpty())
     }
 
+    suspend fun explainBuildError(
+        errorText: String,
+        projectName: String,
+        packageName: String,
+        preferArabic: Boolean,
+    ): String {
+        val langNote = if (preferArabic) {
+            "اشرح سبب الخطأ بدقة بالعربية المبسطة، ثم اذكر خطوات إصلاحه المباشرة في نقاط قصيرة."
+        } else {
+            "Explain the root cause concisely in English and list actionable fix steps as short bullet points."
+        }
+        val prompt = """
+            You are a senior Android APK & Gradle build engineer inside WebForge.
+            Diagnose this build/export error for app "$projectName" (package: $packageName):
+            ERROR:
+            $errorText
+
+            $langNote
+        """.trimIndent()
+        return GeminiRest.generate(prompt).text.orEmpty().trim()
+    }
+
     private fun stripCodeFence(text: String): String {
         val trimmed = text.trim()
         if (!trimmed.startsWith("```")) return trimmed

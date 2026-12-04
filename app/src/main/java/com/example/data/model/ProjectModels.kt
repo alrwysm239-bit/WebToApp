@@ -133,14 +133,45 @@ enum class AppSourceMode(val key: String) {
     }
 }
 
+enum class ProjectType(val key: String) {
+    WEBSITE("website"),
+    APP("app");
+
+    companion object {
+        fun fromKey(key: String?): ProjectType =
+            entries.firstOrNull { it.key == key } ?: WEBSITE
+    }
+}
+
+data class BuildVersionRecord(
+    val id: String,
+    val timestamp: Long,
+    val format: String,
+    val versionName: String,
+    val versionCode: Int,
+    val sizeBytes: Int,
+    val success: Boolean,
+    val errorMessage: String? = null,
+)
+
 data class AppAdsConfig(
     val adsEnabled: Boolean = false,
+    val admobEnabled: Boolean = true,
     val admobAppId: String = "",
     val admobBannerId: String = "",
     val admobInterstitialId: String = "",
-    val metaAudienceBannerId: String = "",
-    val unityGameId: String = "",
-    val appLovinSdkKey: String = "",
+    val admobRewardedId: String = "",
+    val admobNativeId: String = "",
+    val admobAppOpenId: String = "",
+    val bannerEnabled: Boolean = true,
+    val interstitialEnabled: Boolean = true,
+    val rewardedEnabled: Boolean = false,
+    val nativeEnabled: Boolean = false,
+    val appOpenEnabled: Boolean = false,
+    val useTestAds: Boolean = false,
+    val interstitialCooldownSec: Int = 120,
+    val webAdsEnabled: Boolean = false,
+    val webAdProvider: String = "adsense",
     val customHtmlAdScript: String = "",
     val adPlacementBottomBanner: Boolean = true,
 )
@@ -156,9 +187,21 @@ data class WebToAppExtrasConfig(
     val deepLinkScheme: String = "",
     val aboutAppText: String = "",
     val biometricLockEnabled: Boolean = false,
+    val biometricTriggerMode: String = "launch", // "launch" | "pages"
+    val biometricProtectedPages: List<String> = emptyList(),
+    val biometricBackupPin: String = "",
+    val biometricAllowDeviceCredential: Boolean = true,
     val localNotificationsEnabled: Boolean = false,
     val shareTargetEnabled: Boolean = false,
     val printPdfEnabled: Boolean = false,
+    val webOfficePdfEnabled: Boolean = false,
+    val pdfAllowConvert: Boolean = true,
+    val pdfAllowView: Boolean = true,
+    val pdfAllowZoomNav: Boolean = true,
+    val pdfAllowShare: Boolean = true,
+    val pdfAllowDownload: Boolean = true,
+    val pdfNightModeDefault: Boolean = false,
+    val pdfDefaultViewerMode: String = "weboffice", // "weboffice" | "internal" | "system"
     val offlinePageCacheEnabled: Boolean = false,
     val customOfflineHtml: String = "",
 )
@@ -218,6 +261,8 @@ data class AppExportConfig(
     val siteLang: String = "",
     val siteDir: String = "",
     val faviconUrl: String = "",
+    val projectType: ProjectType = ProjectType.WEBSITE,
+    val buildHistory: List<BuildVersionRecord> = emptyList(),
     val ads: AppAdsConfig = AppAdsConfig(),
     val webToApp: WebToAppExtrasConfig = WebToAppExtrasConfig(),
 ) {
@@ -226,11 +271,12 @@ data class AppExportConfig(
     val appLockPassword: String get() = webToApp.appLockPassword
     val appLockTitle: String get() = webToApp.appLockTitle
     val adsEnabled: Boolean get() = ads.adsEnabled
+    val admobEnabled: Boolean get() = ads.admobEnabled
     val admobBannerId: String get() = ads.admobBannerId
     val admobInterstitialId: String get() = ads.admobInterstitialId
-    val metaAudienceBannerId: String get() = ads.metaAudienceBannerId
-    val unityGameId: String get() = ads.unityGameId
-    val appLovinSdkKey: String get() = ads.appLovinSdkKey
+    val admobRewardedId: String get() = ads.admobRewardedId
+    val admobNativeId: String get() = ads.admobNativeId
+    val admobAppOpenId: String get() = ads.admobAppOpenId
     val customHtmlAdScript: String get() = ads.customHtmlAdScript
     val adPlacementBottomBanner: Boolean get() = ads.adPlacementBottomBanner
     val blockAdsTrackers: Boolean get() = webToApp.blockAdsTrackers
@@ -240,9 +286,21 @@ data class AppExportConfig(
     val deepLinkScheme: String get() = webToApp.deepLinkScheme
     val aboutAppText: String get() = webToApp.aboutAppText
     val biometricLockEnabled: Boolean get() = webToApp.biometricLockEnabled
+    val biometricTriggerMode: String get() = webToApp.biometricTriggerMode
+    val biometricProtectedPages: List<String> get() = webToApp.biometricProtectedPages
+    val biometricBackupPin: String get() = webToApp.biometricBackupPin
+    val biometricAllowDeviceCredential: Boolean get() = webToApp.biometricAllowDeviceCredential
     val localNotificationsEnabled: Boolean get() = webToApp.localNotificationsEnabled
     val shareTargetEnabled: Boolean get() = webToApp.shareTargetEnabled
     val printPdfEnabled: Boolean get() = webToApp.printPdfEnabled
+    val webOfficePdfEnabled: Boolean get() = webToApp.webOfficePdfEnabled
+    val pdfAllowConvert: Boolean get() = webToApp.pdfAllowConvert
+    val pdfAllowView: Boolean get() = webToApp.pdfAllowView
+    val pdfAllowZoomNav: Boolean get() = webToApp.pdfAllowZoomNav
+    val pdfAllowShare: Boolean get() = webToApp.pdfAllowShare
+    val pdfAllowDownload: Boolean get() = webToApp.pdfAllowDownload
+    val pdfNightModeDefault: Boolean get() = webToApp.pdfNightModeDefault
+    val pdfDefaultViewerMode: String get() = webToApp.pdfDefaultViewerMode
     val offlinePageCacheEnabled: Boolean get() = webToApp.offlinePageCacheEnabled
     val customOfflineHtml: String get() = webToApp.customOfflineHtml
 }
@@ -267,6 +325,12 @@ data class ProjectSummary(
     val createdAt: Long = updatedAt,
     val totalSizeBytes: Int = htmlSizeBytes,
     val pdfCount: Int = 0,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val projectType: ProjectType = ProjectType.WEBSITE,
+    val lastBuildStatus: String = "NONE",
+    val lastBuildFormat: String = "",
+    val lastBuildAt: Long = 0L,
 )
 
 fun formatByteSize(bytes: Int): String {

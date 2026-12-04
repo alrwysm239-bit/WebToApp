@@ -16,11 +16,14 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.EditorTheme
 import com.example.data.model.HostingProvider
 import com.example.data.model.ThemeMode
+import com.example.domain.ads.GlobalMonetizationConfig
+import com.example.domain.ads.WebAdProvider
 import com.example.domain.security.PinSecurityHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.webForgeDataStore by preferencesDataStore(name = "webforge_settings")
@@ -59,6 +62,10 @@ data class UserSettings(
     val allowDeviceCredentialFallback: Boolean = true,
     val backupPinHash: String? = null,
     val backupPinSalt: String? = null,
+    val monetization: GlobalMonetizationConfig = GlobalMonetizationConfig(),
+    val defaultPackagePrefix: String = "com.webforge",
+    val defaultSiteDir: String = "",
+    val enabledPlugins: Set<String> = emptySet(),
 ) {
     val hasBackupPin: Boolean
         get() = !backupPinHash.isNullOrBlank() && !backupPinSalt.isNullOrBlank()
@@ -101,6 +108,11 @@ class SettingsRepository(private val context: Context) {
         val ALLOW_DEVICE_CREDENTIAL_FALLBACK = booleanPreferencesKey("allow_device_credential_fallback")
         val BACKUP_PIN_HASH = stringPreferencesKey("backup_pin_hash")
         val BACKUP_PIN_SALT = stringPreferencesKey("backup_pin_salt")
+
+        val MONETIZATION_JSON = stringPreferencesKey("monetization_config_json")
+        val DEFAULT_PACKAGE_PREFIX = stringPreferencesKey("default_package_prefix")
+        val DEFAULT_SITE_DIR = stringPreferencesKey("default_site_dir")
+        val ENABLED_PLUGINS_JSON = stringPreferencesKey("enabled_plugins_json")
     }
 
     val settingsFlow: Flow<UserSettings> = context.webForgeDataStore.data
@@ -149,6 +161,10 @@ class SettingsRepository(private val context: Context) {
                     allowDeviceCredentialFallback = prefs[Keys.ALLOW_DEVICE_CREDENTIAL_FALLBACK] ?: true,
                     backupPinHash = prefs[Keys.BACKUP_PIN_HASH]?.takeIf { it.isNotBlank() },
                     backupPinSalt = prefs[Keys.BACKUP_PIN_SALT]?.takeIf { it.isNotBlank() },
+                    monetization = decodeMonetization(prefs[Keys.MONETIZATION_JSON]),
+                    defaultPackagePrefix = prefs[Keys.DEFAULT_PACKAGE_PREFIX]?.ifBlank { "com.webforge" } ?: "com.webforge",
+                    defaultSiteDir = prefs[Keys.DEFAULT_SITE_DIR] ?: "",
+                    enabledPlugins = decodeStringSet(prefs[Keys.ENABLED_PLUGINS_JSON]),
                 )
             }.getOrDefault(UserSettings())
         }
@@ -331,6 +347,90 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.BACKUP_PIN_HASH] = hash
             }
         }
+    }
+
+    suspend fun setMonetizationConfig(config: GlobalMonetizationConfig) {
+        safeEdit { prefs ->
+            prefs[Keys.MONETIZATION_JSON] = encodeMonetization(config)
+        }
+    }
+
+    suspend fun setBuildDefaults(packagePrefix: String, siteDir: String) {
+        safeEdit { prefs ->
+            prefs[Keys.DEFAULT_PACKAGE_PREFIX] = packagePrefix.trim().ifBlank { "com.webforge" }
+            prefs[Keys.DEFAULT_SITE_DIR] = siteDir.trim()
+        }
+    }
+
+    suspend fun setEnabledPlugins(pluginIds: Set<String>) {
+        safeEdit { prefs ->
+            val arr = JSONArray()
+            pluginIds.forEach { arr.put(it) }
+            prefs[Keys.ENABLED_PLUGINS_JSON] = arr.toString()
+        }
+    }
+
+    private fun encodeMonetization(cfg: GlobalMonetizationConfig): String = JSONObject().apply {
+        put("adsEnabled", cfg.adsEnabled)
+        put("admobEnabled", cfg.admobEnabled)
+        put("admobAppId", cfg.admobAppId)
+        put("admobBannerId", cfg.admobBannerId)
+        put("admobInterstitialId", cfg.admobInterstitialId)
+        put("admobRewardedId", cfg.admobRewardedId)
+        put("admobNativeId", cfg.admobNativeId)
+        put("admobAppOpenId", cfg.admobAppOpenId)
+        put("bannerEnabled", cfg.bannerEnabled)
+        put("interstitialEnabled", cfg.interstitialEnabled)
+        put("rewardedEnabled", cfg.rewardedEnabled)
+        put("nativeEnabled", cfg.nativeEnabled)
+        put("appOpenEnabled", cfg.appOpenEnabled)
+        put("useTestAds", cfg.useTestAds)
+        put("interstitialCooldownSec", cfg.interstitialCooldownSec)
+        put("interstitialActionThreshold", cfg.interstitialActionThreshold)
+        put("webAdsEnabled", cfg.webAdsEnabled)
+        put("webAdProvider", cfg.webAdProvider.key)
+        put("webAdCode", cfg.webAdCode)
+    }.toString()
+
+    private fun decodeMonetization(raw: String?): GlobalMonetizationConfig {
+        if (raw.isNullOrBlank()) return GlobalMonetizationConfig()
+        return runCatching {
+            val obj = JSONObject(raw)
+            GlobalMonetizationConfig(
+                adsEnabled = obj.optBoolean("adsEnabled", false),
+                admobEnabled = obj.optBoolean("admobEnabled", true),
+                admobAppId = obj.optString("admobAppId", ""),
+                admobBannerId = obj.optString("admobBannerId", ""),
+                admobInterstitialId = obj.optString("admobInterstitialId", ""),
+                admobRewardedId = obj.optString("admobRewardedId", ""),
+                admobNativeId = obj.optString("admobNativeId", ""),
+                admobAppOpenId = obj.optString("admobAppOpenId", ""),
+                bannerEnabled = obj.optBoolean("bannerEnabled", true),
+                interstitialEnabled = obj.optBoolean("interstitialEnabled", true),
+                rewardedEnabled = obj.optBoolean("rewardedEnabled", false),
+                nativeEnabled = obj.optBoolean("nativeEnabled", false),
+                appOpenEnabled = obj.optBoolean("appOpenEnabled", false),
+                useTestAds = obj.optBoolean("useTestAds", true),
+                interstitialCooldownSec = obj.optInt("interstitialCooldownSec", 120).coerceIn(30, 900),
+                interstitialActionThreshold = obj.optInt("interstitialActionThreshold", 3).coerceIn(1, 20),
+                webAdsEnabled = obj.optBoolean("webAdsEnabled", false),
+                webAdProvider = WebAdProvider.fromKey(obj.optString("webAdProvider")),
+                webAdCode = obj.optString("webAdCode", ""),
+            )
+        }.getOrDefault(GlobalMonetizationConfig())
+    }
+
+    private fun decodeStringSet(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+        }.getOrDefault(emptySet())
     }
 
     private fun decodePdfLastPages(raw: String?): Map<String, Int> {

@@ -114,7 +114,7 @@ object OnDeviceApkBuilder {
         val safeAppName = config.appName.ifBlank { projectName }.trim().ifBlank { "WebForge App" }
         val trimmed = html.trim()
         require(trimmed.isNotEmpty()) { "لا يمكن تصدير APK لمشروع فارغ بدون كود HTML." }
-        return if (html.contains("<html", ignoreCase = true)) {
+        val baseHtml = if (html.contains("<html", ignoreCase = true)) {
             html
         } else {
             HtmlToolkit.injectViewportSeoAndIcon(
@@ -124,6 +124,102 @@ object OnDeviceApkBuilder {
                 themeColorHex = config.themeColorHex,
                 hasFavicon = false,
             )
+        }
+        return injectGeneratedAppRuntimeBridge(baseHtml, safeAppName, config)
+    }
+
+    fun injectGeneratedAppRuntimeBridge(
+        rawHtml: String,
+        appName: String,
+        config: AppExportConfig,
+    ): String {
+        val needsBiometricPageGuard = config.biometricLockEnabled &&
+            (config.biometricTriggerMode == "pages" || config.biometricProtectedPages.isNotEmpty())
+        val needsPdfBar = config.webOfficePdfEnabled || config.printPdfEnabled
+        if (!needsBiometricPageGuard && !needsPdfBar) return rawHtml
+
+        val sb = StringBuilder()
+        if (needsBiometricPageGuard) {
+            val pagesJson = org.json.JSONArray(config.biometricProtectedPages).toString()
+            val backupPinQuote = JSONObject.quote(config.biometricBackupPin)
+            val titleQuote = JSONObject.quote(config.appLockTitle.ifBlank { "$appName • التحقق بالبصمة" })
+            sb.append(
+                """
+                <script id="wf-biometric-page-guard">
+                (function(){
+                  var protectedPages=$pagesJson;
+                  var pin=$backupPinQuote;
+                  var promptTitle=$titleQuote;
+                  var unlockedRoutes={};
+                  function currentRoute(){
+                    return ((location.pathname||'')+(location.hash||'')).toLowerCase();
+                  }
+                  function matchesProtected(route){
+                    if(!protectedPages||!protectedPages.length) return true;
+                    return protectedPages.some(function(p){
+                      var clean=(p||'').trim().toLowerCase();
+                      return clean && (route.indexOf(clean)>=0 || (location.href||'').toLowerCase().indexOf(clean)>=0);
+                    });
+                  }
+                  function showOverlay(route){
+                    if(document.getElementById('wf-bio-gate')) return;
+                    if(window.WebForgeSecurity && typeof window.WebForgeSecurity.requestBiometric==='function'){
+                      try{
+                        window.WebForgeSecurity.requestBiometric(promptTitle);
+                      }catch(e){}
+                    }
+                    var gate=document.createElement('div');
+                    gate.id='wf-bio-gate';
+                    gate.style.cssText='position:fixed;inset:0;z-index:2147483646;background:#0C0A20f2;backdrop-filter:blur(10px);color:#F4F6FF;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;padding:24px;';
+                    gate.innerHTML='<div style="max-width:340px;width:100%;background:#171535;border:1px solid #5B3DF5;border-radius:20px;padding:24px;text-align:center;">'
+                      +'<div style="font-size:32px;margin-bottom:8px;">🔒</div>'
+                      +'<h3 style="margin:0 0 6px;font-size:18px;">'+promptTitle.replace(/</g,'&lt;')+'</h3>'
+                      +'<p style="margin:0 0 14px;color:#A8AED8;font-size:13px;">صفحة محمية بالبصمة / Protected Page</p>'
+                      +(pin?'<input id="wf-bio-pin" type="password" inputmode="numeric" placeholder="PIN" style="width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid #352F72;background:#0C0A20;color:#fff;text-align:center;margin-bottom:10px;"/>':'')
+                      +'<button id="wf-bio-unlock-btn" style="width:100%;padding:11px;border:0;border-radius:12px;font-weight:700;background:linear-gradient(90deg,#5B3DF5,#00C6FF);color:#fff;cursor:pointer;">فتح الصفحة</button>'
+                      +'</div>';
+                    document.body.appendChild(gate);
+                    window.__wfOnBiometricSuccess=function(){ unlockedRoutes[route]=true; gate.remove(); };
+                    document.getElementById('wf-bio-unlock-btn').onclick=function(){
+                      if(window.WebForgeSecurity && typeof window.WebForgeSecurity.requestBiometric==='function'){
+                        window.WebForgeSecurity.requestBiometric(promptTitle);
+                        return;
+                      }
+                      var inp=document.getElementById('wf-bio-pin');
+                      if(!pin || (inp && inp.value===pin)){
+                        unlockedRoutes[route]=true; gate.remove();
+                      } else if(inp){
+                        inp.style.borderColor='#FF5C7C';
+                      }
+                    };
+                  }
+                  function check(){
+                    var r=currentRoute();
+                    if(!unlockedRoutes[r] && matchesProtected(r)) showOverlay(r);
+                  }
+                  window.addEventListener('hashchange', check);
+                  window.addEventListener('popstate', check);
+                  setTimeout(check, 120);
+                })();
+                </script>
+                """.trimIndent(),
+            )
+        }
+        if (needsPdfBar) {
+            sb.append(
+                """
+                <div id="wf-weboffice-pdf-bar" style="position:fixed;right:12px;bottom:${if (config.bottomNavBarEnabled || (config.adsEnabled && config.adPlacementBottomBanner)) "70px" else "16px"};z-index:2147483100;display:flex;gap:6px;align-items:center;background:#171535ee;border:1px solid #352F72;padding:6px 10px;border-radius:999px;box-shadow:0 8px 24px rgba(0,0,0,.35);font-family:system-ui,sans-serif;font-size:12px;">
+                  ${if (config.pdfAllowConvert) "<button onclick=\"if(window.WebForgePdf&&WebForgePdf.printPageToPdf){WebForgePdf.printPageToPdf();}else{window.print();}\" style=\"background:#5B3DF5;color:#fff;border:0;border-radius:999px;padding:6px 10px;font-weight:700;cursor:pointer;\">PDF حفظ</button>" else ""}
+                  ${if (config.pdfAllowShare) "<button onclick=\"if(window.WebForgePdf&&WebForgePdf.shareCurrentPage){WebForgePdf.shareCurrentPage();}else if(navigator.share){navigator.share({title:document.title,url:location.href});}\" style=\"background:#2DD4BF;color:#0C0A20;border:0;border-radius:999px;padding:6px 10px;font-weight:700;cursor:pointer;\">مشاركة</button>" else ""}
+                </div>
+                """.trimIndent(),
+            )
+        }
+        val injection = sb.toString()
+        return if (rawHtml.contains("</body>", ignoreCase = true)) {
+            rawHtml.replaceFirst(Regex("</body>", RegexOption.IGNORE_CASE), "$injection\n</body>")
+        } else {
+            "$rawHtml\n$injection"
         }
     }
 
@@ -394,9 +490,6 @@ object OnDeviceApkBuilder {
             val adContent = customAd.ifBlank {
                 val net = when {
                     config.admobBannerId.isNotBlank() -> "AdMob (${escapeXml(config.admobBannerId)})"
-                    config.metaAudienceBannerId.isNotBlank() -> "Meta Ads (${escapeXml(config.metaAudienceBannerId)})"
-                    config.unityGameId.isNotBlank() -> "Unity Ads (${escapeXml(config.unityGameId)})"
-                    config.appLovinSdkKey.isNotBlank() -> "AppLovin"
                     else -> "Ad Slot"
                 }
                 "<span style='font-size:11px;color:#A8AED8;font-family:system-ui,sans-serif'>AD • $net</span>"
@@ -449,9 +542,6 @@ object OnDeviceApkBuilder {
         put("admobAppId", config.admobAppId.trim())
         put("admobBannerId", config.admobBannerId.trim())
         put("admobInterstitialId", config.admobInterstitialId.trim())
-        put("metaAudienceBannerId", config.metaAudienceBannerId.trim())
-        put("unityGameId", config.unityGameId.trim())
-        put("appLovinSdkKey", config.appLovinSdkKey.trim())
         put("customHtmlAdScript", config.customHtmlAdScript)
         put("adPlacementBottomBanner", config.adPlacementBottomBanner)
         put("blockAdsTrackers", config.blockAdsTrackers)
@@ -461,9 +551,21 @@ object OnDeviceApkBuilder {
         put("deepLinkScheme", config.deepLinkScheme.trim())
         put("aboutAppText", config.aboutAppText.trim())
         put("biometricLockEnabled", config.biometricLockEnabled)
+        put("biometricTriggerMode", config.biometricTriggerMode)
+        put("biometricProtectedPages", org.json.JSONArray(config.biometricProtectedPages))
+        put("biometricBackupPin", config.biometricBackupPin)
+        put("biometricAllowDeviceCredential", config.biometricAllowDeviceCredential)
         put("localNotificationsEnabled", config.localNotificationsEnabled)
         put("shareTargetEnabled", config.shareTargetEnabled)
-        put("printPdfEnabled", config.printPdfEnabled)
+        put("printPdfEnabled", config.printPdfEnabled || config.webOfficePdfEnabled)
+        put("webOfficePdfEnabled", config.webOfficePdfEnabled)
+        put("pdfAllowConvert", config.pdfAllowConvert)
+        put("pdfAllowView", config.pdfAllowView)
+        put("pdfAllowZoomNav", config.pdfAllowZoomNav)
+        put("pdfAllowShare", config.pdfAllowShare)
+        put("pdfAllowDownload", config.pdfAllowDownload)
+        put("pdfNightModeDefault", config.pdfNightModeDefault)
+        put("pdfDefaultViewerMode", config.pdfDefaultViewerMode)
         put("offlinePageCacheEnabled", config.offlinePageCacheEnabled)
         put("customOfflineHtml", config.customOfflineHtml)
     }.toString(2)

@@ -67,13 +67,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -129,10 +127,12 @@ fun PwaSheet(
         ZipArchiveManager.buildPwaManifest(config, projectName)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    LockedModalBottomSheet(
+        title = strings.pwaConfigTitle,
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "pwa_sheet_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -140,8 +140,6 @@ fun PwaSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
-            Text(strings.pwaConfigTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
             Text(strings.pwaSubtitleDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
 
@@ -205,10 +203,11 @@ fun IosDesktopSheet(
     val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+    LockedModalBottomSheet(
+        title = strings.iosDesktopTitle,
+        isRtl = isRtl,
+        onDismiss = onDismiss,
+        closeButtonTestTag = "ios_desktop_back_btn",
     ) {
         Column(
             modifier = Modifier
@@ -217,7 +216,6 @@ fun IosDesktopSheet(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(strings.iosDesktopTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(strings.iosDesktopSubtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             // Source Mode: HTML vs Website URL
@@ -665,12 +663,10 @@ fun AppShellPreviewDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         val activeNet = buildList {
-                            if (config.admobBannerId.isNotBlank()) add("AdMob")
-                            if (config.metaAudienceBannerId.isNotBlank()) add("Meta Ads")
-                            if (config.unityGameId.isNotBlank()) add("Unity")
-                            if (config.appLovinSdkKey.isNotBlank()) add("AppLovin")
-                            if (config.customHtmlAdScript.isNotBlank()) add("HTML Ad")
-                        }.ifEmpty { listOf("Ad Banner") }.joinToString(" • ")
+                            if (config.admobBannerId.isNotBlank()) add("AdMob Banner")
+                            if (config.admobInterstitialId.isNotBlank()) add("AdMob Interstitial")
+                            if (config.customHtmlAdScript.isNotBlank()) add("HTML/JS Web Ad")
+                        }.ifEmpty { listOf("AdMob Test Banner") }.joinToString(" • ")
                         Text(
                             text = "AD BANNER PREVIEW ($activeNet)",
                             color = Color(0xFF00C6FF),

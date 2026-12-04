@@ -86,7 +86,18 @@ object CodeLinterAndAudit {
         return inner
     }
 
-    fun detectCodeIssues(html: String): List<CodeIssue> {
+    fun detectCodeIssues(html: String, filePath: String? = null): List<CodeIssue> {
+        val extLower = filePath?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+        if (extLower == "json") {
+            return detectJsonIssues(html)
+        }
+        if (extLower == "xml" || extLower == "svg") {
+            return detectXmlIssues(html)
+        }
+        if (extLower == "css" || extLower == "js" || extLower == "mjs" || extLower == "md" || extLower == "txt") {
+            return emptyList()
+        }
+
         val sample = if (html.length > 120_000) html.substring(0, 120_000) else html
         val issues = mutableListOf<CodeIssue>()
         if (!sample.contains("<!doctype", ignoreCase = true)) {
@@ -164,6 +175,52 @@ object CodeLinterAndAudit {
             )
         }
         return issues
+    }
+
+    private fun detectJsonIssues(raw: String): List<CodeIssue> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return try {
+            if (trimmed.startsWith("[")) org.json.JSONArray(trimmed) else org.json.JSONObject(trimmed)
+            emptyList()
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            val offset = Regex("""character\s+(\d+)""").find(msg)?.groupValues?.get(1)?.toIntOrNull()
+            val line = if (offset != null && offset <= raw.length) {
+                raw.substring(0, offset).count { it == '\n' } + 1
+            } else 1
+            listOf(
+                CodeIssue(
+                    line = line,
+                    severity = "ERROR",
+                    messageAr = "خطأ في صيغة JSON: $msg",
+                    messageEn = "JSON syntax error: $msg",
+                    fixType = "FORMAT_JSON",
+                ),
+            )
+        }
+    }
+
+    private fun detectXmlIssues(raw: String): List<CodeIssue> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val opens = Regex("""<([a-zA-Z_][a-zA-Z0-9_:-]*)(?:\s[^>]*)?(?<!/)>""").findAll(trimmed)
+            .filter { !it.groupValues[1].startsWith("?") && !it.groupValues[1].startsWith("!") }
+            .count()
+        val closes = Regex("""</([a-zA-Z_][a-zA-Z0-9_:-]*)\s*>""").findAll(trimmed).count()
+        return if (opens != closes) {
+            listOf(
+                CodeIssue(
+                    line = 1,
+                    severity = "ERROR",
+                    messageAr = "عدد وسوم الفتح ($opens) لا يطابق وسوم الإغلاق ($closes) في XML/SVG",
+                    messageEn = "Mismatched XML/SVG tags (open=$opens, close=$closes)",
+                    fixType = "NONE",
+                ),
+            )
+        } else {
+            emptyList()
+        }
     }
 
     fun applyCodeFix(html: String, fixType: String, appName: String): String = when (fixType) {

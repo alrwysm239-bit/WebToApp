@@ -21,8 +21,10 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -46,6 +49,8 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.FindReplace
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -79,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.CodeIssue
 import com.example.data.model.EditorTheme
@@ -90,6 +97,7 @@ import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 private const val SYNTAX_HIGHLIGHT_MAX_CHARS = 12_000
 private const val HUGE_FILE_PREVIEW_THRESHOLD = 90_000
@@ -182,7 +190,24 @@ fun CodeEditorCard(
     var searchQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var emmetQuery by remember { mutableStateOf("div.card>h2+p") }
+    var isFullscreen by remember { mutableStateOf(false) }
     var holderRef by remember { mutableStateOf<NativeCodeHolder?>(null) }
+
+    fun insertAtCursor(snippet: String) {
+        val et = holderRef?.editText
+        val editable = et?.text
+        if (et != null && editable != null && !isReadOnlyPreviewSlice) {
+            val start = et.selectionStart.coerceIn(0, editable.length)
+            val end = et.selectionEnd.coerceIn(0, editable.length)
+            val lo = minOf(start, end)
+            val hi = maxOf(start, end)
+            editable.replace(lo, hi, snippet)
+            val nextCursor = (lo + snippet.length).coerceAtMost(editable.length)
+            et.setSelection(nextCursor)
+        } else if (!isReadOnlyPreviewSlice) {
+            onCodeChange(code + snippet)
+        }
+    }
 
     val multiFileMatches = remember(searchQuery, searchAllFiles, searchIgnoreCase, entryHtml, assets) {
         if (!searchAllFiles || searchQuery.isBlank()) emptyList()
@@ -300,7 +325,7 @@ fun CodeEditorCard(
 
         delay(160)
         val spans = withContext(Dispatchers.Default) {
-            computeSyntaxSpans(displayedCode, palette)
+            computeSyntaxSpans(displayedCode, palette, selectedAssetPath)
         }
         val currentEditable = holder.editText.text ?: return@LaunchedEffect
         if (currentEditable.length == displayedCode.length) {
@@ -490,6 +515,18 @@ fun CodeEditorCard(
                         fontWeight = FontWeight.Bold,
                     )
                 }
+            }
+
+            IconButton(
+                onClick = { isFullscreen = true },
+                modifier = Modifier.size(40.dp).testTag("editor_fullscreen_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Fullscreen,
+                    contentDescription = if (isRtlUi) "ملء الشاشة" else "Fullscreen",
+                    tint = ext.accent,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
 
@@ -927,9 +964,49 @@ fun CodeEditorCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Quick HTML snippet chips
+        // Quick Programming Symbol Bar
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val symbols = listOf("<", ">", "/", "{", "}", "(", ")", "\"", "'", "=", ":", ";", "Tab" to "  ")
+                symbols.forEach { item ->
+                    val (label, payload) = when (item) {
+                        is Pair<*, *> -> (item.first as String) to (item.second as String)
+                        is String -> item to item
+                        else -> "" to ""
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { insertAtCursor(payload) },
+                    ) {
+                        Text(
+                            text = label,
+                            style = TextStyle(
+                                fontFamily = MonoFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ext.accent,
+                            ),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Contextual Autocomplete / Snippet Bar
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
                 modifier = Modifier
@@ -937,14 +1014,34 @@ fun CodeEditorCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val snippets = listOf(
-                    "<div>" to "\n<div class=\"box\"></div>",
-                    "<style>" to "\n<style>\n  body { margin: 0; }\n</style>",
-                    "<script>" to "\n<script>\n  console.log('ready');\n</script>",
-                    "<button>" to "\n<button onclick=\"alert('Hi')\">Click</button>",
-                    "<img/>" to "\n<img src=\"image.png\" alt=\"photo\" />",
-                    "Emmet !" to null,
-                )
+                val extLower = selectedAssetPath?.substringAfterLast('.', "")?.lowercase().orEmpty()
+                val snippets: List<Pair<String, String?>> = when (extLower) {
+                    "css" -> listOf(
+                        "flex" to "\ndisplay: flex;\njustify-content: center;\nalign-items: center;",
+                        "grid" to "\ndisplay: grid;\ngrid-template-columns: repeat(auto-fit, minmax(200px, 1fr));\ngap: 16px;",
+                        "radius" to "\nborder-radius: 14px;",
+                        "@media" to "\n@media (max-width: 768px) {\n  \n}",
+                    )
+                    "js", "mjs" -> listOf(
+                        "log" to "\nconsole.log('');",
+                        "fn" to "\nfunction handleAction() {\n  \n}",
+                        "fetch" to "\nfetch('https://example.com')\n  .then(r => r.json())\n  .then(console.log);",
+                        "qs" to "\ndocument.querySelector('#app')",
+                    )
+                    "json" -> listOf(
+                        "{}" to "{\n  \"key\": \"value\"\n}",
+                        "[]" to "[\n  \"item\"\n]",
+                        "\"k\":\"v\"" to "\"name\": \"WebForge\"",
+                    )
+                    else -> listOf(
+                        "<div>" to "\n<div class=\"box\"></div>",
+                        "<style>" to "\n<style>\n  body { margin: 0; }\n</style>",
+                        "<script>" to "\n<script>\n  console.log('ready');\n</script>",
+                        "<button>" to "\n<button onclick=\"alert('Hi')\">Click</button>",
+                        "<img/>" to "\n<img src=\"image.png\" alt=\"photo\" />",
+                        "Emmet !" to null,
+                    )
+                }
                 snippets.forEach { (label, insert) ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -952,7 +1049,7 @@ fun CodeEditorCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
-                                if (insert != null) onCodeChange(code + insert)
+                                if (insert != null) insertAtCursor(insert)
                                 else onExpandEmmet("!")
                             },
                     ) {
@@ -971,33 +1068,129 @@ fun CodeEditorCard(
             }
         }
     }
+
+    if (isFullscreen) {
+        var fsText by remember(code) { mutableStateOf(code) }
+        BackHandler { isFullscreen = false }
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                color = palette.bg,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = selectedAssetPath ?: "index.html",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = effectiveTextColor,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onUndo, enabled = canUndo) {
+                                Icon(Icons.AutoMirrored.Rounded.Undo, "Undo", tint = if (canUndo) ext.accent else palette.comment)
+                            }
+                            IconButton(onClick = onRedo, enabled = canRedo) {
+                                Icon(Icons.AutoMirrored.Rounded.Redo, "Redo", tint = if (canRedo) ext.accent else palette.comment)
+                            }
+                            IconButton(
+                                onClick = { isFullscreen = false },
+                                modifier = Modifier.testTag("editor_exit_fullscreen_button"),
+                            ) {
+                                Icon(Icons.Rounded.FullscreenExit, "Exit Fullscreen", tint = ext.accent)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        OutlinedTextField(
+                            value = fsText,
+                            onValueChange = {
+                                if (!isReadOnlyPreviewSlice) {
+                                    fsText = it
+                                    onCodeChange(it)
+                                }
+                            },
+                            readOnly = isReadOnlyPreviewSlice,
+                            textStyle = TextStyle(
+                                fontFamily = MonoFontFamily,
+                                fontSize = fontSizeSp.sp,
+                                color = effectiveTextColor,
+                            ),
+                            modifier = Modifier.weight(1f).fillMaxWidth().testTag("fullscreen_code_input"),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
-private fun computeSyntaxSpans(raw: String, palette: EditorPalette): List<SyntaxSpanRange> {
+private fun computeSyntaxSpans(
+    raw: String,
+    palette: EditorPalette,
+    filePath: String? = null,
+): List<SyntaxSpanRange> {
     val spans = ArrayList<SyntaxSpanRange>(256)
     val valueColor = palette.value.toArgb()
     val tagColor = palette.tag.toArgb()
     val attrColor = palette.attr.toArgb()
     val kwColor = palette.keyword.toArgb()
     val commentColor = palette.comment.toArgb()
+    val extLower = filePath?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
 
-    Regex(""""[^"\n]*"|'[^'\n]*'""").findAll(raw).forEach { m ->
-        spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
-    }
-    Regex("""</?[a-zA-Z0-9:-]+|/?>""").findAll(raw).forEach { m ->
-        spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, tagColor))
-    }
-    Regex("""\s([a-zA-Z0-9:-]+)(?==)""").findAll(raw).forEach { m ->
-        val g = m.groups[1] ?: return@forEach
-        spans.add(SyntaxSpanRange(g.range.first, g.range.last + 1, attrColor))
-    }
-    Regex("""\b(function|const|let|var|return|if|else|document|window|console|flex|grid|linear-gradient|important)\b""")
-        .findAll(raw)
-        .forEach { m ->
-            spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, kwColor))
+    when (extLower) {
+        "json" -> {
+            Regex(""""[^"\n]*"(?=\s*:)""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, attrColor))
+            }
+            Regex(""":\s*("[^"\n]*")""").findAll(raw).forEach { m ->
+                val g = m.groups[1] ?: return@forEach
+                spans.add(SyntaxSpanRange(g.range.first, g.range.last + 1, valueColor))
+            }
+            Regex("""\b(true|false|null|\d+(?:\.\d+)?)\b""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, kwColor))
+            }
+            return spans
         }
-    Regex("""<!--[\s\S]*?-->|/\*[\s\S]*?\*/""").findAll(raw).forEach { m ->
-        spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, commentColor))
+        "md", "markdown" -> {
+            Regex("""^#{1,6}\s+.*$""", RegexOption.MULTILINE).findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, tagColor))
+            }
+            Regex("""`[^`\n]+`""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
+            }
+            Regex("""\[([^\]]+)\]\(([^)]+)\)""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, attrColor))
+            }
+            return spans
+        }
+        else -> {
+            Regex(""""[^"\n]*"|'[^'\n]*'""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
+            }
+            Regex("""</?[a-zA-Z0-9:-]+|/?>""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, tagColor))
+            }
+            Regex("""\s([a-zA-Z0-9:-]+)(?==)""").findAll(raw).forEach { m ->
+                val g = m.groups[1] ?: return@forEach
+                spans.add(SyntaxSpanRange(g.range.first, g.range.last + 1, attrColor))
+            }
+            Regex("""\b(function|const|let|var|return|if|else|document|window|console|flex|grid|linear-gradient|important)\b""")
+                .findAll(raw)
+                .forEach { m ->
+                    spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, kwColor))
+                }
+            Regex("""<!--[\s\S]*?-->|/\*[\s\S]*?\*/""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, commentColor))
+            }
+        }
     }
     return spans
 }

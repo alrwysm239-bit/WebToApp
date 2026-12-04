@@ -297,11 +297,11 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `webForgeDatabase verifyOrResetOnBackground opens cleanly and handles v5 schema`() {
+    fun `webForgeDatabase verifyOrResetOnBackground opens cleanly and handles v6 schema`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = com.example.data.local.WebForgeDatabase.verifyOrResetOnBackground(context)
         assertTrue(db.openHelper.writableDatabase.isOpen)
-        assertEquals(5, db.openHelper.writableDatabase.version)
+        assertEquals(6, db.openHelper.writableDatabase.version)
     }
 
     @Test
@@ -565,5 +565,199 @@ class ExampleRobolectricTest {
         val cleared = repo.settingsFlow.first()
         assertTrue(!cleared.biometricLockEnabled)
         assertTrue(!cleared.hasBackupPin)
+    }
+
+    @Test
+    fun `adMobValidator adsManager surface rules and webAdHtmlInjector work accurately`() {
+        val validApp = com.example.domain.ads.AdMobValidator.validateAppId(com.example.domain.ads.GoogleTestAdIds.APP_ID)
+        assertTrue(validApp.isValid)
+        val swappedApp = com.example.domain.ads.AdMobValidator.validateAppId("ca-app-pub-3940256099942544/3347511713")
+        assertTrue(!swappedApp.isValid)
+        assertEquals(com.example.domain.ads.AdIdValidationStatus.WRONG_SEPARATOR_USE_TILDE, swappedApp.status)
+
+        val validBanner = com.example.domain.ads.AdMobValidator.validateUnitId("ca-app-pub-5508872831954152/6177787619")
+        assertTrue(validBanner.isValid)
+        val swappedUnit = com.example.domain.ads.AdMobValidator.validateUnitId("ca-app-pub-5508872831954152~6177787619")
+        assertTrue(!swappedUnit.isValid)
+        assertEquals(com.example.domain.ads.AdIdValidationStatus.WRONG_SEPARATOR_USE_SLASH, swappedUnit.status)
+
+        // Surface exclusion rules: never in Editor, PDF reader, or Biometric Lock
+        assertTrue(!com.example.domain.ads.AdsManager.canShowAnyAdOnSurface("editor", hasOpenPdf = false, isLocked = false))
+        assertTrue(!com.example.domain.ads.AdsManager.canShowAnyAdOnSurface("home", hasOpenPdf = true, isLocked = false))
+        assertTrue(!com.example.domain.ads.AdsManager.canShowAnyAdOnSurface("export", hasOpenPdf = false, isLocked = true))
+        assertTrue(com.example.domain.ads.AdsManager.canShowAnyAdOnSurface("home", hasOpenPdf = false, isLocked = false))
+
+        // Interstitial frequency & cooldown rules
+        val cfg = com.example.domain.ads.GlobalMonetizationConfig(
+            adsEnabled = true,
+            admobEnabled = true,
+            interstitialEnabled = true,
+            useTestAds = true,
+            interstitialCooldownSec = 120,
+            interstitialActionThreshold = 3,
+        )
+        assertTrue(
+            !com.example.domain.ads.AdsManager.shouldTriggerInterstitial(
+                config = cfg,
+                route = "home",
+                hasOpenPdf = false,
+                isLocked = false,
+                nowMs = 200_000L,
+                lastShownMs = 0L,
+                actionCount = 2,
+            ),
+        )
+        assertTrue(
+            !com.example.domain.ads.AdsManager.shouldTriggerInterstitial(
+                config = cfg,
+                route = "home",
+                hasOpenPdf = false,
+                isLocked = false,
+                nowMs = 150_000L,
+                lastShownMs = 100_000L,
+                actionCount = 5,
+            ),
+        )
+        assertTrue(
+            com.example.domain.ads.AdsManager.shouldTriggerInterstitial(
+                config = cfg,
+                route = "export",
+                hasOpenPdf = false,
+                isLocked = false,
+                nowMs = 250_000L,
+                lastShownMs = 100_000L,
+                actionCount = 3,
+            ),
+        )
+
+        // WebAdHtmlInjector round-trip
+        val baseHtml = "<!DOCTYPE html><html><head><title>App</title></head><body><h1>Hi</h1></body></html>"
+        val injected = com.example.domain.ads.WebAdHtmlInjector.injectIntoHtml(
+            baseHtml,
+            com.example.domain.ads.WebAdProvider.ADSENSE,
+            "<script async src=\"https://example.com/ad.js\"></script>",
+        )
+        assertTrue(injected.contains("WEBFORGE_WEB_AD_START"))
+        assertTrue(injected.contains("https://example.com/ad.js"))
+        val cleaned = com.example.domain.ads.WebAdHtmlInjector.removeInjectedWebAd(injected)
+        assertTrue(!cleaned.contains("WEBFORGE_WEB_AD_START"))
+        assertTrue(cleaned.contains("<h1>Hi</h1>"))
+    }
+
+    @Test
+    fun `softDelete restore rename purge settingsPersistence and proToolkit work endToEnd`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.local.WebForgeDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        try {
+            val repo = com.example.data.repository.ProjectRepository(db.projectDao(), context)
+            val id = repo.saveProject(
+                id = 0L,
+                name = "Original Name",
+                htmlContent = "<!DOCTYPE html><html><body><p>Hello</p></body></html>",
+                assets = emptyList(),
+                config = AppExportConfig(appName = "Original Name"),
+                publishedUrl = null,
+                lastProvider = null,
+                isFavorite = false,
+            )
+            repo.renameProject(id, "Renamed Site")
+            assertEquals("Renamed Site", repo.allProjects.first().first { it.id == id }.name)
+
+            repo.softDeleteProject(id)
+            assertTrue(repo.allProjects.first().none { it.id == id })
+            assertTrue(repo.trashedProjects.first().any { it.id == id && it.isDeleted })
+
+            repo.restoreProject(id)
+            assertTrue(repo.allProjects.first().any { it.id == id && !it.isDeleted })
+            assertTrue(repo.trashedProjects.first().none { it.id == id })
+
+            repo.softDeleteProject(id)
+            repo.emptyTrash()
+            assertTrue(repo.trashedProjects.first().isEmpty())
+            assertTrue(repo.allProjects.first().isEmpty())
+        } finally {
+            db.close()
+        }
+
+        val settingsRepo = com.example.data.local.SettingsRepository(context)
+        settingsRepo.setMonetizationConfig(
+            com.example.domain.ads.GlobalMonetizationConfig(
+                adsEnabled = true,
+                admobAppId = "ca-app-pub-5508872831954152~7762330000",
+                admobBannerId = "ca-app-pub-5508872831954152/6177787619",
+                useTestAds = false,
+                interstitialCooldownSec = 180,
+                interstitialActionThreshold = 4,
+            ),
+        )
+        settingsRepo.setBuildDefaults("com.custom.studio", "rtl")
+        settingsRepo.setEnabledPlugins(setOf("smooth_scroll", "back_to_top"))
+
+        val loaded = settingsRepo.settingsFlow.first()
+        assertTrue(loaded.monetization.adsEnabled)
+        assertEquals("ca-app-pub-5508872831954152/6177787619", loaded.monetization.admobBannerId)
+        assertEquals(180, loaded.monetization.interstitialCooldownSec)
+        assertEquals(4, loaded.monetization.interstitialActionThreshold)
+        assertEquals("com.custom.studio", loaded.defaultPackagePrefix)
+        assertEquals("rtl", loaded.defaultSiteDir)
+        assertTrue("smooth_scroll" in loaded.enabledPlugins && "back_to_top" in loaded.enabledPlugins)
+
+        // JSON / XML linting + ProToolkit
+        val jsonIssues = com.example.domain.CodeLinterAndAudit.detectCodeIssues("{\"broken\": }", "config.json")
+        assertTrue(jsonIssues.any { it.severity == "ERROR" })
+        val xmlIssues = com.example.domain.CodeLinterAndAudit.detectCodeIssues("<root><child></root>", "layout.xml")
+        assertTrue(xmlIssues.any { it.severity == "ERROR" })
+
+        val htmlWithPlugins = com.example.domain.ProToolkit.applyPluginsToHtml(
+            "<!DOCTYPE html><html><head></head><body><h1>Pro</h1></body></html>",
+            setOf("smooth_scroll", "back_to_top", "reading_progress"),
+            isRtl = true,
+        )
+        assertTrue(htmlWithPlugins.contains("scroll-behavior: smooth"))
+        assertTrue(htmlWithPlugins.contains("wf-top-btn"))
+
+        val fontCss = com.example.domain.ProToolkit.generateFontFaceCss(
+            listOf(com.example.data.model.ProjectAsset("fonts/CairoCustom.ttf", "font/ttf", sizeBytes = 1024)),
+        )
+        assertTrue(fontCss.contains("@font-face") && fontCss.contains("CairoCustom"))
+
+        // Exported Android Studio ZIP includes AdMob SDK when adsEnabled = true
+        val adZip = ZipArchiveManager.buildAndroidWebViewProjectZip(
+            context = context,
+            projectName = "AdApp",
+            html = "<!DOCTYPE html><html><body>Hi</body></html>",
+            assets = emptyList(),
+            config = AppExportConfig(
+                appName = "AdApp",
+                packageName = "com.test.adapp",
+                ads = com.example.data.model.AppAdsConfig(
+                    adsEnabled = true,
+                    admobEnabled = true,
+                    admobAppId = com.example.domain.ads.GoogleTestAdIds.APP_ID,
+                    admobBannerId = com.example.domain.ads.GoogleTestAdIds.BANNER,
+                    admobInterstitialId = com.example.domain.ads.GoogleTestAdIds.INTERSTITIAL,
+                    bannerEnabled = true,
+                    interstitialEnabled = true,
+                ),
+            ),
+        )
+        val zipEntries = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(adZip)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory && (entry.name.endsWith(".kts") || entry.name.endsWith(".xml") || entry.name.endsWith(".kt"))) {
+                    zipEntries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        assertTrue(zipEntries["app/build.gradle.kts"]?.contains("play-services-ads") == true)
+        assertTrue(zipEntries["app/src/main/AndroidManifest.xml"]?.contains("APPLICATION_ID") == true)
+        val mainKt = zipEntries.entries.firstOrNull { it.key.endsWith("MainActivity.kt") }?.value.orEmpty()
+        assertTrue(mainKt.contains("AdView") && mainKt.contains("InterstitialAd"))
     }
 }
