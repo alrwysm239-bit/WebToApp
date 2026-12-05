@@ -28,12 +28,14 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
@@ -60,6 +62,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AppExportConfig
 import com.example.data.model.HostingProvider
+import com.example.data.model.formatByteSize
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import com.example.data.model.formatByteSize
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.domain.ExportReadinessReport
 import com.example.domain.ReadinessFixType
 import com.example.domain.ReadinessStatus
@@ -133,6 +143,7 @@ fun ExportScreen(
     onSaveAdsToGlobal: () -> Unit = {},
     onExplainBuildError: (String) -> Unit = {},
     onClearBuildError: () -> Unit = {},
+    onOpenGeneratedAppSettings: () -> Unit = {},
     onOpenUrl: (String) -> Unit,
     onCopiedFeedback: () -> Unit,
     modifier: Modifier = Modifier,
@@ -260,6 +271,112 @@ fun ExportScreen(
                 },
                 onFixAll = onFixAllReadiness,
             )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            val isRtlExport = state.settings.language.isRtl
+            ExportOptionCard(
+                title = if (isRtlExport) "إعدادات التطبيق المُولّد (البصمة • PDF)" else "Generated App Settings (Biometric • PDF)",
+                subtitle = if (isRtlExport) {
+                    "قفل البصمة داخل التطبيق • قارئ WebOffice PDF • سجل الإصدارات (${state.appConfig.buildHistory.size})"
+                } else {
+                    "App Biometric Lock • WebOffice PDF Reader • Build History (${state.appConfig.buildHistory.size})"
+                },
+                badgeColor = WebForgeSoftViolet,
+                icon = Icons.Rounded.Tune,
+                testTag = "export_generated_settings_btn",
+                onClick = onOpenGeneratedAppSettings,
+                trailing = { Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            )
+
+            var showBuildHistory by remember { mutableStateOf(false) }
+            if (state.appConfig.buildHistory.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    onClick = { showBuildHistory = !showBuildHistory },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("export_build_history_card"),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.History, null, tint = ext.accent, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = if (isRtlExport) "سجل البناء والإصدارات (${state.appConfig.buildHistory.size})" else "Build History (${state.appConfig.buildHistory.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showBuildHistory) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        AnimatedVisibility(visible = showBuildHistory) {
+                            val fmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()) }
+                            Column(
+                                modifier = Modifier.padding(top = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                state.appConfig.buildHistory.reversed().take(10).forEach { rec ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${rec.format} • v${rec.versionName} (${rec.versionCode})",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    text = "${fmt.format(Date(rec.timestamp))} • ${formatByteSize(rec.sizeBytes)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                if (!rec.errorMessage.isNullOrBlank()) {
+                                                    Text(
+                                                        text = rec.errorMessage,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (rec.success) ext.success.copy(alpha = 0.16f) else MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                                            ) {
+                                                Text(
+                                                    text = if (rec.success) (if (isRtlExport) "ناجح" else "OK") else (if (isRtlExport) "فشل" else "ERR"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (rec.success) ext.success else MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 

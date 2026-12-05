@@ -36,9 +36,12 @@ object BinaryAndroidManifestEncoder {
     private const val ATTR_ICON = 0x01010002
     private const val ATTR_NAME = 0x01010003
     private const val ATTR_EXPORTED = 0x01010010
+    private const val ATTR_AUTHORITIES = 0x01010018
+    private const val ATTR_GRANT_URI_PERMISSIONS = 0x0101001b
     private const val ATTR_SCREEN_ORIENTATION = 0x0101001e
     private const val ATTR_CONFIG_CHANGES = 0x0101001f
     private const val ATTR_MIME_TYPE = 0x01010026
+    private const val ATTR_SCHEME = 0x01010027
     private const val ATTR_MIN_SDK = 0x0101020c
     private const val ATTR_VERSION_CODE = 0x0101021b
     private const val ATTR_VERSION_NAME = 0x0101021c
@@ -74,6 +77,7 @@ object BinaryAndroidManifestEncoder {
         minSdk: Int = 24,
         targetSdk: Int = 34,
         shareTargetEnabled: Boolean = false,
+        deepLinkScheme: String = "",
     ): ByteArray {
         val attrResMap = listOf(
             "theme" to ATTR_THEME,
@@ -81,9 +85,12 @@ object BinaryAndroidManifestEncoder {
             "icon" to ATTR_ICON,
             "name" to ATTR_NAME,
             "exported" to ATTR_EXPORTED,
+            "authorities" to ATTR_AUTHORITIES,
+            "grantUriPermissions" to ATTR_GRANT_URI_PERMISSIONS,
             "screenOrientation" to ATTR_SCREEN_ORIENTATION,
             "configChanges" to ATTR_CONFIG_CHANGES,
             "mimeType" to ATTR_MIME_TYPE,
+            "scheme" to ATTR_SCHEME,
             "minSdkVersion" to ATTR_MIN_SDK,
             "versionCode" to ATTR_VERSION_CODE,
             "versionName" to ATTR_VERSION_NAME,
@@ -108,6 +115,17 @@ object BinaryAndroidManifestEncoder {
         val fullPerms = (permissions + listOf("INTERNET", "WRITE_EXTERNAL_STORAGE")).distinct().map { p ->
             if (p.startsWith("android.permission.")) p else "android.permission.$p"
         }
+        val cleanDeepLinkScheme = deepLinkScheme.trim().lowercase()
+            .replace(Regex("[^a-z0-9+.-]"), "")
+            .takeIf { it.isNotEmpty() && it.first().isLetter() }
+        val wpsPackages = listOf(
+            "cn.wps.moffice_eng",
+            "cn.wps.moffice_i18n",
+            "cn.wps.moffice",
+            "com.kingsoft.moffice_eng",
+        )
+        val providerAuthority = "$packageName.shellfileprovider"
+        val providerClass = "com.webforge.shell.ShellFileProvider"
 
         val nsPrefix = intern("android")
         val nsUri = intern(ANDROID_NS)
@@ -118,19 +136,33 @@ object BinaryAndroidManifestEncoder {
         intern("uses-sdk")
         intern("uses-permission")
         fullPerms.forEach { intern(it) }
+        intern("queries")
+        intern("package")
+        wpsPackages.forEach { intern(it) }
+        intern("intent")
+        intern("action")
+        intern("android.intent.action.VIEW")
+        intern("data")
+        intern("application/pdf")
         intern("application")
+        intern("provider")
+        intern(providerClass)
+        intern(providerAuthority)
         intern("activity")
         intern("com.webforge.shell.MainActivity")
         intern("intent-filter")
-        intern("action")
         intern("android.intent.action.MAIN")
         intern("category")
         intern("android.intent.category.LAUNCHER")
         if (shareTargetEnabled) {
             intern("android.intent.action.SEND")
             intern("android.intent.category.DEFAULT")
-            intern("data")
             intern("text/plain")
+        }
+        if (cleanDeepLinkScheme != null) {
+            intern("android.intent.category.DEFAULT")
+            intern("android.intent.category.BROWSABLE")
+            intern(cleanDeepLinkScheme)
         }
 
         val stringPoolBytes = encodeUtf16StringPool(strings)
@@ -186,6 +218,38 @@ object BinaryAndroidManifestEncoder {
             writeEndTag(body, null, "uses-permission", ::intern)
         }
 
+        // <queries> for WPS Office & PDF viewers (Android 11+ package visibility)
+        writeStartTag(body, null, "queries", emptyList(), ::intern)
+        wpsPackages.forEach { wpsPkg ->
+            writeStartTag(
+                body,
+                ns = null,
+                name = "package",
+                attrs = listOf(AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern(wpsPkg), wpsPkg)),
+                intern = ::intern,
+            )
+            writeEndTag(body, null, "package", ::intern)
+        }
+        writeStartTag(body, null, "intent", emptyList(), ::intern)
+        writeStartTag(
+            body,
+            ns = null,
+            name = "action",
+            attrs = listOf(AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern("android.intent.action.VIEW"), "android.intent.action.VIEW")),
+            intern = ::intern,
+        )
+        writeEndTag(body, null, "action", ::intern)
+        writeStartTag(
+            body,
+            ns = null,
+            name = "data",
+            attrs = listOf(AxmlAttr(ANDROID_NS, "mimeType", ATTR_MIME_TYPE, TYPE_STRING, intern("application/pdf"), "application/pdf")),
+            intern = ::intern,
+        )
+        writeEndTag(body, null, "data", ::intern)
+        writeEndTag(body, null, "intent", ::intern)
+        writeEndTag(body, null, "queries", ::intern)
+
         // <application ...>
         writeStartTag(
             body,
@@ -202,6 +266,21 @@ object BinaryAndroidManifestEncoder {
             ),
             intern = ::intern,
         )
+
+        // <provider android:name="com.webforge.shell.ShellFileProvider" .../>
+        writeStartTag(
+            body,
+            ns = null,
+            name = "provider",
+            attrs = listOf(
+                AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern(providerClass), providerClass),
+                AxmlAttr(ANDROID_NS, "exported", ATTR_EXPORTED, TYPE_INT_BOOLEAN, 0),
+                AxmlAttr(ANDROID_NS, "authorities", ATTR_AUTHORITIES, TYPE_STRING, intern(providerAuthority), providerAuthority),
+                AxmlAttr(ANDROID_NS, "grantUriPermissions", ATTR_GRANT_URI_PERMISSIONS, TYPE_INT_BOOLEAN, -1),
+            ),
+            intern = ::intern,
+        )
+        writeEndTag(body, null, "provider", ::intern)
 
         // <activity android:name="com.webforge.shell.MainActivity" ...>
         writeStartTag(
@@ -268,6 +347,51 @@ object BinaryAndroidManifestEncoder {
                 name = "data",
                 attrs = listOf(
                     AxmlAttr(ANDROID_NS, "mimeType", ATTR_MIME_TYPE, TYPE_STRING, intern("text/plain"), "text/plain"),
+                ),
+                intern = ::intern,
+            )
+            writeEndTag(body, null, "data", ::intern)
+            writeEndTag(body, null, "intent-filter", ::intern)
+        }
+
+        if (cleanDeepLinkScheme != null) {
+            writeStartTag(body, null, "intent-filter", emptyList(), ::intern)
+            writeStartTag(
+                body,
+                ns = null,
+                name = "action",
+                attrs = listOf(
+                    AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern("android.intent.action.VIEW"), "android.intent.action.VIEW"),
+                ),
+                intern = ::intern,
+            )
+            writeEndTag(body, null, "action", ::intern)
+            writeStartTag(
+                body,
+                ns = null,
+                name = "category",
+                attrs = listOf(
+                    AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern("android.intent.category.DEFAULT"), "android.intent.category.DEFAULT"),
+                ),
+                intern = ::intern,
+            )
+            writeEndTag(body, null, "category", ::intern)
+            writeStartTag(
+                body,
+                ns = null,
+                name = "category",
+                attrs = listOf(
+                    AxmlAttr(ANDROID_NS, "name", ATTR_NAME, TYPE_STRING, intern("android.intent.category.BROWSABLE"), "android.intent.category.BROWSABLE"),
+                ),
+                intern = ::intern,
+            )
+            writeEndTag(body, null, "category", ::intern)
+            writeStartTag(
+                body,
+                ns = null,
+                name = "data",
+                attrs = listOf(
+                    AxmlAttr(ANDROID_NS, "scheme", ATTR_SCHEME, TYPE_STRING, intern(cleanDeepLinkScheme), cleanDeepLinkScheme),
                 ),
                 intern = ::intern,
             )

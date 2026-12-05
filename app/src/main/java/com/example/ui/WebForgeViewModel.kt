@@ -37,6 +37,7 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.AppSourceMode
 import com.example.data.model.AttachedDocumentPayload
 import com.example.data.model.AuditReport
+import com.example.data.model.BuildVersionRecord
 import com.example.data.model.CodeIssue
 import com.example.data.model.ConsoleEntry
 import com.example.data.model.DeployState
@@ -51,6 +52,8 @@ import com.example.data.model.PendingVisionAttachment
 import com.example.data.model.ProjectAsset
 import com.example.data.model.ProjectSnapshot
 import com.example.data.model.ProjectSummary
+import com.example.data.model.ProjectType
+import com.example.data.model.RecentPdfItem
 import com.example.data.model.SubdomainCheckResult
 import com.example.data.model.TemplateItem
 import com.example.data.model.ThemeMode
@@ -77,8 +80,14 @@ import com.example.domain.ads.WebAdHtmlInjector
 import com.example.domain.ads.WebAdProvider
 import com.example.domain.apk.CustomKeystoreManager
 import com.example.domain.apk.OnDeviceApkBuilder
+import com.example.domain.converter.ApkConversionMode
+import com.example.domain.converter.ApkInspectionResult
+import com.example.domain.converter.ApkToHtmlEngine
+import com.example.domain.converter.AppLinkConverter
+import com.example.domain.converter.AppLinkMetadata
 import com.example.domain.pdf.ExternalPdfOpener
 import com.example.domain.pdf.PdfTextExtractor
+import com.example.domain.pdf.WebOfficePdfConverter
 import com.example.domain.security.PinSecurityHelper
 import com.example.ui.components.ActivePdfDocument
 import com.example.ui.i18n.stringsFor
@@ -111,6 +120,39 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+
+data class GeneratedAppSettingsTarget(
+    val projectId: Long,
+    val projectName: String,
+    val appConfig: AppExportConfig,
+    val assets: List<ProjectAsset>,
+    val htmlContent: String,
+)
+
+data class ConversionJobState(
+    val isRunning: Boolean = false,
+    val stageLabel: String = "",
+    val progress: Float = 0f,
+    val error: String? = null,
+    val lastSummary: String? = null,
+)
+
+data class ApkToHtmlUiState(
+    val result: ApkInspectionResult? = null,
+    val selectedMode: ApkConversionMode = ApkConversionMode.UI_RECREATION,
+    val screenshotAttachment: PendingVisionAttachment? = null,
+    val notes: String = "",
+    val isWorking: Boolean = false,
+    val error: String? = null,
+)
+
+data class AppLinkUiState(
+    val urlInput: String = "",
+    val metadata: AppLinkMetadata? = null,
+    val previewHtml: String? = null,
+    val isWorking: Boolean = false,
+    val error: String? = null,
+)
 
 data class WebForgeUiState(
     val activeProjectId: Long = 0L,
@@ -155,6 +197,10 @@ data class WebForgeUiState(
     val buildStatusMessage: String? = null,
     val lastBuildError: String? = null,
     val isExplainingBuildError: Boolean = false,
+    val generatedAppSettingsTarget: GeneratedAppSettingsTarget? = null,
+    val conversionJob: ConversionJobState = ConversionJobState(),
+    val apkToHtml: ApkToHtmlUiState = ApkToHtmlUiState(),
+    val appLinkState: AppLinkUiState = AppLinkUiState(),
 ) {
     fun readinessReport(): ExportReadinessReport = ExportReadinessChecker.evaluate(
         projectName = projectName,
@@ -220,6 +266,12 @@ data class WebForgeUiState(
 
 sealed interface UiEvent {
     data class ShowMessage(val text: String) : UiEvent
+    data class ShowUndoDelete(
+        val projectId: Long = 0L,
+        val projectIds: Set<Long> = emptySet(),
+        val text: String,
+        val actionLabel: String,
+    ) : UiEvent
     data class ShareFile(val file: File, val mimeType: String, val chooserTitle: String) : UiEvent
     data class SaveBytesToSaf(val suggestedName: String, val mimeType: String, val bytes: ByteArray) : UiEvent
 }
@@ -291,6 +343,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     private var activeStreamingText: String = ""
     private var autoSaveJob: Job? = null
     private var thumbnailJob: Job? = null
+    private val lastThumbnailHashByProjectId = mutableMapOf<Long, Int>()
     private var lintJob: Job? = null
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private var projectEpoch: Long = 0L
@@ -1628,8 +1681,12 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 bytes
             }.onSuccess { bytes ->
                 val fileName = "${HtmlToolkit.slugify(st.projectName)}${if (includePwa) "-pwa" else "-website"}.zip"
+                val fmt = if (includePwa) "PWA ZIP" else "Website ZIP"
+                recordProjectBuildOutcome(fmt, st.appConfig.versionName, st.appConfig.versionCode, bytes.size, true)
                 dispatchExport(fileName, "application/zip", bytes, saveViaSaf)
             }.onFailure { err ->
+                val fmt = if (includePwa) "PWA ZIP" else "Website ZIP"
+                recordProjectBuildOutcome(fmt, st.appConfig.versionName, st.appConfig.versionCode, 0, false, err.localizedMessage)
                 emitMessage(err.localizedMessage ?: "Website export failed")
             }
         }
@@ -1654,8 +1711,10 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 outBytes
             }.onSuccess { bytes ->
                 val fileName = "${HtmlToolkit.slugify(st.projectName)}-standalone.html"
+                recordProjectBuildOutcome("Single HTML", st.appConfig.versionName, st.appConfig.versionCode, bytes.size, true)
                 dispatchExport(fileName, "text/html", bytes, saveViaSaf)
             }.onFailure { err ->
+                recordProjectBuildOutcome("Single HTML", st.appConfig.versionName, st.appConfig.versionCode, 0, false, err.localizedMessage)
                 emitMessage(err.localizedMessage ?: "HTML export failed")
             }
         }
@@ -1716,6 +1775,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                         lastBuildError = null,
                     )
                 }
+                recordProjectBuildOutcome("APK", st.appConfig.versionName, st.appConfig.versionCode, apkBytes.size, true)
                 val safeFile = HtmlToolkit.safeFileName(st.appConfig.appName.ifBlank { st.projectName })
                 dispatchExport("$safeFile.apk", "application/vnd.android.package-archive", apkBytes, saveViaSaf)
                 emitMessage(strings().apkBuiltSuccessMsg)
@@ -1728,6 +1788,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                         lastBuildError = msg,
                     )
                 }
+                recordProjectBuildOutcome("APK", st.appConfig.versionName, st.appConfig.versionCode, 0, false, msg)
                 emitMessage(msg)
             }
         }
@@ -1784,8 +1845,10 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 bytes
             }.onSuccess { bytes ->
                 val fileName = "${HtmlToolkit.slugify(st.appConfig.appName)}-android-capacitor.zip"
+                recordProjectBuildOutcome("Android ZIP", st.appConfig.versionName, st.appConfig.versionCode, bytes.size, true)
                 dispatchExport(fileName, "application/zip", bytes, saveViaSaf)
             }.onFailure { err ->
+                recordProjectBuildOutcome("Android ZIP", st.appConfig.versionName, st.appConfig.versionCode, 0, false, err.localizedMessage)
                 emitMessage(err.localizedMessage ?: "Android project export failed")
             }
         }
@@ -1820,9 +1883,11 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 bytes
             }.onSuccess { bytes ->
                 val safeFile = HtmlToolkit.safeFileName(st.appConfig.appName.ifBlank { st.projectName })
+                recordProjectBuildOutcome("iOS IPA", st.appConfig.versionName, st.appConfig.versionCode, bytes.size, true)
                 dispatchExport("$safeFile.ipa", "application/octet-stream", bytes, saveViaSaf)
                 emitMessage(strings().exportedSuccess)
             }.onFailure { err ->
+                recordProjectBuildOutcome("iOS IPA", st.appConfig.versionName, st.appConfig.versionCode, 0, false, err.localizedMessage)
                 emitMessage(err.localizedMessage ?: "IPA build failed")
             }
         }
@@ -3492,8 +3557,16 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                         projectRepo.saveSnapshot(savedId, snapshotLabel, st.htmlContent, st.assets)
                     }
                 }
-                if (renderThumbnail && st.effectiveEntryHtml.isNotBlank()) {
-                    scheduleThumbnailRender(savedId, st.effectiveEntryHtml)
+                val entryHtml = st.effectiveEntryHtml
+                val entryHash = entryHtml.hashCode()
+                val shouldRenderThumb = entryHtml.isNotBlank() && (
+                    renderThumbnail ||
+                        lastThumbnailHashByProjectId[savedId] != entryHash ||
+                        ProjectThumbnailGenerator.existingThumbnailPath(context, savedId) == null
+                    )
+                if (shouldRenderThumb) {
+                    lastThumbnailHashByProjectId[savedId] = entryHash
+                    scheduleThumbnailRender(savedId, entryHtml)
                 }
             }
             savedId
@@ -3636,8 +3709,38 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update { it.copy(activeProjectId = 0L, pendingExportConfirmation = null, isProjectDirty = false) }
                 settingsRepo.setLastProjectId(0L)
             }
-            val isAr = _uiState.value.settings.language.isRtl
-            emitMessage(if (isAr) "تم نقل المشروع إلى سلة المحذوفات ✓" else "Moved project to Trash ✓")
+            val s = stringsFor(context, _uiState.value.settings.language)
+            _events.emit(
+                UiEvent.ShowUndoDelete(
+                    projectId = projectId,
+                    text = s.projectMovedToTrash,
+                    actionLabel = s.undoAction,
+                ),
+            )
+        }
+    }
+
+    fun softDeleteProjects(projectIds: Set<Long>) {
+        if (projectIds.isEmpty()) return
+        viewModelScope.launch {
+            val deletingActive = _uiState.value.activeProjectId in projectIds
+            if (deletingActive) {
+                projectEpoch++
+                autoSaveJob?.cancel()
+            }
+            projectRepo.softDeleteProjects(projectIds)
+            if (deletingActive) {
+                _uiState.update { it.copy(activeProjectId = 0L, pendingExportConfirmation = null, isProjectDirty = false) }
+                settingsRepo.setLastProjectId(0L)
+            }
+            val s = stringsFor(context, _uiState.value.settings.language)
+            _events.emit(
+                UiEvent.ShowUndoDelete(
+                    projectIds = projectIds,
+                    text = "${projectIds.size} ${s.projectMovedToTrash}",
+                    actionLabel = s.undoAction,
+                ),
+            )
         }
     }
 
@@ -3646,6 +3749,15 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             projectRepo.restoreProject(projectId)
             val isAr = _uiState.value.settings.language.isRtl
             emitMessage(if (isAr) "تمت استعادة المشروع بنجاح ✓" else "Project restored ✓")
+        }
+    }
+
+    fun restoreTrashedProjects(projectIds: Set<Long>) {
+        if (projectIds.isEmpty()) return
+        viewModelScope.launch {
+            projectRepo.restoreProjects(projectIds)
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تمت استعادة المشاريع المحددة ✓" else "Selected projects restored ✓")
         }
     }
 
@@ -3918,6 +4030,23 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun exportSelectedProjectsZip(projectIds: Set<Long>, saveViaSaf: Boolean = false) {
+        if (projectIds.isEmpty()) return
+        if (projectIds.size == 1) {
+            shareSingleProjectZip(projectIds.first(), saveViaSaf = saveViaSaf)
+            return
+        }
+        viewModelScope.launch {
+            flushProjectToRoom(null, renderThumbnail = false)
+            val zipBytes = withContext(Dispatchers.IO) { projectRepo.exportSelectedProjectsZipBytes(projectIds) }
+            if (zipBytes == null) {
+                emitMessage("No projects selected")
+                return@launch
+            }
+            dispatchExport("webforge-selected-${projectIds.size}.zip", "application/zip", zipBytes, saveViaSaf)
+        }
+    }
+
     fun copySingleProjectShareLink(projectId: Long, onLinkReady: (String) -> Unit) {
         viewModelScope.launch {
             flushProjectToRoom(null, renderThumbnail = false)
@@ -4018,6 +4147,17 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun dispatchPdfOpen(doc: ActivePdfDocument, forceOpenWithSheet: Boolean) {
+        viewModelScope.launch {
+            val uriValue = doc.assetPath ?: doc.cacheFile.absolutePath
+            settingsRepo.recordRecentPdf(
+                RecentPdfItem(
+                    uriString = uriValue,
+                    fileName = doc.fileName.substringAfterLast('/'),
+                    sizeBytes = doc.sizeBytes,
+                    lastOpenedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
         if (forceOpenWithSheet) {
             _uiState.update { it.copy(openWithPdfDocument = doc) }
             return
@@ -4030,6 +4170,127 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             suppressNextBackgroundLockFlag = false
         }
         _uiState.update { it.copy(activePdfDocument = doc) }
+    }
+
+    fun openRecentPdf(item: RecentPdfItem) {
+        val raw = item.uriString.trim()
+        if (raw.isEmpty()) return
+        val existingAsset = _uiState.value.assets.firstOrNull {
+            it.path.equals(raw, ignoreCase = true)
+        }
+        if (existingAsset != null) {
+            openPdfAsset(existingAsset.path)
+            return
+        }
+        val localFile = File(raw)
+        if (localFile.exists() && localFile.isFile) {
+            viewModelScope.launch {
+                val doc = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = localFile.readBytes()
+                        ActivePdfDocument(
+                            fileName = item.fileName.ifBlank { localFile.name },
+                            assetPath = null,
+                            pdfKey = PdfTextExtractor.computePdfKey(item.fileName, bytes),
+                            cacheFile = localFile,
+                            sizeBytes = bytes.size,
+                        )
+                    }.getOrNull()
+                }
+                if (doc != null) {
+                    dispatchPdfOpen(doc, forceOpenWithSheet = false)
+                } else {
+                    emitMessage(if (_uiState.value.settings.language.isRtl) "تعذر قراءة ملف PDF" else "Unable to read PDF file")
+                }
+            }
+            return
+        }
+        if (raw.startsWith("content://") || raw.startsWith("file://")) {
+            openExternalPdfUri(Uri.parse(raw))
+            return
+        }
+        emitMessage(
+            if (_uiState.value.settings.language.isRtl) "انتهت صلاحية رابط الملف أو نُقل من مكانه"
+            else "PDF file is no longer available",
+        )
+    }
+
+    fun clearRecentPdfs() {
+        viewModelScope.launch {
+            settingsRepo.clearRecentPdfs()
+        }
+    }
+
+    fun embedPdfAssetIntoProject(assetPath: String) {
+        val asset = _uiState.value.assets.firstOrNull { it.path.equals(assetPath, ignoreCase = true) } ?: return
+        insertPdfEmbedIntoHtml(asset.path)
+    }
+
+    fun embedActivePdfIntoProject(doc: ActivePdfDocument) {
+        val existingPath = doc.assetPath
+        if (!existingPath.isNullOrBlank() &&
+            _uiState.value.assets.any { it.path.equals(existingPath, ignoreCase = true) }
+        ) {
+            insertPdfEmbedIntoHtml(existingPath)
+            return
+        }
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching { doc.cacheFile.readBytes() }.getOrNull()
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                emitMessage(if (_uiState.value.settings.language.isRtl) "تعذر قراءة ملف PDF" else "Unable to read PDF file")
+                return@launch
+            }
+            val cleanName = doc.fileName.substringAfterLast('/')
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .let { if (it.endsWith(".pdf", true)) it else "$it.pdf" }
+            val targetPath = "docs/$cleanName"
+            val newAsset = ProjectAsset(
+                path = targetPath,
+                mimeType = "application/pdf",
+                base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                sizeBytes = bytes.size,
+            )
+            _uiState.update { cur ->
+                val filtered = cur.assets.filterNot { it.path.equals(targetPath, ignoreCase = true) }
+                cur.copy(assets = filtered + newAsset)
+            }
+            insertPdfEmbedIntoHtml(targetPath)
+        }
+    }
+
+    private fun insertPdfEmbedIntoHtml(assetPath: String) {
+        val cleanPath = assetPath.trimStart('/')
+        val displayTitle = HtmlToolkit.escapeHtml(cleanPath.substringAfterLast('/'))
+        val escapedPath = HtmlToolkit.escapeHtml(cleanPath)
+        val isAr = _uiState.value.settings.language.isRtl
+        val openLabel = if (isAr) "📄 فتح ملف PDF" else "📄 Open PDF"
+        val downloadLabel = if (isAr) "تنزيل PDF" else "Download PDF"
+        val embedSection = """
+            <section class="wf-pdf-embed" style="margin:16px auto;padding:16px;border-radius:16px;border:1px solid rgba(124,92,255,0.35);background:rgba(15,23,42,0.08);max-width:720px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+                <strong>$displayTitle</strong>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <a href="$escapedPath" onclick="if(window.WebForgeNative&&WebForgeNative.openPdf){WebForgeNative.openPdf('$escapedPath');return false;}" style="padding:8px 14px;border-radius:10px;background:#5B3DF5;color:#fff;text-decoration:none;font-weight:700;">$openLabel</a>
+                  <a href="$escapedPath" download="$displayTitle" style="padding:8px 14px;border-radius:10px;border:1px solid #5B3DF5;color:#5B3DF5;text-decoration:none;font-weight:600;">$downloadLabel</a>
+                </div>
+              </div>
+              <object data="$escapedPath" type="application/pdf" width="100%" height="420" style="border-radius:12px;border:1px solid rgba(148,163,184,0.35);">
+                <iframe src="$escapedPath" width="100%" height="420" style="border:0;border-radius:12px;"></iframe>
+              </object>
+            </section>
+        """.trimIndent()
+        val curHtml = _uiState.value.htmlContent
+        val nextHtml = if (curHtml.contains("</body>", ignoreCase = true)) {
+            Regex("</body>", RegexOption.IGNORE_CASE).replaceFirst(curHtml, "$embedSection\n</body>")
+        } else {
+            "$curHtml\n$embedSection"
+        }
+        updateCode(nextHtml, recordUndo = true)
+        _uiState.update { it.copy(previewRevision = it.previewRevision + 1) }
+        scheduleAutoSave()
+        emitMessage(strings().pdfEmbeddedMsg)
     }
 
     fun openPdfInInternalReader(doc: ActivePdfDocument) {
@@ -4278,6 +4539,1510 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
             createBlankNewProject()
             emitMessage(strings().savedSuccess)
         }
+    }
+
+    // Per-Project Build History Persistence
+    private fun recordProjectBuildOutcome(
+        format: String,
+        versionName: String,
+        versionCode: Int,
+        sizeBytes: Int,
+        success: Boolean,
+        errorMessage: String? = null,
+    ) {
+        val now = System.currentTimeMillis()
+        val rec = BuildVersionRecord(
+            id = "${format.lowercase(Locale.US).replace(" ", "_")}_$now",
+            timestamp = now,
+            format = format,
+            versionName = versionName.ifBlank { "1.0.0" },
+            versionCode = versionCode.coerceAtLeast(1),
+            sizeBytes = sizeBytes,
+            success = success,
+            errorMessage = errorMessage,
+        )
+        _uiState.update { st ->
+            val nextHistory = (listOf(rec) + st.appConfig.buildHistory).take(25)
+            st.copy(appConfig = st.appConfig.copy(buildHistory = nextHistory))
+        }
+        viewModelScope.launch {
+            val pid = _uiState.value.activeProjectId.takeIf { it > 0L }
+                ?: flushProjectToRoom(null, renderThumbnail = false)
+            if (pid > 0L) {
+                withContext(Dispatchers.IO) {
+                    val cur = _uiState.value
+                    projectRepo.saveProject(
+                        id = pid,
+                        name = cur.projectName,
+                        htmlContent = cur.htmlContent,
+                        assets = cur.assets,
+                        config = cur.appConfig,
+                        publishedUrl = cur.publishedUrl,
+                        lastProvider = cur.lastProvider,
+                        isFavorite = cur.isFavorite,
+                    )
+                    projectRepo.recordBuildStatus(
+                        projectId = pid,
+                        status = if (success) "SUCCESS" else "FAILED",
+                        format = format,
+                        at = now,
+                    )
+                }
+            }
+        }
+    }
+
+    // Per-Project Generated App Settings & Web Office PDF Suite
+    fun openGeneratedAppSettings(projectId: Long = _uiState.value.activeProjectId) {
+        viewModelScope.launch {
+            val st = _uiState.value
+            val target = if (projectId <= 0L || projectId == st.activeProjectId) {
+                GeneratedAppSettingsTarget(
+                    projectId = st.activeProjectId,
+                    projectName = st.projectName,
+                    appConfig = st.appConfig,
+                    assets = st.assets,
+                    htmlContent = st.effectiveEntryHtml,
+                )
+            } else {
+                val loaded = withContext(Dispatchers.IO) { projectRepo.loadProject(projectId) }
+                if (loaded != null) {
+                    GeneratedAppSettingsTarget(
+                        projectId = loaded.id,
+                        projectName = loaded.name,
+                        appConfig = loaded.appConfig,
+                        assets = loaded.assets,
+                        htmlContent = loaded.htmlContent,
+                    )
+                } else null
+            }
+            if (target != null) {
+                _uiState.update { it.copy(generatedAppSettingsTarget = target) }
+            }
+        }
+    }
+
+    fun closeGeneratedAppSettings() {
+        _uiState.update { it.copy(generatedAppSettingsTarget = null) }
+    }
+
+    fun updateGeneratedAppConfig(updatedConfig: AppExportConfig) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val nextTarget = target.copy(appConfig = updatedConfig)
+        _uiState.update { cur ->
+            cur.copy(
+                generatedAppSettingsTarget = nextTarget,
+                appConfig = if (cur.activeProjectId == target.projectId) updatedConfig else cur.appConfig,
+                isProjectDirty = if (cur.activeProjectId == target.projectId) true else cur.isProjectDirty,
+            )
+        }
+        viewModelScope.launch {
+            if (target.projectId > 0L) {
+                withContext(Dispatchers.IO) {
+                    val loaded = projectRepo.loadProject(target.projectId)
+                    if (loaded != null) {
+                        projectRepo.saveProject(
+                            id = loaded.id,
+                            name = loaded.name,
+                            htmlContent = loaded.htmlContent,
+                            assets = target.assets,
+                            config = updatedConfig,
+                            publishedUrl = loaded.publishedUrl,
+                            lastProvider = loaded.lastProvider,
+                            isFavorite = loaded.isFavorite,
+                        )
+                    }
+                }
+            } else {
+                scheduleAutoSave()
+            }
+        }
+    }
+
+    fun convertGeneratedProjectHtmlToPdf(saveToAssets: Boolean) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                WebOfficePdfConverter.convertHtmlToPdf(
+                    title = target.appConfig.appName.ifBlank { target.projectName },
+                    html = target.htmlContent.ifBlank { _uiState.value.effectiveEntryHtml },
+                    isRtl = isAr,
+                )
+            }
+            handleGeneratedPdfResult(target, res.fileName, res.bytes, saveToAssets)
+        }
+    }
+
+    fun createCustomPdfForGeneratedProject(title: String, body: String, saveToAssets: Boolean) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                WebOfficePdfConverter.convertTextToPdf(
+                    title = title,
+                    bodyText = body,
+                    isRtl = isAr,
+                )
+            }
+            handleGeneratedPdfResult(target, res.fileName, res.bytes, saveToAssets)
+        }
+    }
+
+    fun importPdfIntoGeneratedProject(uri: Uri) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { ZipArchiveManager.readAssetFromUri(context, uri, "docs") }
+            }.onSuccess { asset ->
+                val nextAssets = target.assets.filterNot { it.path.equals(asset.path, true) } + asset
+                persistGeneratedProjectAssets(target, nextAssets)
+                emitMessage(
+                    if (isAr) "تمت إضافة ${asset.path} إلى المشروع ✓"
+                    else "Added ${asset.path} to project ✓",
+                )
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "PDF import failed")
+            }
+        }
+    }
+
+    fun openGeneratedProjectPdfAsset(asset: ProjectAsset) {
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@withContext null
+                val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                ActivePdfDocument(
+                    fileName = asset.path,
+                    assetPath = asset.path,
+                    pdfKey = PdfTextExtractor.computePdfKey(asset.path, bytes),
+                    cacheFile = cacheFile,
+                    sizeBytes = bytes.size,
+                )
+            } ?: return@launch
+            dispatchPdfOpen(doc, forceOpenWithSheet = false)
+        }
+    }
+
+    fun openPdfAssetInWebOffice(asset: ProjectAsset) {
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@withContext null
+                val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                ActivePdfDocument(
+                    fileName = asset.path,
+                    assetPath = asset.path,
+                    pdfKey = PdfTextExtractor.computePdfKey(asset.path, bytes),
+                    cacheFile = cacheFile,
+                    sizeBytes = bytes.size,
+                )
+            } ?: return@launch
+            val wpsPkg = ExternalPdfOpener.queryInstalledPdfApps(context)
+                .firstOrNull { it.packageName.contains("wps", true) || it.packageName.contains("moffice", true) }
+                ?.packageName
+            if (wpsPkg != null) {
+                val res = ExternalPdfOpener.openPdfExternal(context, doc.cacheFile, wpsPkg)
+                if (res.isFailure) {
+                    _uiState.update { it.copy(openWithPdfDocument = doc) }
+                }
+            } else {
+                val anyExternal = ExternalPdfOpener.openPdfExternal(
+                    context = context,
+                    pdfFile = doc.cacheFile,
+                    packageName = null,
+                    chooserTitle = if (isAr) "فتح عبر WPS Office / عارض PDF" else "Open in WPS Office / PDF Viewer",
+                )
+                if (anyExternal.isFailure) {
+                    _uiState.update { it.copy(activePdfDocument = doc) }
+                }
+            }
+        }
+    }
+
+    fun shareGeneratedProjectPdfAsset(asset: ProjectAsset) {
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@withContext null
+                val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                ActivePdfDocument(
+                    fileName = asset.path,
+                    assetPath = asset.path,
+                    pdfKey = PdfTextExtractor.computePdfKey(asset.path, bytes),
+                    cacheFile = cacheFile,
+                    sizeBytes = bytes.size,
+                )
+            } ?: return@launch
+            sharePdfDocument(doc)
+        }
+    }
+
+    fun deleteGeneratedProjectAsset(path: String) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val nextAssets = target.assets.filterNot { it.path == path }
+        viewModelScope.launch {
+            persistGeneratedProjectAssets(target, nextAssets)
+        }
+    }
+
+    private suspend fun handleGeneratedPdfResult(
+        target: GeneratedAppSettingsTarget,
+        fileName: String,
+        bytes: ByteArray,
+        saveToAssets: Boolean,
+    ) {
+        val isAr = _uiState.value.settings.language.isRtl
+        if (saveToAssets) {
+            val assetPath = "docs/$fileName"
+            val asset = ProjectAsset(
+                path = assetPath,
+                mimeType = "application/pdf",
+                base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                sizeBytes = bytes.size,
+            )
+            val nextAssets = target.assets.filterNot { it.path.equals(assetPath, true) } + asset
+            persistGeneratedProjectAssets(target, nextAssets)
+            emitMessage(if (isAr) "تم إنشاء وحفظ $assetPath ✓" else "Saved $assetPath ✓")
+            openGeneratedProjectPdfAsset(asset)
+        } else {
+            _events.emit(UiEvent.SaveBytesToSaf(fileName, "application/pdf", bytes))
+        }
+    }
+
+    private suspend fun persistGeneratedProjectAssets(
+        target: GeneratedAppSettingsTarget,
+        nextAssets: List<ProjectAsset>,
+    ) {
+        val nextTarget = target.copy(assets = nextAssets)
+        _uiState.update { cur ->
+            cur.copy(
+                generatedAppSettingsTarget = nextTarget,
+                assets = if (cur.activeProjectId == target.projectId) nextAssets else cur.assets,
+                previewRevision = if (cur.activeProjectId == target.projectId) cur.previewRevision + 1 else cur.previewRevision,
+            )
+        }
+        if (target.projectId > 0L) {
+            withContext(Dispatchers.IO) {
+                val loaded = projectRepo.loadProject(target.projectId)
+                if (loaded != null) {
+                    projectRepo.saveProject(
+                        id = loaded.id,
+                        name = loaded.name,
+                        htmlContent = loaded.htmlContent,
+                        assets = nextAssets,
+                        config = target.appConfig,
+                        publishedUrl = loaded.publishedUrl,
+                        lastProvider = loaded.lastProvider,
+                        isFavorite = loaded.isFavorite,
+                    )
+                }
+            }
+        } else {
+            scheduleAutoSave()
+        }
+    }
+
+    // Visual App & Site Builder
+    fun createProjectFromVisualBuilder(name: String, projectType: ProjectType, html: String) {
+        val prev = _uiState.value
+        flushPreviousStateBeforeSwitch(prev)
+        projectEpoch++
+        autoSaveJob?.cancel()
+        clearAllUndoRedoStacks()
+        websiteCustomizeUndoHtml = null
+        val cleanName = name.trim().ifBlank { "Visual App" }
+        val prefix = prev.settings.defaultPackagePrefix.trim().ifBlank { "com.webforge" }
+        val pkg = "$prefix.${HtmlToolkit.toSafePackageSegment(cleanName)}"
+        _uiState.update {
+            it.copy(
+                activeProjectId = 0L,
+                projectName = cleanName,
+                htmlContent = html,
+                assets = emptyList(),
+                selectedAssetPath = null,
+                publishedUrl = null,
+                isFavorite = false,
+                isProjectDirty = false,
+                canUndo = false,
+                canRedo = false,
+                appConfig = AppExportConfig(
+                    appName = cleanName,
+                    packageName = pkg,
+                    siteSlug = HtmlToolkit.slugify(cleanName),
+                    projectType = projectType,
+                ),
+                previewRevision = it.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(html, null)
+        val epoch = projectEpoch
+        viewModelScope.launch {
+            if (projectEpoch == epoch) {
+                flushProjectToRoom("Visual Builder: $cleanName")
+            }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم إنشاء المشروع من المنشئ المرئي ✓" else "Created project from Visual Builder ✓")
+        }
+    }
+
+    fun applyVisualBuilderToCurrent(name: String, projectType: ProjectType, html: String) {
+        val cleanName = name.trim()
+        _uiState.update { cur ->
+            val nextName = cleanName.ifBlank { cur.projectName }
+            cur.copy(
+                projectName = nextName,
+                appConfig = cur.appConfig.copy(
+                    appName = nextName,
+                    projectType = projectType,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            commitAiGeneratedHtml(html, "Visual Builder Update", preferNameUpdate = false)
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم تطبيق تصميم المنشئ المرئي على المشروع الحالي ✓" else "Applied Visual Builder to current project ✓")
+        }
+    }
+
+    // APK -> HTML & Universal Conversion Center
+    fun inspectApkUri(
+        uri: Uri,
+        mode: ApkConversionMode = _uiState.value.apkToHtml.selectedMode,
+    ) {
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    apkToHtml = it.apkToHtml.copy(isWorking = true, selectedMode = mode, error = null),
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "جاري فحص أرشيف APK واستخراج Manifest..." else "Inspecting APK archive & manifest...",
+                        progress = 0.45f,
+                    ),
+                )
+            }
+            val res = withContext(Dispatchers.IO) {
+                ApkToHtmlEngine.inspectAndConvertApk(context, uri, mode, isAr)
+            }
+            res.onSuccess { inspected ->
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(
+                            result = inspected,
+                            selectedMode = mode,
+                            isWorking = false,
+                            error = null,
+                        ),
+                        conversionJob = ConversionJobState(
+                            isRunning = false,
+                            stageLabel = if (isAr) "اكتمل التحليل (${inspected.framework})" else "Analyzed (${inspected.framework})",
+                            progress = 1f,
+                            lastSummary = "${inspected.appName} (${inspected.extractedAssetCount} assets)",
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "APK inspection failed"
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(isWorking = false, error = msg),
+                        conversionJob = ConversionJobState(isRunning = false, error = msg),
+                    )
+                }
+                emitMessage(msg)
+            }
+        }
+    }
+
+    fun selectApkConversionMode(mode: ApkConversionMode) {
+        val isAr = _uiState.value.settings.language.isRtl
+        val current = _uiState.value.apkToHtml.result
+        if (current == null) {
+            _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(selectedMode = mode)) }
+            return
+        }
+        val switched = ApkToHtmlEngine.switchConversionMode(current, mode, isRtl = isAr)
+        _uiState.update {
+            it.copy(apkToHtml = it.apkToHtml.copy(result = switched, selectedMode = mode))
+        }
+    }
+
+    fun attachApkScreenshotUri(uri: Uri) {
+        viewModelScope.launch {
+            val attachment = withContext(Dispatchers.IO) { AiIconRenderer.encodeVisionImageFromUri(context, uri) }
+            if (attachment != null) {
+                _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(screenshotAttachment = attachment)) }
+            }
+        }
+    }
+
+    fun clearApkScreenshot() {
+        _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(screenshotAttachment = null)) }
+    }
+
+    fun updateApkRebuildNotes(notes: String) {
+        _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(notes = notes)) }
+    }
+
+    fun rebuildApkUiWithAi() {
+        val st = _uiState.value
+        val inspected = st.apkToHtml.result ?: return
+        val isAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            emitMessage(strings().offlineAiDisabledMsg)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    apkToHtml = it.apkToHtml.copy(isWorking = true, error = null),
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "إعادة بناء الواجهة بالذكاء الاصطناعي..." else "Rebuilding responsive UI with AI...",
+                        progress = 0.6f,
+                    ),
+                )
+            }
+            val notesBlock = buildString {
+                appendLine("App Name: ${inspected.appName}")
+                appendLine("Package: ${inspected.packageName}")
+                appendLine("Framework: ${inspected.framework}")
+                if (inspected.activities.isNotEmpty()) appendLine("Screens: ${inspected.activities.joinToString(", ")}")
+                if (inspected.permissions.isNotEmpty()) appendLine("Permissions: ${inspected.permissions.joinToString(", ")}")
+                if (st.apkToHtml.notes.isNotBlank()) appendLine("User notes: ${st.apkToHtml.notes}")
+            }
+            val aiResult = runCatching {
+                val shot = st.apkToHtml.screenshotAttachment
+                if (shot != null) {
+                    geminiAssistant.screenshotToHtml(shot, notesBlock, isAr)
+                } else {
+                    geminiAssistant.generatePageFromDescription(
+                        description = "Build a polished clean responsive HTML5 mobile web app recreating the UI of '${inspected.appName}' (${inspected.framework}). Include interactive navigation across its screens (${inspected.activities.take(5).joinToString()}). Context:\n$notesBlock",
+                        themeColorHex = st.appConfig.themeColorHex,
+                        preferArabic = isAr,
+                    )
+                }
+            }
+            aiResult.onSuccess { html ->
+                val updated = ApkToHtmlEngine.switchConversionMode(
+                    current = inspected,
+                    newMode = st.apkToHtml.selectedMode,
+                    customAiHtml = html,
+                    isRtl = isAr,
+                )
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(result = updated, isWorking = false),
+                        conversionJob = ConversionJobState(
+                            isRunning = false,
+                            progress = 1f,
+                            lastSummary = if (isAr) "تمت إعادة بناء الواجهة بالذكاء الاصطناعي ✓" else "AI UI reconstruction ready ✓",
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "AI UI rebuild failed"
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(isWorking = false, error = msg),
+                        conversionJob = ConversionJobState(isRunning = false, error = msg),
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyApkConversionToNewProject(
+        targetProjectType: ProjectType = ProjectType.WEBSITE,
+        onApplied: () -> Unit = {},
+    ) {
+        val inspected = _uiState.value.apkToHtml.result ?: return
+        val prev = _uiState.value
+        flushPreviousStateBeforeSwitch(prev)
+        projectEpoch++
+        autoSaveJob?.cancel()
+        clearAllUndoRedoStacks()
+        websiteCustomizeUndoHtml = null
+
+        _uiState.update {
+            it.copy(
+                activeProjectId = 0L,
+                projectName = inspected.appName,
+                htmlContent = inspected.entryHtml,
+                assets = inspected.extractedAssets,
+                selectedAssetPath = null,
+                publishedUrl = null,
+                isFavorite = false,
+                isProjectDirty = false,
+                canUndo = false,
+                canRedo = false,
+                appConfig = AppExportConfig(
+                    appName = inspected.appName,
+                    packageName = inspected.packageName.ifBlank { "com.webforge.${HtmlToolkit.toSafePackageSegment(inspected.appName)}" },
+                    versionName = inspected.versionName,
+                    versionCode = inspected.versionCode,
+                    customIconBase64 = inspected.iconBase64,
+                    siteSlug = HtmlToolkit.slugify(inspected.appName),
+                    projectType = targetProjectType,
+                ),
+                previewRevision = it.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(inspected.entryHtml, null)
+        val epoch = projectEpoch
+        viewModelScope.launch {
+            if (projectEpoch == epoch) {
+                flushProjectToRoom("APK -> HTML: ${inspected.appName}")
+            }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم فتح مشروع ${inspected.appName} في المحرر ✓" else "Opened ${inspected.appName} in Editor ✓")
+            onApplied()
+        }
+    }
+
+    // App Link -> HTML
+    fun updateAppLinkUrlInput(url: String) {
+        _uiState.update { it.copy(appLinkState = it.appLinkState.copy(urlInput = url, error = null)) }
+    }
+
+    fun analyzeAppLinkUrl(rawUrl: String = _uiState.value.appLinkState.urlInput) {
+        val st = _uiState.value
+        val isAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            emitMessage(strings().offlineDeployBlocked)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    appLinkState = it.appLinkState.copy(urlInput = rawUrl, isWorking = true, error = null),
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "جاري تحليل رابط التطبيق واستخراج البيانات..." else "Analyzing app URL metadata...",
+                        progress = 0.5f,
+                    ),
+                )
+            }
+            val res = AppLinkConverter.fetchAndAnalyzeAppLink(rawUrl, isAr)
+            res.onSuccess { meta ->
+                val preview = AppLinkConverter.buildShowcaseWebsiteHtml(meta, isAr)
+                _uiState.update {
+                    it.copy(
+                        appLinkState = it.appLinkState.copy(
+                            metadata = meta,
+                            previewHtml = preview,
+                            isWorking = false,
+                            error = null,
+                        ),
+                        conversionJob = ConversionJobState(
+                            isRunning = false,
+                            progress = 1f,
+                            lastSummary = meta.appName,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "App link analysis failed"
+                _uiState.update {
+                    it.copy(
+                        appLinkState = it.appLinkState.copy(isWorking = false, error = msg),
+                        conversionJob = ConversionJobState(isRunning = false, error = msg),
+                    )
+                }
+            }
+        }
+    }
+
+    fun convertAppLinkToProject(onApplied: () -> Unit = {}) {
+        val meta = _uiState.value.appLinkState.metadata ?: return
+        val html = _uiState.value.appLinkState.previewHtml ?: return
+        val prev = _uiState.value
+        flushPreviousStateBeforeSwitch(prev)
+        projectEpoch++
+        autoSaveJob?.cancel()
+        clearAllUndoRedoStacks()
+        websiteCustomizeUndoHtml = null
+
+        val pkg = meta.packageId.ifBlank {
+            "com.webforge.${HtmlToolkit.toSafePackageSegment(meta.appName)}"
+        }
+        _uiState.update {
+            it.copy(
+                activeProjectId = 0L,
+                projectName = meta.appName,
+                htmlContent = html,
+                assets = emptyList(),
+                selectedAssetPath = null,
+                publishedUrl = null,
+                isFavorite = false,
+                canUndo = false,
+                canRedo = false,
+                appConfig = AppExportConfig(
+                    appName = meta.appName,
+                    packageName = pkg,
+                    seoDescription = meta.description,
+                    sourceUrl = meta.normalizedUrl,
+                    siteSlug = HtmlToolkit.slugify(meta.appName),
+                    projectType = ProjectType.WEBSITE,
+                ),
+                previewRevision = it.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(html, null)
+        val epoch = projectEpoch
+        viewModelScope.launch {
+            if (projectEpoch == epoch) {
+                flushProjectToRoom("App Link -> HTML: ${meta.appName}")
+            }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم تحويل الرابط إلى مشروع HTML ✓" else "App link converted to HTML project ✓")
+            onApplied()
+        }
+    }
+
+    fun convertWebsiteUrlInCenter(url: String, onSuccess: () -> Unit = {}) {
+        if (_uiState.value.isEffectiveOffline) {
+            emitMessage(strings().offlineDeployBlocked)
+            return
+        }
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "استيراد وتحليل الموقع..." else "Importing website HTML & metadata...",
+                        progress = 0.55f,
+                    ),
+                )
+            }
+            runCatching { WebImporter.importFromUrl(url) }
+                .onSuccess { res ->
+                    flushPreviousStateBeforeSwitch(_uiState.value)
+                    projectEpoch++
+                    autoSaveJob?.cancel()
+                    clearAllUndoRedoStacks()
+                    websiteCustomizeUndoHtml = null
+                    val meta = HtmlToolkit.extractSiteMetadata(res.entryHtml, res.suggestedName)
+                    _uiState.update {
+                        it.copy(
+                            activeProjectId = 0L,
+                            projectName = res.suggestedName,
+                            htmlContent = res.entryHtml,
+                            assets = emptyList(),
+                            selectedAssetPath = null,
+                            publishedUrl = null,
+                            canUndo = false,
+                            canRedo = false,
+                            appConfig = it.appConfig.copy(
+                                appName = res.suggestedName,
+                                packageName = meta.existingPackageName ?: meta.suggestedPackageName,
+                                seoDescription = meta.description.ifBlank { it.appConfig.seoDescription },
+                                siteSlug = meta.suggestedDomainSlug.ifBlank { it.appConfig.siteSlug },
+                                projectType = ProjectType.WEBSITE,
+                            ),
+                            conversionJob = ConversionJobState(
+                                isRunning = false,
+                                progress = 1f,
+                                lastSummary = res.suggestedName,
+                            ),
+                            previewRevision = it.previewRevision + 1,
+                        )
+                    }
+                    scheduleLintDetection(res.entryHtml, null)
+                    flushProjectToRoom("URL -> HTML: ${res.suggestedName}")
+                    emitMessage("${res.suggestedName} ✓")
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Import failed"
+                    _uiState.update {
+                        it.copy(conversionJob = ConversionJobState(isRunning = false, error = msg))
+                    }
+                    emitMessage(msg)
+                }
+        }
+    }
+
+    fun insertToolboxCodeIntoEditor(snippet: String) {
+        if (snippet.isBlank()) return
+        val cur = _uiState.value.currentEditorCode
+        updateCode(if (cur.isBlank()) snippet else "$cur\n$snippet")
+        val isAr = _uiState.value.settings.language.isRtl
+        emitMessage(if (isAr) "تم إدراج المخرج في المحرر ✓" else "Inserted output into editor ✓")
+    }
+
+    fun saveToolboxAssetFile(path: String, mimeType: String, content: String) {
+        val clean = path.trim().replace("\\", "/").trimStart('/')
+        if (clean.isBlank()) return
+        val asset = ProjectAsset(
+            path = clean,
+            mimeType = mimeType,
+            textContent = content,
+            sizeBytes = content.toByteArray(Charsets.UTF_8).size,
+        )
+        _uiState.update { st ->
+            st.copy(
+                assets = st.assets.filterNot { it.path.equals(clean, true) } + asset,
+                selectedAssetPath = clean,
+                previewRevision = st.previewRevision + 1,
+            )
+        }
+        scheduleAutoSave()
+        emitMessage("$clean ✓")
+    }
+
+    // Per-Project Build History Persistence
+    private fun recordProjectBuildOutcome(
+        format: String,
+        versionName: String,
+        versionCode: Int,
+        sizeBytes: Int,
+        success: Boolean,
+        errorMessage: String? = null,
+    ) {
+        val now = System.currentTimeMillis()
+        val rec = BuildVersionRecord(
+            id = "${format.lowercase(Locale.US).replace(" ", "_")}_$now",
+            timestamp = now,
+            format = format,
+            versionName = versionName.ifBlank { "1.0.0" },
+            versionCode = versionCode.coerceAtLeast(1),
+            sizeBytes = sizeBytes,
+            success = success,
+            errorMessage = errorMessage,
+        )
+        _uiState.update { st ->
+            val nextHistory = (listOf(rec) + st.appConfig.buildHistory).take(25)
+            st.copy(appConfig = st.appConfig.copy(buildHistory = nextHistory))
+        }
+        viewModelScope.launch {
+            val pid = _uiState.value.activeProjectId.takeIf { it > 0L }
+                ?: flushProjectToRoom(null, renderThumbnail = false)
+            if (pid > 0L) {
+                withContext(Dispatchers.IO) {
+                    val cur = _uiState.value
+                    projectRepo.saveProject(
+                        id = pid,
+                        name = cur.projectName,
+                        htmlContent = cur.htmlContent,
+                        assets = cur.assets,
+                        config = cur.appConfig,
+                        publishedUrl = cur.publishedUrl,
+                        lastProvider = cur.lastProvider,
+                        isFavorite = cur.isFavorite,
+                    )
+                    projectRepo.recordBuildStatus(
+                        projectId = pid,
+                        status = if (success) "SUCCESS" else "FAILED",
+                        format = format,
+                        at = now,
+                    )
+                }
+            }
+        }
+    }
+
+    // Per-Project Generated App Settings & Web Office PDF Suite
+    fun openGeneratedAppSettings(projectId: Long = _uiState.value.activeProjectId) {
+        viewModelScope.launch {
+            val st = _uiState.value
+            val target = if (projectId <= 0L || projectId == st.activeProjectId) {
+                GeneratedAppSettingsTarget(
+                    projectId = st.activeProjectId,
+                    projectName = st.projectName,
+                    appConfig = st.appConfig,
+                    assets = st.assets,
+                    htmlContent = st.effectiveEntryHtml,
+                )
+            } else {
+                val loaded = withContext(Dispatchers.IO) { projectRepo.loadProject(projectId) }
+                if (loaded != null) {
+                    GeneratedAppSettingsTarget(
+                        projectId = loaded.id,
+                        projectName = loaded.name,
+                        appConfig = loaded.appConfig,
+                        assets = loaded.assets,
+                        htmlContent = loaded.htmlContent,
+                    )
+                } else null
+            }
+            if (target != null) {
+                _uiState.update { it.copy(generatedAppSettingsTarget = target) }
+            }
+        }
+    }
+
+    fun closeGeneratedAppSettings() {
+        _uiState.update { it.copy(generatedAppSettingsTarget = null) }
+    }
+
+    fun updateGeneratedAppConfig(updatedConfig: AppExportConfig) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val nextTarget = target.copy(appConfig = updatedConfig)
+        _uiState.update { cur ->
+            cur.copy(
+                generatedAppSettingsTarget = nextTarget,
+                appConfig = if (cur.activeProjectId == target.projectId) updatedConfig else cur.appConfig,
+                isProjectDirty = if (cur.activeProjectId == target.projectId) true else cur.isProjectDirty,
+            )
+        }
+        viewModelScope.launch {
+            if (target.projectId > 0L) {
+                withContext(Dispatchers.IO) {
+                    val loaded = projectRepo.loadProject(target.projectId)
+                    if (loaded != null) {
+                        projectRepo.saveProject(
+                            id = loaded.id,
+                            name = loaded.name,
+                            htmlContent = loaded.htmlContent,
+                            assets = target.assets,
+                            config = updatedConfig,
+                            publishedUrl = loaded.publishedUrl,
+                            lastProvider = loaded.lastProvider,
+                            isFavorite = loaded.isFavorite,
+                        )
+                    }
+                }
+            } else {
+                scheduleAutoSave()
+            }
+        }
+    }
+
+    fun convertGeneratedProjectHtmlToPdf(saveToAssets: Boolean) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                WebOfficePdfConverter.convertHtmlToPdf(
+                    title = target.appConfig.appName.ifBlank { target.projectName },
+                    html = target.htmlContent.ifBlank { _uiState.value.effectiveEntryHtml },
+                    isRtl = isAr,
+                )
+            }
+            handleGeneratedPdfResult(target, res.fileName, res.bytes, saveToAssets)
+        }
+    }
+
+    fun createCustomPdfForGeneratedProject(title: String, body: String, saveToAssets: Boolean) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                WebOfficePdfConverter.convertTextToPdf(
+                    title = title,
+                    bodyText = body,
+                    isRtl = isAr,
+                )
+            }
+            handleGeneratedPdfResult(target, res.fileName, res.bytes, saveToAssets)
+        }
+    }
+
+    fun importPdfIntoGeneratedProject(uri: Uri) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { ZipArchiveManager.readAssetFromUri(context, uri, "docs") }
+            }.onSuccess { asset ->
+                val nextAssets = target.assets.filterNot { it.path.equals(asset.path, true) } + asset
+                persistGeneratedProjectAssets(target, nextAssets)
+                emitMessage(
+                    if (isAr) "تمت إضافة ${asset.path} إلى المشروع ✓"
+                    else "Added ${asset.path} to project ✓",
+                )
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "PDF import failed")
+            }
+        }
+    }
+
+    fun openGeneratedProjectPdfAsset(asset: ProjectAsset) {
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@withContext null
+                val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                ActivePdfDocument(
+                    fileName = asset.path,
+                    assetPath = asset.path,
+                    pdfKey = PdfTextExtractor.computePdfKey(asset.path, bytes),
+                    cacheFile = cacheFile,
+                    sizeBytes = bytes.size,
+                )
+            } ?: return@launch
+            dispatchPdfOpen(doc, forceOpenWithSheet = false)
+        }
+    }
+
+    fun openPdfAssetInWebOffice(asset: ProjectAsset) {
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@withContext null
+                val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                ActivePdfDocument(
+                    fileName = asset.path,
+                    assetPath = asset.path,
+                    pdfKey = PdfTextExtractor.computePdfKey(asset.path, bytes),
+                    cacheFile = cacheFile,
+                    sizeBytes = bytes.size,
+                )
+            } ?: return@launch
+            val wpsPkg = ExternalPdfOpener.queryInstalledPdfApps(context)
+                .firstOrNull { it.packageName.contains("wps", true) || it.packageName.contains("moffice", true) }
+                ?.packageName
+            if (wpsPkg != null) {
+                val res = ExternalPdfOpener.openPdfExternal(context, doc.cacheFile, wpsPkg)
+                if (res.isFailure) {
+                    _uiState.update { it.copy(openWithPdfDocument = doc) }
+                }
+            } else {
+                val anyExternal = ExternalPdfOpener.openPdfExternal(
+                    context = context,
+                    pdfFile = doc.cacheFile,
+                    packageName = null,
+                    chooserTitle = if (isAr) "فتح عبر WPS Office / عارض PDF" else "Open in WPS Office / PDF Viewer",
+                )
+                if (anyExternal.isFailure) {
+                    _uiState.update { it.copy(activePdfDocument = doc) }
+                }
+            }
+        }
+    }
+
+    fun shareGeneratedProjectPdfAsset(asset: ProjectAsset) {
+        viewModelScope.launch {
+            val doc = withContext(Dispatchers.IO) {
+                val bytes = ZipArchiveManager.assetToBytes(asset) ?: return@withContext null
+                val cacheFile = ExternalPdfOpener.writePdfToCacheFile(context, asset.path, bytes)
+                ActivePdfDocument(
+                    fileName = asset.path,
+                    assetPath = asset.path,
+                    pdfKey = PdfTextExtractor.computePdfKey(asset.path, bytes),
+                    cacheFile = cacheFile,
+                    sizeBytes = bytes.size,
+                )
+            } ?: return@launch
+            sharePdfDocument(doc)
+        }
+    }
+
+    fun deleteGeneratedProjectAsset(path: String) {
+        val target = _uiState.value.generatedAppSettingsTarget ?: return
+        val nextAssets = target.assets.filterNot { it.path == path }
+        viewModelScope.launch {
+            persistGeneratedProjectAssets(target, nextAssets)
+        }
+    }
+
+    private suspend fun handleGeneratedPdfResult(
+        target: GeneratedAppSettingsTarget,
+        fileName: String,
+        bytes: ByteArray,
+        saveToAssets: Boolean,
+    ) {
+        val isAr = _uiState.value.settings.language.isRtl
+        if (saveToAssets) {
+            val assetPath = "docs/$fileName"
+            val asset = ProjectAsset(
+                path = assetPath,
+                mimeType = "application/pdf",
+                base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                sizeBytes = bytes.size,
+            )
+            val nextAssets = target.assets.filterNot { it.path.equals(assetPath, true) } + asset
+            persistGeneratedProjectAssets(target, nextAssets)
+            emitMessage(if (isAr) "تم إنشاء وحفظ $assetPath ✓" else "Saved $assetPath ✓")
+            openGeneratedProjectPdfAsset(asset)
+        } else {
+            _events.emit(UiEvent.SaveBytesToSaf(fileName, "application/pdf", bytes))
+        }
+    }
+
+    private suspend fun persistGeneratedProjectAssets(
+        target: GeneratedAppSettingsTarget,
+        nextAssets: List<ProjectAsset>,
+    ) {
+        val nextTarget = target.copy(assets = nextAssets)
+        _uiState.update { cur ->
+            cur.copy(
+                generatedAppSettingsTarget = nextTarget,
+                assets = if (cur.activeProjectId == target.projectId) nextAssets else cur.assets,
+                previewRevision = if (cur.activeProjectId == target.projectId) cur.previewRevision + 1 else cur.previewRevision,
+            )
+        }
+        if (target.projectId > 0L) {
+            withContext(Dispatchers.IO) {
+                val loaded = projectRepo.loadProject(target.projectId)
+                if (loaded != null) {
+                    projectRepo.saveProject(
+                        id = loaded.id,
+                        name = loaded.name,
+                        htmlContent = loaded.htmlContent,
+                        assets = nextAssets,
+                        config = target.appConfig,
+                        publishedUrl = loaded.publishedUrl,
+                        lastProvider = loaded.lastProvider,
+                        isFavorite = loaded.isFavorite,
+                    )
+                }
+            }
+        } else {
+            scheduleAutoSave()
+        }
+    }
+
+    // Visual App & Site Builder
+    fun createProjectFromVisualBuilder(name: String, projectType: ProjectType, html: String) {
+        val prev = _uiState.value
+        flushPreviousStateBeforeSwitch(prev)
+        projectEpoch++
+        autoSaveJob?.cancel()
+        clearAllUndoRedoStacks()
+        websiteCustomizeUndoHtml = null
+        val cleanName = name.trim().ifBlank { "Visual App" }
+        val prefix = prev.settings.defaultPackagePrefix.trim().ifBlank { "com.webforge" }
+        val pkg = "$prefix.${HtmlToolkit.toSafePackageSegment(cleanName)}"
+        _uiState.update {
+            it.copy(
+                activeProjectId = 0L,
+                projectName = cleanName,
+                htmlContent = html,
+                assets = emptyList(),
+                selectedAssetPath = null,
+                publishedUrl = null,
+                isFavorite = false,
+                isProjectDirty = false,
+                canUndo = false,
+                canRedo = false,
+                appConfig = AppExportConfig(
+                    appName = cleanName,
+                    packageName = pkg,
+                    siteSlug = HtmlToolkit.slugify(cleanName),
+                    projectType = projectType,
+                ),
+                previewRevision = it.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(html, null)
+        val epoch = projectEpoch
+        viewModelScope.launch {
+            if (projectEpoch == epoch) {
+                flushProjectToRoom("Visual Builder: $cleanName")
+            }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم إنشاء المشروع من المنشئ المرئي ✓" else "Created project from Visual Builder ✓")
+        }
+    }
+
+    fun applyVisualBuilderToCurrent(name: String, projectType: ProjectType, html: String) {
+        val cleanName = name.trim()
+        _uiState.update { cur ->
+            val nextName = cleanName.ifBlank { cur.projectName }
+            cur.copy(
+                projectName = nextName,
+                appConfig = cur.appConfig.copy(
+                    appName = nextName,
+                    projectType = projectType,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            commitAiGeneratedHtml(html, "Visual Builder Update", preferNameUpdate = false)
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم تطبيق تصميم المنشئ المرئي على المشروع الحالي ✓" else "Applied Visual Builder to current project ✓")
+        }
+    }
+
+    // APK -> HTML & Universal Conversion Center
+    fun inspectApkUri(
+        uri: Uri,
+        mode: ApkConversionMode = _uiState.value.apkToHtml.selectedMode,
+    ) {
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    apkToHtml = it.apkToHtml.copy(isWorking = true, selectedMode = mode, error = null),
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "جاري فحص أرشيف APK واستخراج Manifest..." else "Inspecting APK archive & manifest...",
+                        progress = 0.45f,
+                    ),
+                )
+            }
+            val res = withContext(Dispatchers.IO) {
+                ApkToHtmlEngine.inspectAndConvertApk(context, uri, mode, isAr)
+            }
+            res.onSuccess { inspected ->
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(
+                            result = inspected,
+                            selectedMode = mode,
+                            isWorking = false,
+                            error = null,
+                        ),
+                        conversionJob = ConversionJobState(
+                            isRunning = false,
+                            stageLabel = if (isAr) "اكتمل التحليل (${inspected.framework})" else "Analyzed (${inspected.framework})",
+                            progress = 1f,
+                            lastSummary = "${inspected.appName} (${inspected.extractedAssetCount} assets)",
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "APK inspection failed"
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(isWorking = false, error = msg),
+                        conversionJob = ConversionJobState(isRunning = false, error = msg),
+                    )
+                }
+                emitMessage(msg)
+            }
+        }
+    }
+
+    fun selectApkConversionMode(mode: ApkConversionMode) {
+        val isAr = _uiState.value.settings.language.isRtl
+        val current = _uiState.value.apkToHtml.result
+        if (current == null) {
+            _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(selectedMode = mode)) }
+            return
+        }
+        val switched = ApkToHtmlEngine.switchConversionMode(current, mode, isRtl = isAr)
+        _uiState.update {
+            it.copy(apkToHtml = it.apkToHtml.copy(result = switched, selectedMode = mode))
+        }
+    }
+
+    fun attachApkScreenshotUri(uri: Uri) {
+        viewModelScope.launch {
+            val attachment = withContext(Dispatchers.IO) { AiIconRenderer.encodeVisionImageFromUri(context, uri) }
+            if (attachment != null) {
+                _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(screenshotAttachment = attachment)) }
+            }
+        }
+    }
+
+    fun clearApkScreenshot() {
+        _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(screenshotAttachment = null)) }
+    }
+
+    fun updateApkRebuildNotes(notes: String) {
+        _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(notes = notes)) }
+    }
+
+    fun rebuildApkUiWithAi() {
+        val st = _uiState.value
+        val inspected = st.apkToHtml.result ?: return
+        val isAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            emitMessage(strings().offlineAiDisabledMsg)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    apkToHtml = it.apkToHtml.copy(isWorking = true, error = null),
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "إعادة بناء الواجهة بالذكاء الاصطناعي..." else "Rebuilding responsive UI with AI...",
+                        progress = 0.6f,
+                    ),
+                )
+            }
+            val notesBlock = buildString {
+                appendLine("App Name: ${inspected.appName}")
+                appendLine("Package: ${inspected.packageName}")
+                appendLine("Framework: ${inspected.framework}")
+                if (inspected.activities.isNotEmpty()) appendLine("Screens: ${inspected.activities.joinToString(", ")}")
+                if (inspected.permissions.isNotEmpty()) appendLine("Permissions: ${inspected.permissions.joinToString(", ")}")
+                if (st.apkToHtml.notes.isNotBlank()) appendLine("User notes: ${st.apkToHtml.notes}")
+            }
+            val aiResult = runCatching {
+                val shot = st.apkToHtml.screenshotAttachment
+                if (shot != null) {
+                    geminiAssistant.screenshotToHtml(shot, notesBlock, isAr)
+                } else {
+                    geminiAssistant.generatePageFromDescription(
+                        description = "Build a polished clean responsive HTML5 mobile web app recreating the UI of '${inspected.appName}' (${inspected.framework}). Include interactive navigation across its screens (${inspected.activities.take(5).joinToString()}). Context:\n$notesBlock",
+                        themeColorHex = st.appConfig.themeColorHex,
+                        preferArabic = isAr,
+                    )
+                }
+            }
+            aiResult.onSuccess { html ->
+                val updated = ApkToHtmlEngine.switchConversionMode(
+                    current = inspected,
+                    newMode = st.apkToHtml.selectedMode,
+                    customAiHtml = html,
+                    isRtl = isAr,
+                )
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(result = updated, isWorking = false),
+                        conversionJob = ConversionJobState(
+                            isRunning = false,
+                            progress = 1f,
+                            lastSummary = if (isAr) "تمت إعادة بناء الواجهة بالذكاء الاصطناعي ✓" else "AI UI reconstruction ready ✓",
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "AI UI rebuild failed"
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(isWorking = false, error = msg),
+                        conversionJob = ConversionJobState(isRunning = false, error = msg),
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyApkConversionToNewProject(
+        targetProjectType: ProjectType = ProjectType.WEBSITE,
+        onApplied: () -> Unit = {},
+    ) {
+        val inspected = _uiState.value.apkToHtml.result ?: return
+        val prev = _uiState.value
+        flushPreviousStateBeforeSwitch(prev)
+        projectEpoch++
+        autoSaveJob?.cancel()
+        clearAllUndoRedoStacks()
+        websiteCustomizeUndoHtml = null
+
+        _uiState.update {
+            it.copy(
+                activeProjectId = 0L,
+                projectName = inspected.appName,
+                htmlContent = inspected.entryHtml,
+                assets = inspected.extractedAssets,
+                selectedAssetPath = null,
+                publishedUrl = null,
+                isFavorite = false,
+                isProjectDirty = false,
+                canUndo = false,
+                canRedo = false,
+                appConfig = AppExportConfig(
+                    appName = inspected.appName,
+                    packageName = inspected.packageName.ifBlank { "com.webforge.${HtmlToolkit.toSafePackageSegment(inspected.appName)}" },
+                    versionName = inspected.versionName,
+                    versionCode = inspected.versionCode,
+                    customIconBase64 = inspected.iconBase64,
+                    siteSlug = HtmlToolkit.slugify(inspected.appName),
+                    projectType = targetProjectType,
+                ),
+                previewRevision = it.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(inspected.entryHtml, null)
+        val epoch = projectEpoch
+        viewModelScope.launch {
+            if (projectEpoch == epoch) {
+                flushProjectToRoom("APK -> HTML: ${inspected.appName}")
+            }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم فتح مشروع ${inspected.appName} في المحرر ✓" else "Opened ${inspected.appName} in Editor ✓")
+            onApplied()
+        }
+    }
+
+    // App Link -> HTML
+    fun updateAppLinkUrlInput(url: String) {
+        _uiState.update { it.copy(appLinkState = it.appLinkState.copy(urlInput = url, error = null)) }
+    }
+
+    fun analyzeAppLinkUrl(rawUrl: String = _uiState.value.appLinkState.urlInput) {
+        val st = _uiState.value
+        val isAr = st.settings.language.isRtl
+        if (st.isEffectiveOffline) {
+            emitMessage(strings().offlineDeployBlocked)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    appLinkState = it.appLinkState.copy(urlInput = rawUrl, isWorking = true, error = null),
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "جاري تحليل رابط التطبيق واستخراج البيانات..." else "Analyzing app URL metadata...",
+                        progress = 0.5f,
+                    ),
+                )
+            }
+            val res = AppLinkConverter.fetchAndAnalyzeAppLink(rawUrl, isAr)
+            res.onSuccess { meta ->
+                val preview = AppLinkConverter.buildShowcaseWebsiteHtml(meta, isAr)
+                _uiState.update {
+                    it.copy(
+                        appLinkState = it.appLinkState.copy(
+                            metadata = meta,
+                            previewHtml = preview,
+                            isWorking = false,
+                            error = null,
+                        ),
+                        conversionJob = ConversionJobState(
+                            isRunning = false,
+                            progress = 1f,
+                            lastSummary = meta.appName,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "App link analysis failed"
+                _uiState.update {
+                    it.copy(
+                        appLinkState = it.appLinkState.copy(isWorking = false, error = msg),
+                        conversionJob = ConversionJobState(isRunning = false, error = msg),
+                    )
+                }
+            }
+        }
+    }
+
+    fun convertAppLinkToProject(onApplied: () -> Unit = {}) {
+        val meta = _uiState.value.appLinkState.metadata ?: return
+        val html = _uiState.value.appLinkState.previewHtml ?: return
+        val prev = _uiState.value
+        flushPreviousStateBeforeSwitch(prev)
+        projectEpoch++
+        autoSaveJob?.cancel()
+        clearAllUndoRedoStacks()
+        websiteCustomizeUndoHtml = null
+
+        val pkg = meta.packageId.ifBlank {
+            "com.webforge.${HtmlToolkit.toSafePackageSegment(meta.appName)}"
+        }
+        _uiState.update {
+            it.copy(
+                activeProjectId = 0L,
+                projectName = meta.appName,
+                htmlContent = html,
+                assets = emptyList(),
+                selectedAssetPath = null,
+                publishedUrl = null,
+                isFavorite = false,
+                canUndo = false,
+                canRedo = false,
+                appConfig = AppExportConfig(
+                    appName = meta.appName,
+                    packageName = pkg,
+                    seoDescription = meta.description,
+                    sourceUrl = meta.normalizedUrl,
+                    siteSlug = HtmlToolkit.slugify(meta.appName),
+                    projectType = ProjectType.WEBSITE,
+                ),
+                previewRevision = it.previewRevision + 1,
+            )
+        }
+        scheduleLintDetection(html, null)
+        val epoch = projectEpoch
+        viewModelScope.launch {
+            if (projectEpoch == epoch) {
+                flushProjectToRoom("App Link -> HTML: ${meta.appName}")
+            }
+            val isAr = _uiState.value.settings.language.isRtl
+            emitMessage(if (isAr) "تم تحويل الرابط إلى مشروع HTML ✓" else "App link converted to HTML project ✓")
+            onApplied()
+        }
+    }
+
+    fun convertWebsiteUrlInCenter(url: String, onSuccess: () -> Unit = {}) {
+        if (_uiState.value.isEffectiveOffline) {
+            emitMessage(strings().offlineDeployBlocked)
+            return
+        }
+        val isAr = _uiState.value.settings.language.isRtl
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "استيراد وتحليل الموقع..." else "Importing website HTML & metadata...",
+                        progress = 0.55f,
+                    ),
+                )
+            }
+            runCatching { WebImporter.importFromUrl(url) }
+                .onSuccess { res ->
+                    flushPreviousStateBeforeSwitch(_uiState.value)
+                    projectEpoch++
+                    autoSaveJob?.cancel()
+                    clearAllUndoRedoStacks()
+                    websiteCustomizeUndoHtml = null
+                    val meta = HtmlToolkit.extractSiteMetadata(res.entryHtml, res.suggestedName)
+                    _uiState.update {
+                        it.copy(
+                            activeProjectId = 0L,
+                            projectName = res.suggestedName,
+                            htmlContent = res.entryHtml,
+                            assets = emptyList(),
+                            selectedAssetPath = null,
+                            publishedUrl = null,
+                            canUndo = false,
+                            canRedo = false,
+                            appConfig = it.appConfig.copy(
+                                appName = res.suggestedName,
+                                packageName = meta.existingPackageName ?: meta.suggestedPackageName,
+                                seoDescription = meta.description.ifBlank { it.appConfig.seoDescription },
+                                siteSlug = meta.suggestedDomainSlug.ifBlank { it.appConfig.siteSlug },
+                                projectType = ProjectType.WEBSITE,
+                            ),
+                            conversionJob = ConversionJobState(
+                                isRunning = false,
+                                progress = 1f,
+                                lastSummary = res.suggestedName,
+                            ),
+                            previewRevision = it.previewRevision + 1,
+                        )
+                    }
+                    scheduleLintDetection(res.entryHtml, null)
+                    flushProjectToRoom("URL -> HTML: ${res.suggestedName}")
+                    emitMessage("${res.suggestedName} ✓")
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Import failed"
+                    _uiState.update {
+                        it.copy(conversionJob = ConversionJobState(isRunning = false, error = msg))
+                    }
+                    emitMessage(msg)
+                }
+        }
+    }
+
+    fun insertToolboxCodeIntoEditor(snippet: String) {
+        if (snippet.isBlank()) return
+        val cur = _uiState.value.currentEditorCode
+        updateCode(if (cur.isBlank()) snippet else "$cur\n$snippet")
+        val isAr = _uiState.value.settings.language.isRtl
+        emitMessage(if (isAr) "تم إدراج المخرج في المحرر ✓" else "Inserted output into editor ✓")
+    }
+
+    fun saveToolboxAssetFile(path: String, mimeType: String, content: String) {
+        val clean = path.trim().replace("\\", "/").trimStart('/')
+        if (clean.isBlank()) return
+        val asset = ProjectAsset(
+            path = clean,
+            mimeType = mimeType,
+            textContent = content,
+            sizeBytes = content.toByteArray(Charsets.UTF_8).size,
+        )
+        _uiState.update { st ->
+            st.copy(
+                assets = st.assets.filterNot { it.path.equals(clean, true) } + asset,
+                selectedAssetPath = clean,
+                previewRevision = st.previewRevision + 1,
+            )
+        }
+        scheduleAutoSave()
+        emitMessage("$clean ✓")
     }
 
     fun emitMessage(text: String) {

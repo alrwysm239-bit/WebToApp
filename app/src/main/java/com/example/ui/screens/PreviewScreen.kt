@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
@@ -81,6 +84,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.DeviceFrame
 import com.example.data.model.ProjectAsset
+import com.example.domain.CodeLinterAndAudit
 import com.example.domain.ZipArchiveManager
 import com.example.ui.WebForgeUiState
 import com.example.ui.components.GlowingFrameCard
@@ -114,6 +118,7 @@ private fun captureWebViewBitmap(webView: WebView): Bitmap? = runCatching {
     }
 }.getOrNull()
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PreviewScreen(
@@ -133,11 +138,15 @@ fun PreviewScreen(
     val ext = LocalWebForgeColors.current
     val isRtl = state.settings.language.isRtl
     var showConsole by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var showFullscreen by remember { mutableStateOf(false) }
     var jsCommand by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val errorCount = remember(state.consoleLogs) {
         state.consoleLogs.count { it.level.equals("ERROR", ignoreCase = true) }
+    }
+    val liveAudit = remember(state.effectiveEntryHtml, state.assets, showDiagnostics) {
+        if (showDiagnostics) CodeLinterAndAudit.auditWebsite(state.effectiveEntryHtml, state.assets) else null
     }
 
     Column(
@@ -189,6 +198,42 @@ fun PreviewScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
+                        }
+                    }
+
+                    Surface(
+                        onClick = { showDiagnostics = !showDiagnostics },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (showDiagnostics) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                        else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier.padding(end = 6.dp).testTag("toggle_diagnostics_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.Analytics, if (isRtl) "فحص الأداء" else "Diagnostics", tint = ext.success, modifier = Modifier.size(16.dp))
+                            Text(if (isRtl) "فحص" else "Audit", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    Surface(
+                        onClick = { showDiagnostics = !showDiagnostics },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (showDiagnostics) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                        else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier.padding(end = 6.dp).testTag("toggle_diagnostics_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.Analytics, if (isRtl) "فحص الأداء" else "Diagnostics", tint = ext.success, modifier = Modifier.size(16.dp))
+                            Text(if (isRtl) "فحص" else "Audit", style = MaterialTheme.typography.labelSmall)
                         }
                     }
 
@@ -274,6 +319,166 @@ fun PreviewScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showDiagnostics && liveAudit != null) {
+                val report = liveAudit
+                if (report != null) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("preview_diagnostics_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (isRtl) "تقرير الفحص والأداء (${report.grade})" else "Live Diagnostics (${report.grade})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (report.overallScore >= 80) ext.success else ext.warning,
+                                )
+                                Text(
+                                    text = "${report.overallScore}/100",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ext.accent,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    (if (isRtl) "الأداء" else "Perf") to report.performanceScore,
+                                    "SEO" to report.seoScore,
+                                    (if (isRtl) "الوصول" else "A11y") to report.accessibilityScore,
+                                    (if (isRtl) "الأمان" else "Sec") to report.securityScore,
+                                    (if (isRtl) "الروابط" else "Links") to report.linksScore,
+                                ).forEach { (label, score) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = "$label: $score%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            val failed = report.findings.filter { !it.passed }.take(3)
+                            if (failed.isEmpty()) {
+                                Text(
+                                    text = if (isRtl) "✓ جميع الفحوصات الأساسية ناجحة" else "✓ All core checks passed",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.success,
+                                )
+                            } else {
+                                failed.forEach { finding ->
+                                    Text(
+                                        text = "• ${if (isRtl) finding.titleAr else finding.titleEn}: ${if (isRtl) finding.detailAr else finding.detailEn}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.warning,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showDiagnostics && liveAudit != null) {
+                val report = liveAudit
+                if (report != null) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("preview_diagnostics_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (isRtl) "تقرير الفحص والأداء (${report.grade})" else "Live Diagnostics (${report.grade})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (report.overallScore >= 80) ext.success else ext.warning,
+                                )
+                                Text(
+                                    text = "${report.overallScore}/100",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ext.accent,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    (if (isRtl) "الأداء" else "Perf") to report.performanceScore,
+                                    "SEO" to report.seoScore,
+                                    (if (isRtl) "الوصول" else "A11y") to report.accessibilityScore,
+                                    (if (isRtl) "الأمان" else "Sec") to report.securityScore,
+                                    (if (isRtl) "الروابط" else "Links") to report.linksScore,
+                                ).forEach { (label, score) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = "$label: $score%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            val failed = report.findings.filter { !it.passed }.take(3)
+                            if (failed.isEmpty()) {
+                                Text(
+                                    text = if (isRtl) "✓ جميع الفحوصات الأساسية ناجحة" else "✓ All core checks passed",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.success,
+                                )
+                            } else {
+                                failed.forEach { finding ->
+                                    Text(
+                                        text = "• ${if (isRtl) finding.titleAr else finding.titleEn}: ${if (isRtl) finding.detailAr else finding.detailEn}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.warning,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

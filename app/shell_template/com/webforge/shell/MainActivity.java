@@ -20,8 +20,11 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.pdf.PdfRenderer;
 import android.hardware.biometrics.BiometricPrompt;
 import android.media.MediaScannerConnection;
 import android.net.ConnectivityManager;
@@ -35,6 +38,7 @@ import android.os.CancellationSignal;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.print.PrintAttributes;
@@ -47,8 +51,11 @@ import android.text.method.HideReturnsTransformationMethod;
 import android.text.method.PasswordTransformationMethod;
 import android.util.Base64;
 import android.util.Log;
+import android.util.LruCache;
+import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -201,6 +208,26 @@ public class MainActivity extends Activity {
     private boolean printPdfEnabled = false;
     private boolean offlinePageCacheEnabled = false;
     private String customOfflineHtml = "";
+    private String pdfDefaultViewerMode = "external";
+
+    private FrameLayout pdfViewerOverlay;
+    private TextView pdfTopBarTitle;
+    private TextView pdfPageCounterView;
+    private Button pdfPrevButton;
+    private Button pdfNextButton;
+    private ImageView pdfPageImageView;
+    private LinearLayout pdfErrorContainer;
+    private TextView pdfErrorMessage;
+    private PdfRenderer activePdfRenderer;
+    private ParcelFileDescriptor activePdfFd;
+    private File activePdfFile;
+    private String activePdfTitle = "document.pdf";
+    private int activePdfPageIndex = 0;
+    private int activePdfPageCount = 0;
+    private final Matrix pdfMatrix = new Matrix();
+    private float pdfScale = 1f;
+    private float pdfBaseScale = 1f;
+    private LruCache<Integer, Bitmap> pdfBitmapCache;
 
     private String pendingSharedText = null;
     private String pendingSharedSubject = null;
@@ -321,6 +348,12 @@ public class MainActivity extends Activity {
             dlLp.setMargins(dpToPx(14), 0, dpToPx(14), dlBottomMargin);
             downloadBanner.setVisibility(View.GONE);
             rootLayout.addView(downloadBanner, dlLp);
+
+            pdfViewerOverlay = buildPdfViewerOverlay(accentInt, themeInt);
+            pdfViewerOverlay.setVisibility(View.GONE);
+            rootLayout.addView(pdfViewerOverlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ));
 
             boolean hasPasswordLock = appLockEnabled && appLockPassword != null && !appLockPassword.trim().isEmpty();
             if (biometricLockEnabled || hasPasswordLock) {
@@ -484,8 +517,17 @@ public class MainActivity extends Activity {
             printPdfEnabled = obj.optBoolean("printPdfEnabled", false);
             offlinePageCacheEnabled = obj.optBoolean("offlinePageCacheEnabled", false);
             customOfflineHtml = obj.optString("customOfflineHtml", "");
+            pdfDefaultViewerMode = normalizePdfViewerMode(obj.optString("pdfDefaultViewerMode", "external"));
         } catch (Throwable ignored) {
         }
+    }
+
+    private String normalizePdfViewerMode(String raw) {
+        if (raw == null) return "external";
+        String lower = raw.trim().toLowerCase(Locale.US);
+        if ("internal".equals(lower)) return "internal";
+        if ("ask".equals(lower) || "system".equals(lower)) return "ask";
+        return "external";
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -637,6 +679,11 @@ public class MainActivity extends Activity {
                             handleDataUrlDownload(rawUrl, "", "");
                         }
                     });
+                    return true;
+                }
+                if (isPdfUrl(rawUrl)) {
+                    final String refererUrl = view != null ? view.getUrl() : homeTargetUrl;
+                    openPdfUrlAsync(rawUrl, refererUrl);
                     return true;
                 }
                 if (!"http".equals(scheme) && !"https".equals(scheme) && !"file".equals(scheme)
@@ -1606,9 +1653,30 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (pdfViewerOverlay != null && pdfViewerOverlay.getVisibility() == View.VISIBLE
+                && activePdfRenderer != null && pdfPageImageView != null) {
+            if (pdfBitmapCache != null) {
+                pdfBitmapCache.evictAll();
+            }
+            pdfPageImageView.post(new Runnable() {
+                @Override
+                public void run() {
+                    renderActivePdfPage();
+                }
+            });
+        }
+    }
+
+    @Override
     public void onBackPressed() {
         if (!isAppUnlocked) {
             finish();
+            return;
+        }
+        if (pdfViewerOverlay != null && pdfViewerOverlay.getVisibility() == View.VISIBLE) {
+            closeInternalPdfViewer();
             return;
         }
         if (customVideoView != null && webView != null && webView.getWebChromeClient() != null) {
@@ -1798,6 +1866,62 @@ public class MainActivity extends Activity {
         public String getSharedText() {
             return pendingSharedText == null ? "" : pendingSharedText;
         }
+
+        @JavascriptInterface
+        public void openPdf(final String urlOrBase64) {
+            if (urlOrBase64 == null || urlOrBase64.trim().isEmpty()) {
+                return;
+            }
+            final String trimmed = urlOrBase64.trim();
+            if (trimmed.startsWith("data:")) {
+                downloadExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleDataUrlDownload(trimmed, "document.pdf", "application/pdf");
+                    }
+                });
+            } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("file://")) {
+                openPdfUrlAsync(trimmed, homeTargetUrl);
+            } else {
+                downloadExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            byte[] decoded = Base64.decode(trimmed, Base64.DEFAULT);
+                            saveStreamToDownloads(new ByteArrayInputStream(decoded), "document.pdf", "application/pdf");
+                        } catch (Throwable err) {
+                            notifyDownloadError(err);
+                        }
+                    }
+                });
+            }
+        }
+
+        @JavascriptInterface
+        public void savePdf(final String fileName, final String base64) {
+            downloadExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String safeName = sanitizeDownloadFileName(
+                                (fileName == null || fileName.trim().isEmpty()) ? "document.pdf" : fileName.trim(),
+                                "application/pdf"
+                        );
+                        if (!safeName.toLowerCase(Locale.US).endsWith(".pdf")) {
+                            safeName = safeName + ".pdf";
+                        }
+                        if (base64 != null && base64.trim().startsWith("data:")) {
+                            handleDataUrlDownload(base64.trim(), safeName, "application/pdf");
+                        } else {
+                            byte[] decoded = Base64.decode(base64 == null ? "" : base64.trim(), Base64.DEFAULT);
+                            saveStreamToDownloads(new ByteArrayInputStream(decoded), safeName, "application/pdf");
+                        }
+                    } catch (Throwable err) {
+                        notifyDownloadError(err);
+                    }
+                }
+            });
+        }
     }
 
     private LinearLayout buildDownloadBanner(int accentInt) {
@@ -1955,6 +2079,28 @@ public class MainActivity extends Activity {
                 + "  }catch(e){}"
                 + "  return origOpen.apply(window,arguments);"
                 + "};"
+                + "function enhanceEmbeddedPdfs(){"
+                + "  try{"
+                + "    var els=document.querySelectorAll('iframe[src],embed[src],object[data]');"
+                + "    for(var i=0;i<els.length;i++){"
+                + "      var el=els[i];"
+                + "      if(el.getAttribute('data-wf-pdf-ready'))continue;"
+                + "      var src=el.getAttribute('src')||el.getAttribute('data')||'';"
+                + "      var lower=src.split('?')[0].split('#')[0].toLowerCase();"
+                + "      if(lower.endsWith('.pdf')||src.indexOf('data:application/pdf')===0){"
+                + "        el.setAttribute('data-wf-pdf-ready','1');"
+                + "        var btn=document.createElement('button');"
+                + "        btn.type='button';"
+                + "        btn.textContent='📄 فتح ملف PDF';"
+                + "        btn.style.cssText='display:block;width:100%;margin:8px 0;padding:12px 16px;border:none;border-radius:12px;background:#5B3DF5;color:#fff;font-weight:700;font-size:14px;cursor:pointer;';"
+                + "        (function(pdfSrc){btn.addEventListener('click',function(){if(window.WebForgeNative&&window.WebForgeNative.openPdf){window.WebForgeNative.openPdf(pdfSrc);}});})(el.src||el.data||src);"
+                + "        if(el.parentNode){el.parentNode.insertBefore(btn,el);}"
+                + "      }"
+                + "    }"
+                + "  }catch(e){}"
+                + "}"
+                + "enhanceEmbeddedPdfs();"
+                + "setTimeout(enhanceEmbeddedPdfs,900);"
                 + "})();";
         try {
             webView.evaluateJavascript(js, null);
@@ -2054,6 +2200,13 @@ public class MainActivity extends Activity {
         try {
             cookie = CookieManager.getInstance().getCookie(urlStr);
         } catch (Throwable ignored) {
+        }
+
+        // For PDF files, download cleanly into Downloads + cache/pdfs so internal/WPS viewer launches right away
+        if (isPdfDocument(initialName, mimeType) || isPdfUrl(urlStr)) {
+            downloadViaHttpUrlConnection(urlStr, userAgent, cookie, referer, contentDisposition,
+                    (mimeType == null || mimeType.trim().isEmpty()) ? "application/pdf" : mimeType, initialName);
+            return;
         }
 
         // First try system DownloadManager and verify it doesn't immediately reject or fail
@@ -2213,6 +2366,26 @@ public class MainActivity extends Activity {
     private void saveStreamToDownloads(InputStream in, String rawFileName, String rawMimeType) throws Exception {
         String resolvedMime = normalizeMimeType(rawMimeType, rawFileName);
         String finalName = sanitizeDownloadFileName(rawFileName, resolvedMime);
+        final boolean isPdf = isPdfDocument(finalName, resolvedMime);
+        File cachedPdfFile = null;
+        InputStream streamToSave = in;
+
+        if (isPdf) {
+            if (!finalName.toLowerCase(Locale.US).endsWith(".pdf")) {
+                finalName = finalName + ".pdf";
+            }
+            resolvedMime = "application/pdf";
+            File pdfCacheDir = new File(getCacheDir(), "pdfs");
+            if (!pdfCacheDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                pdfCacheDir.mkdirs();
+            }
+            cachedPdfFile = uniqueTargetFile(pdfCacheDir, finalName);
+            try (FileOutputStream cacheFos = new FileOutputStream(cachedPdfFile)) {
+                copyStream(in, cacheFos);
+            }
+            streamToSave = new FileInputStream(cachedPdfFile);
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentResolver resolver = getContentResolver();
@@ -2224,6 +2397,9 @@ public class MainActivity extends Activity {
 
             Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
             if (itemUri == null) {
+                if (streamToSave != in) {
+                    try { streamToSave.close(); } catch (Throwable ignored) {}
+                }
                 throw new IllegalStateException("MediaStore insert failed");
             }
             try {
@@ -2231,12 +2407,16 @@ public class MainActivity extends Activity {
                     if (out == null) {
                         throw new IllegalStateException("Cannot open MediaStore stream");
                     }
-                    copyStream(in, out);
+                    copyStream(streamToSave, out);
+                } finally {
+                    if (streamToSave != in) {
+                        try { streamToSave.close(); } catch (Throwable ignored) {}
+                    }
                 }
                 ContentValues doneValues = new ContentValues();
                 doneValues.put(MediaStore.MediaColumns.IS_PENDING, 0);
                 resolver.update(itemUri, doneValues, null, null);
-                notifyDownloadSuccess(finalName, resolvedMime, itemUri);
+                notifyDownloadSuccess(finalName, resolvedMime, itemUri, cachedPdfFile);
             } catch (Throwable err) {
                 try {
                     resolver.delete(itemUri, null, null);
@@ -2268,8 +2448,12 @@ public class MainActivity extends Activity {
 
             File destFile = uniqueTargetFile(dir, finalName);
             try (FileOutputStream fos = new FileOutputStream(destFile)) {
-                copyStream(in, fos);
+                copyStream(streamToSave, fos);
                 fos.flush();
+            } finally {
+                if (streamToSave != in) {
+                    try { streamToSave.close(); } catch (Throwable ignored) {}
+                }
             }
 
             final AtomicReference<Uri> scannedUriRef = new AtomicReference<>(null);
@@ -2291,10 +2475,14 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
             Uri safeUri = scannedUriRef.get();
-            if (safeUri == null && Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-                safeUri = Uri.fromFile(destFile);
+            if (safeUri == null) {
+                if (cachedPdfFile != null) {
+                    safeUri = ShellFileProvider.uriForCacheFile(this, "pdfs/" + cachedPdfFile.getName());
+                } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                    safeUri = Uri.fromFile(destFile);
+                }
             }
-            notifyDownloadSuccess(destFile.getName(), resolvedMime, safeUri);
+            notifyDownloadSuccess(destFile.getName(), resolvedMime, safeUri, cachedPdfFile);
         }
     }
 
@@ -2374,6 +2562,10 @@ public class MainActivity extends Activity {
     }
 
     private void notifyDownloadSuccess(final String fileName, final String mimeType, final Uri uri) {
+        notifyDownloadSuccess(fileName, mimeType, uri, null);
+    }
+
+    private void notifyDownloadSuccess(final String fileName, final String mimeType, final Uri uri, final File cachedPdfFile) {
         handler.post(new Runnable() {
             @Override
             public void run() {
@@ -2384,12 +2576,19 @@ public class MainActivity extends Activity {
                     downloadOpenButton.setOnClickListener(new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
-                            openDownloadedUri(uri, mimeType);
+                            if (cachedPdfFile != null && cachedPdfFile.exists()) {
+                                handlePdfFile(cachedPdfFile, fileName);
+                            } else {
+                                openDownloadedUri(uri, mimeType);
+                            }
                         }
                     });
                     downloadBanner.setVisibility(View.VISIBLE);
                     handler.removeCallbacks(hideDownloadBannerRunnable);
                     handler.postDelayed(hideDownloadBannerRunnable, 12000L);
+                }
+                if (cachedPdfFile != null && cachedPdfFile.exists()) {
+                    handlePdfFile(cachedPdfFile, fileName);
                 }
             }
         });
@@ -2430,9 +2629,631 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isPdfUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        String clean = rawUrl.trim();
+        int hashIdx = clean.indexOf('#');
+        if (hashIdx >= 0) clean = clean.substring(0, hashIdx);
+        int qIdx = clean.indexOf('?');
+        if (qIdx >= 0) clean = clean.substring(0, qIdx);
+        return clean.toLowerCase(Locale.US).endsWith(".pdf");
+    }
+
+    private boolean isPdfDocument(String fileName, String mimeType) {
+        if (mimeType != null && mimeType.trim().toLowerCase(Locale.US).startsWith("application/pdf")) {
+            return true;
+        }
+        return fileName != null && fileName.trim().toLowerCase(Locale.US).endsWith(".pdf");
+    }
+
+    private void openPdfUrlAsync(final String rawUrl, final String refererUrl) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(MainActivity.this, "جارٍ فتح ملف PDF...", Toast.LENGTH_SHORT).show();
+            }
+        });
+        downloadExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String suggested = sanitizeDownloadFileName(URLUtil.guessFileName(rawUrl, null, "application/pdf"), "application/pdf");
+                    if (!suggested.toLowerCase(Locale.US).endsWith(".pdf")) {
+                        suggested = suggested + ".pdf";
+                    }
+                    String virtualHttp = "http://" + VIRTUAL_HOST + "/";
+                    String virtualHttps = "https://" + VIRTUAL_HOST + "/";
+                    String assetPath = null;
+                    if (rawUrl.startsWith(virtualHttps)) {
+                        assetPath = "www/" + rawUrl.substring(virtualHttps.length()).split("[?#]")[0];
+                    } else if (rawUrl.startsWith(virtualHttp)) {
+                        assetPath = "www/" + rawUrl.substring(virtualHttp.length()).split("[?#]")[0];
+                    } else if (rawUrl.startsWith("file:///android_asset/")) {
+                        assetPath = rawUrl.substring("file:///android_asset/".length()).split("[?#]")[0];
+                    }
+                    if (assetPath != null) {
+                        File pdfCacheDir = new File(getCacheDir(), "pdfs");
+                        if (!pdfCacheDir.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            pdfCacheDir.mkdirs();
+                        }
+                        final File outFile = uniqueTargetFile(pdfCacheDir, suggested);
+                        try (InputStream is = getAssets().open(assetPath);
+                             FileOutputStream fos = new FileOutputStream(outFile)) {
+                            copyStream(is, fos);
+                        }
+                        final String displayTitle = suggested;
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                handlePdfFile(outFile, displayTitle);
+                            }
+                        });
+                        return;
+                    }
+                    startHttpDownload(rawUrl, webView != null ? webView.getSettings().getUserAgentString() : null,
+                            null, "application/pdf", suggested, refererUrl);
+                } catch (Throwable err) {
+                    notifyDownloadError(err);
+                }
+            }
+        });
+    }
+
+    private void handlePdfFile(final File cachePdfFile, final String displayName) {
+        if (cachePdfFile == null || !cachePdfFile.exists()) {
+            return;
+        }
+        final String title = (displayName != null && !displayName.trim().isEmpty())
+                ? displayName.trim()
+                : cachePdfFile.getName();
+        String mode = normalizePdfViewerMode(pdfDefaultViewerMode);
+        if ("internal".equals(mode)) {
+            openInternalPdfViewer(cachePdfFile, title);
+        } else if ("ask".equals(mode)) {
+            try {
+                new AlertDialog.Builder(this)
+                        .setTitle(title)
+                        .setMessage("اختر طريقة فتح ملف PDF\nChoose how to open PDF")
+                        .setPositiveButton("تطبيق خارجي / WPS", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                openPdfExternal(cachePdfFile, title);
+                            }
+                        })
+                        .setNegativeButton("العارض الداخلي", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                openInternalPdfViewer(cachePdfFile, title);
+                            }
+                        })
+                        .setNeutralButton("إلغاء", null)
+                        .show();
+            } catch (Throwable ignored) {
+                openInternalPdfViewer(cachePdfFile, title);
+            }
+        } else {
+            openPdfExternal(cachePdfFile, title);
+        }
+    }
+
+    private void openPdfExternal(File cachePdfFile, String title) {
+        try {
+            Uri uri = ShellFileProvider.uriForCacheFile(this, "pdfs/" + cachePdfFile.getName());
+            String[] wpsPackages = new String[]{
+                    "cn.wps.moffice_eng",
+                    "cn.wps.moffice_i18n",
+                    "cn.wps.moffice",
+                    "com.kingsoft.moffice_eng"
+            };
+            PackageManager pm = getPackageManager();
+            for (String pkg : wpsPackages) {
+                Intent wpsIntent = new Intent(Intent.ACTION_VIEW);
+                wpsIntent.setDataAndType(uri, "application/pdf");
+                wpsIntent.setPackage(pkg);
+                wpsIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (wpsIntent.resolveActivity(pm) != null) {
+                    startActivity(wpsIntent);
+                    return;
+                }
+            }
+            Intent generic = new Intent(Intent.ACTION_VIEW);
+            generic.setDataAndType(uri, "application/pdf");
+            generic.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (generic.resolveActivity(pm) != null) {
+                startActivity(Intent.createChooser(generic, title));
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        Toast.makeText(this, "لا يوجد تطبيق PDF خارجي — تم الفتح بالعارض الداخلي", Toast.LENGTH_SHORT).show();
+        openInternalPdfViewer(cachePdfFile, title);
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private FrameLayout buildPdfViewerOverlay(int accentInt, int themeInt) {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(0xFF0C0A20);
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        // Top Bar
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(0xFF151232);
+        topBar.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6));
+
+        TextView backBtn = new TextView(this);
+        backBtn.setText("✕");
+        backBtn.setTextColor(Color.WHITE);
+        backBtn.setTextSize(18f);
+        backBtn.setGravity(Gravity.CENTER);
+        backBtn.setMinWidth(dpToPx(48));
+        backBtn.setMinHeight(dpToPx(48));
+        backBtn.setContentDescription("إغلاق عارض PDF");
+        backBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeInternalPdfViewer();
+            }
+        });
+        topBar.addView(backBtn);
+
+        pdfTopBarTitle = new TextView(this);
+        pdfTopBarTitle.setTextColor(Color.WHITE);
+        pdfTopBarTitle.setTextSize(14f);
+        pdfTopBarTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        pdfTopBarTitle.setSingleLine(true);
+        pdfTopBarTitle.setEllipsize(TextUtils.TruncateAt.END);
+        topBar.addView(pdfTopBarTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+
+        TextView shareBtn = new TextView(this);
+        shareBtn.setText("مشاركة");
+        shareBtn.setTextColor(accentInt);
+        shareBtn.setTextSize(13f);
+        shareBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        shareBtn.setGravity(Gravity.CENTER);
+        shareBtn.setMinWidth(dpToPx(48));
+        shareBtn.setMinHeight(dpToPx(48));
+        shareBtn.setPadding(dpToPx(8), 0, dpToPx(8), 0);
+        shareBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareActivePdfFile();
+            }
+        });
+        topBar.addView(shareBtn);
+
+        TextView extBtn = new TextView(this);
+        extBtn.setText("خارجي");
+        extBtn.setTextColor(0xFF34E0A1);
+        extBtn.setTextSize(13f);
+        extBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        extBtn.setGravity(Gravity.CENTER);
+        extBtn.setMinWidth(dpToPx(48));
+        extBtn.setMinHeight(dpToPx(48));
+        extBtn.setPadding(dpToPx(8), 0, dpToPx(8), 0);
+        extBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activePdfFile != null && activePdfFile.exists()) {
+                    openPdfExternal(activePdfFile, activePdfTitle);
+                }
+            }
+        });
+        topBar.addView(extBtn);
+
+        column.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        // Center PDF Canvas + Error Container
+        FrameLayout centerFrame = new FrameLayout(this);
+        centerFrame.setBackgroundColor(0xFF100E28);
+
+        pdfPageImageView = new ImageView(this);
+        pdfPageImageView.setScaleType(ImageView.ScaleType.MATRIX);
+        pdfPageImageView.setBackgroundColor(0xFF100E28);
+        centerFrame.addView(pdfPageImageView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        final ScaleGestureDetector scaleDetector = new ScaleGestureDetector(
+                this,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScale(ScaleGestureDetector detector) {
+                        float prev = pdfScale;
+                        float next = Math.max(1f, Math.min(5f, prev * detector.getScaleFactor()));
+                        float factor = next / prev;
+                        pdfScale = next;
+                        pdfMatrix.postScale(factor, factor, detector.getFocusX(), detector.getFocusY());
+                        constrainPdfMatrix();
+                        pdfPageImageView.setImageMatrix(pdfMatrix);
+                        return true;
+                    }
+                }
+        );
+        final GestureDetector gestureDetector = new GestureDetector(
+                this,
+                new GestureDetector.SimpleOnGestureListener() {
+                    @Override
+                    public boolean onDown(MotionEvent e) {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onDoubleTap(MotionEvent e) {
+                        if (pdfScale > 1.25f) {
+                            resetPdfMatrixFit();
+                        } else {
+                            float target = 2.5f;
+                            float factor = target / pdfScale;
+                            pdfScale = target;
+                            pdfMatrix.postScale(factor, factor, e.getX(), e.getY());
+                            constrainPdfMatrix();
+                            pdfPageImageView.setImageMatrix(pdfMatrix);
+                        }
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
+                        if (pdfScale > 1.02f) {
+                            pdfMatrix.postTranslate(-distanceX, -distanceY);
+                            constrainPdfMatrix();
+                            pdfPageImageView.setImageMatrix(pdfMatrix);
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+        );
+        pdfPageImageView.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                boolean s = scaleDetector.onTouchEvent(event);
+                boolean g = gestureDetector.onTouchEvent(event);
+                return s || g;
+            }
+        });
+
+        pdfErrorContainer = new LinearLayout(this);
+        pdfErrorContainer.setOrientation(LinearLayout.VERTICAL);
+        pdfErrorContainer.setGravity(Gravity.CENTER);
+        pdfErrorContainer.setPadding(dpToPx(24), dpToPx(24), dpToPx(24), dpToPx(24));
+        pdfErrorContainer.setVisibility(View.GONE);
+
+        pdfErrorMessage = new TextView(this);
+        pdfErrorMessage.setTextColor(0xFFFF7A90);
+        pdfErrorMessage.setTextSize(15f);
+        pdfErrorMessage.setGravity(Gravity.CENTER);
+        pdfErrorMessage.setPadding(0, 0, 0, dpToPx(16));
+        pdfErrorContainer.addView(pdfErrorMessage);
+
+        Button retryExtBtn = new Button(this);
+        retryExtBtn.setText("فتح بتطبيق خارجي (WPS / PDF)");
+        retryExtBtn.setTextColor(0xFF0C0A20);
+        retryExtBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable errBtnBg = new GradientDrawable();
+        errBtnBg.setColor(accentInt);
+        errBtnBg.setCornerRadius(dpToPx(12));
+        retryExtBtn.setBackground(errBtnBg);
+        retryExtBtn.setMinHeight(dpToPx(48));
+        retryExtBtn.setPadding(dpToPx(16), dpToPx(10), dpToPx(16), dpToPx(10));
+        retryExtBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activePdfFile != null && activePdfFile.exists()) {
+                    openPdfExternal(activePdfFile, activePdfTitle);
+                }
+            }
+        });
+        pdfErrorContainer.addView(retryExtBtn);
+        centerFrame.addView(pdfErrorContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        column.addView(centerFrame, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+
+        // Bottom Pager Bar
+        LinearLayout bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setGravity(Gravity.CENTER);
+        bottomBar.setBackgroundColor(0xFF151232);
+        bottomBar.setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(8));
+
+        pdfPrevButton = new Button(this);
+        pdfPrevButton.setText("◀ السابق");
+        pdfPrevButton.setTextColor(Color.WHITE);
+        pdfPrevButton.setAllCaps(false);
+        pdfPrevButton.setMinHeight(dpToPx(48));
+        GradientDrawable navBtnBg = new GradientDrawable();
+        navBtnBg.setColor(themeInt);
+        navBtnBg.setCornerRadius(dpToPx(10));
+        pdfPrevButton.setBackground(navBtnBg);
+        pdfPrevButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activePdfPageIndex > 0) {
+                    activePdfPageIndex--;
+                    renderActivePdfPage();
+                }
+            }
+        });
+        bottomBar.addView(pdfPrevButton);
+
+        pdfPageCounterView = new TextView(this);
+        pdfPageCounterView.setTextColor(Color.WHITE);
+        pdfPageCounterView.setTextSize(14f);
+        pdfPageCounterView.setTypeface(Typeface.DEFAULT_BOLD);
+        pdfPageCounterView.setGravity(Gravity.CENTER);
+        pdfPageCounterView.setPadding(dpToPx(16), 0, dpToPx(16), 0);
+        bottomBar.addView(pdfPageCounterView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ));
+
+        pdfNextButton = new Button(this);
+        pdfNextButton.setText("التالي ▶");
+        pdfNextButton.setTextColor(Color.WHITE);
+        pdfNextButton.setAllCaps(false);
+        pdfNextButton.setMinHeight(dpToPx(48));
+        GradientDrawable navBtnBg2 = new GradientDrawable();
+        navBtnBg2.setColor(themeInt);
+        navBtnBg2.setCornerRadius(dpToPx(10));
+        pdfNextButton.setBackground(navBtnBg2);
+        pdfNextButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activePdfPageIndex + 1 < activePdfPageCount) {
+                    activePdfPageIndex++;
+                    renderActivePdfPage();
+                }
+            }
+        });
+        bottomBar.addView(pdfNextButton);
+
+        column.addView(bottomBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        overlay.addView(column);
+        return overlay;
+    }
+
+    private void openInternalPdfViewer(File pdfFile, String title) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            openPdfExternal(pdfFile, title);
+            return;
+        }
+        closePdfResources();
+        activePdfFile = pdfFile;
+        activePdfTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : pdfFile.getName();
+        activePdfPageIndex = 0;
+        activePdfPageCount = 0;
+
+        if (pdfTopBarTitle != null) {
+            pdfTopBarTitle.setText(activePdfTitle);
+        }
+        if (pdfViewerOverlay != null) {
+            pdfViewerOverlay.setVisibility(View.VISIBLE);
+        }
+        if (pdfErrorContainer != null) {
+            pdfErrorContainer.setVisibility(View.GONE);
+        }
+        if (pdfBitmapCache == null) {
+            int maxKb = (int) Math.min(24576L, Math.max(4096L, (Runtime.getRuntime().maxMemory() / 1024L) / 8L));
+            pdfBitmapCache = new LruCache<Integer, Bitmap>(maxKb) {
+                @Override
+                protected int sizeOf(Integer key, Bitmap value) {
+                    return Math.max(1, value.getByteCount() / 1024);
+                }
+            };
+        } else {
+            pdfBitmapCache.evictAll();
+        }
+
+        try {
+            activePdfFd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY);
+            activePdfRenderer = new PdfRenderer(activePdfFd);
+            activePdfPageCount = activePdfRenderer.getPageCount();
+            if (activePdfPageCount <= 0) {
+                showPdfOverlayError("ملف PDF فارغ أو لا يحتوي على صفحات\nPDF has no pages");
+                return;
+            }
+            pdfPageImageView.post(new Runnable() {
+                @Override
+                public void run() {
+                    renderActivePdfPage();
+                }
+            });
+        } catch (SecurityException sec) {
+            showPdfOverlayError("ملف PDF محمي بكلمة مرور — جرّب فتحه بتطبيق خارجي مثل WPS\nPassword-protected PDF");
+        } catch (Throwable err) {
+            showPdfOverlayError("تعذر عرض ملف PDF: " + (err.getMessage() != null ? err.getMessage() : "تالف"));
+        }
+    }
+
+    private void showPdfOverlayError(String message) {
+        if (pdfPageImageView != null) {
+            pdfPageImageView.setImageBitmap(null);
+        }
+        if (pdfErrorMessage != null) {
+            pdfErrorMessage.setText(message);
+        }
+        if (pdfErrorContainer != null) {
+            pdfErrorContainer.setVisibility(View.VISIBLE);
+        }
+        if (pdfPageCounterView != null) {
+            pdfPageCounterView.setText("0 / 0");
+        }
+        if (pdfPrevButton != null) pdfPrevButton.setEnabled(false);
+        if (pdfNextButton != null) pdfNextButton.setEnabled(false);
+    }
+
+    private void renderActivePdfPage() {
+        if (activePdfRenderer == null || activePdfPageCount <= 0 || pdfPageImageView == null) {
+            return;
+        }
+        if (activePdfPageIndex < 0) activePdfPageIndex = 0;
+        if (activePdfPageIndex >= activePdfPageCount) activePdfPageIndex = activePdfPageCount - 1;
+
+        if (pdfPageCounterView != null) {
+            pdfPageCounterView.setText((activePdfPageIndex + 1) + " / " + activePdfPageCount);
+        }
+        if (pdfPrevButton != null) {
+            pdfPrevButton.setEnabled(activePdfPageIndex > 0);
+            pdfPrevButton.setAlpha(activePdfPageIndex > 0 ? 1f : 0.4f);
+        }
+        if (pdfNextButton != null) {
+            pdfNextButton.setEnabled(activePdfPageIndex + 1 < activePdfPageCount);
+            pdfNextButton.setAlpha(activePdfPageIndex + 1 < activePdfPageCount ? 1f : 0.4f);
+        }
+
+        Bitmap cached = pdfBitmapCache != null ? pdfBitmapCache.get(activePdfPageIndex) : null;
+        if (cached != null && !cached.isRecycled()) {
+            pdfPageImageView.setImageBitmap(cached);
+            resetPdfMatrixFit();
+            return;
+        }
+
+        PdfRenderer.Page page = null;
+        try {
+            page = activePdfRenderer.openPage(activePdfPageIndex);
+            int viewW = pdfPageImageView.getWidth() > 0
+                    ? pdfPageImageView.getWidth()
+                    : getResources().getDisplayMetrics().widthPixels;
+            int targetW = Math.max(720, Math.min(2048, viewW * 2));
+            int targetH = Math.max(1, Math.round(targetW * ((float) page.getHeight() / (float) Math.max(1, page.getWidth()))));
+            Bitmap bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+            bmp.eraseColor(Color.WHITE);
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            if (pdfBitmapCache != null) {
+                pdfBitmapCache.put(activePdfPageIndex, bmp);
+            }
+            pdfPageImageView.setImageBitmap(bmp);
+            resetPdfMatrixFit();
+        } catch (Throwable err) {
+            showPdfOverlayError("تعذر عرض الصفحة: " + String.valueOf(err.getMessage()));
+        } finally {
+            if (page != null) {
+                try {
+                    page.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void resetPdfMatrixFit() {
+        if (pdfPageImageView == null || pdfPageImageView.getDrawable() == null) return;
+        float vw = pdfPageImageView.getWidth();
+        float vh = pdfPageImageView.getHeight();
+        float bw = pdfPageImageView.getDrawable().getIntrinsicWidth();
+        float bh = pdfPageImageView.getDrawable().getIntrinsicHeight();
+        if (vw <= 0f || vh <= 0f || bw <= 0f || bh <= 0f) return;
+
+        float scale = Math.min(vw / bw, vh / bh);
+        float dx = (vw - bw * scale) / 2f;
+        float dy = (vh - bh * scale) / 2f;
+        pdfBaseScale = scale;
+        pdfScale = 1f;
+        pdfMatrix.reset();
+        pdfMatrix.postScale(scale, scale);
+        pdfMatrix.postTranslate(dx, dy);
+        pdfPageImageView.setImageMatrix(pdfMatrix);
+    }
+
+    private void constrainPdfMatrix() {
+        if (pdfPageImageView == null || pdfPageImageView.getDrawable() == null) return;
+        float vw = pdfPageImageView.getWidth();
+        float vh = pdfPageImageView.getHeight();
+        RectF rect = new RectF(
+                0f,
+                0f,
+                pdfPageImageView.getDrawable().getIntrinsicWidth(),
+                pdfPageImageView.getDrawable().getIntrinsicHeight()
+        );
+        pdfMatrix.mapRect(rect);
+        float dx = 0f;
+        float dy = 0f;
+        if (rect.width() <= vw) {
+            dx = (vw - rect.width()) / 2f - rect.left;
+        } else if (rect.left > 0f) {
+            dx = -rect.left;
+        } else if (rect.right < vw) {
+            dx = vw - rect.right;
+        }
+        if (rect.height() <= vh) {
+            dy = (vh - rect.height()) / 2f - rect.top;
+        } else if (rect.top > 0f) {
+            dy = -rect.top;
+        } else if (rect.bottom < vh) {
+            dy = vh - rect.bottom;
+        }
+        pdfMatrix.postTranslate(dx, dy);
+    }
+
+    private void shareActivePdfFile() {
+        if (activePdfFile == null || !activePdfFile.exists()) return;
+        try {
+            Uri uri = ShellFileProvider.uriForCacheFile(this, "pdfs/" + activePdfFile.getName());
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("application/pdf");
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.putExtra(Intent.EXTRA_SUBJECT, activePdfTitle);
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, activePdfTitle));
+        } catch (Throwable err) {
+            Toast.makeText(this, "تعذر مشاركة PDF", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void closeInternalPdfViewer() {
+        if (pdfViewerOverlay != null) {
+            pdfViewerOverlay.setVisibility(View.GONE);
+        }
+        closePdfResources();
+    }
+
+    private void closePdfResources() {
+        if (pdfBitmapCache != null) {
+            try {
+                pdfBitmapCache.evictAll();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (activePdfRenderer != null) {
+            try {
+                activePdfRenderer.close();
+            } catch (Throwable ignored) {
+            }
+            activePdfRenderer = null;
+        }
+        if (activePdfFd != null) {
+            try {
+                activePdfFd.close();
+            } catch (Throwable ignored) {
+            }
+            activePdfFd = null;
+        }
+    }
+
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(hideDownloadBannerRunnable);
+        closePdfResources();
         try {
             downloadExecutor.shutdownNow();
         } catch (Throwable ignored) {

@@ -1112,6 +1112,36 @@ fun AndroidConfigSheet(
             ) {
                 onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(printPdfEnabled = it)) }
             }
+            Text(
+                text = strings.pdfViewerModeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+            )
+            val normPdfMode = when (config.pdfDefaultViewerMode.lowercase()) {
+                "internal" -> "internal"
+                "system", "ask" -> "ask"
+                else -> "external"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "external" to strings.pdfModeExternalLabel,
+                    "internal" to strings.pdfModeInternalLabel,
+                    "ask" to strings.pdfModeAskLabel,
+                ).forEach { (key, lbl) ->
+                    FilterChip(
+                        selected = normPdfMode == key,
+                        onClick = {
+                            onConfigChange { c -> c.copy(webToApp = c.webToApp.copy(pdfDefaultViewerMode = key)) }
+                        },
+                        label = { Text(lbl, maxLines = 1) },
+                        modifier = Modifier.testTag("export_pdf_mode_$key"),
+                    )
+                }
+            }
             ToggleLine(
                 if (isRtl) "تفعيل كاش أوفلاين متقدم للعرض بدون إنترنت" else "Advanced Offline Page Cache",
                 config.offlinePageCacheEnabled,

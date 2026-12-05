@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
 import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -96,6 +97,7 @@ import com.example.domain.pdf.PdfPageRenderer
 import com.example.domain.pdf.PdfPageText
 import com.example.domain.pdf.PdfSearchMatch
 import com.example.domain.pdf.PdfTextExtractor
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -128,8 +130,10 @@ fun PdfReaderDialog(
     onSharePdf: (ActivePdfDocument) -> Unit,
     onSaveCopyPdf: (ActivePdfDocument) -> Unit,
     onOpenWithExternal: (ActivePdfDocument, String?, Boolean) -> Unit,
+    onEmbedPdfInProject: ((ActivePdfDocument) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
     val context = LocalContext.current
 
@@ -179,7 +183,11 @@ fun PdfReaderDialog(
                 }
             }
         } else {
-            openError = renderer.openError ?: if (isRtl) "تعذر فتح ملف PDF أو الملف محمي بكلمة مرور." else "Unable to open PDF (file may be corrupted or password-protected)."
+            openError = if (renderer.isPasswordProtected) {
+                strings.pdfPasswordProtectedError
+            } else {
+                renderer.openError ?: strings.pdfPasswordProtectedError
+            }
             isOpening = false
         }
     }
@@ -287,12 +295,12 @@ fun PdfReaderDialog(
                             }
                         }
 
-                        // Secondary quick action strip (Save Copy, Share, Open with WPS/External)
+                        // Secondary quick action strip (Save Copy, Share, Embed, Open with WPS/External)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             OutlinedButton(
@@ -301,13 +309,29 @@ fun PdfReaderDialog(
                                 modifier = Modifier.weight(1f).testTag("pdf_wps_open_btn"),
                             ) {
                                 Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp), tint = ext.accent)
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = if (isRtl) "فتح بـ WPS / خارجي" else "Open With / WPS",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelMedium,
                                 )
+                            }
+                            if (onEmbedPdfInProject != null) {
+                                OutlinedButton(
+                                    onClick = { onEmbedPdfInProject(document) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).testTag("pdf_embed_in_project_btn"),
+                                ) {
+                                    Icon(Icons.Rounded.Code, null, modifier = Modifier.size(16.dp), tint = ext.softViolet)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = strings.embedPdfInProject,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = { onSharePdf(document) },

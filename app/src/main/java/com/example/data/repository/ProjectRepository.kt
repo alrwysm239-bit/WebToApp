@@ -189,8 +189,17 @@ class ProjectRepository(
         dao.softDeleteProject(projectId, System.currentTimeMillis())
     }
 
+    suspend fun softDeleteProjects(projectIds: Set<Long>) {
+        val now = System.currentTimeMillis()
+        projectIds.forEach { dao.softDeleteProject(it, now) }
+    }
+
     suspend fun restoreProject(projectId: Long) {
         dao.restoreProject(projectId)
+    }
+
+    suspend fun restoreProjects(projectIds: Set<Long>) {
+        projectIds.forEach { dao.restoreProject(it) }
     }
 
     suspend fun emptyTrash() {
@@ -266,6 +275,22 @@ class ProjectRepository(
         }
         return ZipArchiveManager.buildMultiProjectBackupZip(
             projects = all,
+            historyByProject = historyMap,
+            decodeAssetsFn = ::decodeAssets,
+        )
+    }
+
+    suspend fun exportSelectedProjectsZipBytes(projectIds: Set<Long>): ByteArray? {
+        if (projectIds.isEmpty()) return null
+        val selected = projectIds.mapNotNull { dao.getProjectById(it) }.filter { !it.isDeleted }
+        if (selected.isEmpty()) return null
+        val historyMap = linkedMapOf<Long, List<ProjectHistoryEntity>>()
+        selected.forEach { p ->
+            val snaps = dao.getHistoryForProjectOnce(p.id)
+            if (snaps.isNotEmpty()) historyMap[p.id] = snaps
+        }
+        return ZipArchiveManager.buildMultiProjectBackupZip(
+            projects = selected,
             historyByProject = historyMap,
             decodeAssetsFn = ::decodeAssets,
         )

@@ -225,6 +225,20 @@ object CodeLinterAndAudit {
 
     fun applyCodeFix(html: String, fixType: String, appName: String): String = when (fixType) {
         "ADD_DOCTYPE" -> if (html.contains("<!doctype", ignoreCase = true)) html else "<!DOCTYPE html>\n$html"
+        "ADD_LANG" -> {
+            val hasArabic = html.any { it in '\u0600'..'\u06FF' }
+            val langAttr = if (hasArabic) "lang=\"ar\" dir=\"rtl\"" else "lang=\"en\""
+            if (Regex("""<html\b[^>]*\blang\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(html)) {
+                html
+            } else {
+                val match = Regex("""<html\b([^>]*)>""", RegexOption.IGNORE_CASE).find(html)
+                if (match != null) {
+                    html.replaceRange(match.range, "<html $langAttr${match.groupValues[1]}>")
+                } else {
+                    html
+                }
+            }
+        }
         "ADD_SEO" -> HtmlToolkit.injectViewportSeoAndIcon(html, appName, "Built with WebForge", "#5B3DF5", true)
         "ADD_ALT" -> Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
             .replace(html) { m ->
@@ -689,4 +703,179 @@ object CodeLinterAndAudit {
         }
         return result
     }
+
+    data class SecretFinding(
+        val label: String,
+        val snippetMasked: String,
+        val line: Int,
+        val filePath: String = "index.html",
+    )
+
+    data class SecurityScanReport(
+        val secretFindings: List<SecretFinding>,
+        val externalScripts: List<String>,
+    )
+
+    fun scanSecuritySecretsAndScripts(
+        html: String,
+        assets: List<ProjectAsset>,
+    ): SecurityScanReport {
+        val secretFindings = mutableListOf<SecretFinding>()
+        val patterns = listOf(
+            "Google / Firebase API Key" to Regex("""AIza[0-9A-Za-z\-_]{35}"""),
+            "OpenAI API Key" to Regex("""sk-[0-9A-Za-z]{20,}"""),
+            "GitHub Personal Access Token" to Regex("""ghp_[0-9A-Za-z]{30,}"""),
+            "AWS Access Key ID" to Regex("""AKIA[0-9A-Z]{16}"""),
+            "Bearer Auth Token" to Regex("""Bearer\s+[A-Za-z0-9\-._~+/]{16,}=*"""),
+            "Hardcoded Password" to Regex("""password\s*[:=]\s*["'][^"']{4,}["']""", RegexOption.IGNORE_CASE),
+        )
+
+        fun maskSecret(raw: String): String {
+            if (raw.length <= 10) return "***"
+            return "${raw.take(6)}••••${raw.takeLast(4)}"
+        }
+
+        fun scanContent(path: String, text: String) {
+            text.lineSequence().forEachIndexed { idx, lineText ->
+                for ((label, regex) in patterns) {
+                    val m = regex.find(lineText)
+                    if (m != null) {
+                        secretFindings += SecretFinding(
+                            label = label,
+                            snippetMasked = maskSecret(m.value),
+                            line = idx + 1,
+                            filePath = path,
+                        )
+                    }
+                }
+            }
+        }
+
+        scanContent("index.html", html)
+        assets.forEach { asset ->
+            if (asset.isText && !asset.textContent.isNullOrBlank()) {
+                scanContent(asset.path, asset.textContent)
+            }
+        }
+
+        val externalScripts = linkedSetOf<String>()
+        val scriptRegex = Regex("""<script\b[^>]*\bsrc\s*=\s*["'](https?://[^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+        scriptRegex.findAll(html).forEach { externalScripts.add(it.groupValues[1].trim()) }
+        assets.filter { it.isText && it.path.endsWith(".html", true) && !it.textContent.isNullOrBlank() }
+            .forEach { asset ->
+                scriptRegex.findAll(asset.textContent!!).forEach { externalScripts.add(it.groupValues[1].trim()) }
+            }
+
+        return SecurityScanReport(
+            secretFindings = secretFindings.take(40),
+            externalScripts = externalScripts.toList(),
+        )
+    }
+
+    fun splitSingleHtmlToProjectFiles(
+        html: String,
+        existingAssets: List<ProjectAsset>,
+    ): Triple<String, List<ProjectAsset>, Int> {
+        var workingHtml = html
+        val nextAssets = existingAssets.toMutableList()
+        var extractedCount = 0
+
+        // 1. Extract inline <style>...</style> -> styles/styles.css
+        val styleRegex = Regex("""<style\b[^>]*>([\s\S]*?)</style>""", RegexOption.IGNORE_CASE)
+        val cssChunks = mutableListOf<String>()
+        workingHtml = styleRegex.replace(workingHtml) { match ->
+            val inner = match.groupValues[1].trim()
+            if (inner.isNotEmpty()) {
+                cssChunks += inner
+                extractedCount++
+                if (cssChunks.size == 1) """<link rel="stylesheet" href="styles/styles.css">""" else ""
+            } else {
+                match.value
+            }
+        }
+        if (cssChunks.isNotEmpty()) {
+            val cssText = cssChunks.joinToString("\n\n")
+            val existingCss = nextAssets.firstOrNull { it.path.equals("styles/styles.css", true) }?.textContent
+            val mergedCss = if (!existingCss.isNullOrBlank() && !existingCss.contains(cssText)) {
+                "$existingCss\n\n$cssText"
+            } else {
+                cssText
+            }
+            nextAssets.removeAll { it.path.equals("styles/styles.css", true) }
+            nextAssets += ProjectAsset(
+                path = "styles/styles.css",
+                mimeType = "text/css",
+                textContent = mergedCss,
+                sizeBytes = mergedCss.toByteArray(Charsets.UTF_8).size,
+            )
+        }
+
+        // 2. Extract inline <script>...</script> (without src attribute) -> scripts/app.js
+        val inlineScriptRegex = Regex("""<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
+        val jsChunks = mutableListOf<String>()
+        workingHtml = inlineScriptRegex.replace(workingHtml) { match ->
+            val inner = match.groupValues[1].trim()
+            if (inner.isNotEmpty()) {
+                jsChunks += inner
+                extractedCount++
+                if (jsChunks.size == 1) """<script defer src="scripts/app.js"></script>""" else ""
+            } else {
+                match.value
+            }
+        }
+        if (jsChunks.isNotEmpty()) {
+            val jsText = jsChunks.joinToString("\n\n")
+            val existingJs = nextAssets.firstOrNull { it.path.equals("scripts/app.js", true) }?.textContent
+            val mergedJs = if (!existingJs.isNullOrBlank() && !existingJs.contains(jsText)) {
+                "$existingJs\n\n$jsText"
+            } else {
+                jsText
+            }
+            nextAssets.removeAll { it.path.equals("scripts/app.js", true) }
+            nextAssets += ProjectAsset(
+                path = "scripts/app.js",
+                mimeType = "application/javascript",
+                textContent = mergedJs,
+                sizeBytes = mergedJs.toByteArray(Charsets.UTF_8).size,
+            )
+        }
+
+        // 3. Extract data:image/(png|jpeg|jpg|webp|gif|svg+xml);base64,... -> images/img_N.ext
+        val dataImgRegex = Regex("""(["'])data:image/(png|jpeg|jpg|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=\s]+)\1""", RegexOption.IGNORE_CASE)
+        var imgCounter = 1
+        val existingPaths = nextAssets.map { it.path.lowercase(Locale.US) }.toMutableSet()
+        workingHtml = dataImgRegex.replace(workingHtml) { match ->
+            val quote = match.groupValues[1]
+            val subType = match.groupValues[2].lowercase(Locale.US)
+            val b64Clean = match.groupValues[3].replace(Regex("""\s+"""), "")
+            val ext = when {
+                subType.contains("jpeg") || subType == "jpg" -> "jpg"
+                subType.contains("svg") -> "svg"
+                else -> subType
+            }
+            val decoded = runCatching { Base64.decode(b64Clean, Base64.DEFAULT) }.getOrNull()
+            if (decoded != null && decoded.isNotEmpty()) {
+                var candidatePath = "images/img_${imgCounter++}.$ext"
+                while (candidatePath.lowercase(Locale.US) in existingPaths) {
+                    candidatePath = "images/img_${imgCounter++}.$ext"
+                }
+                existingPaths.add(candidatePath.lowercase(Locale.US))
+                val mime = if (ext == "svg") "image/svg+xml" else "image/$subType"
+                nextAssets += ProjectAsset(
+                    path = candidatePath,
+                    mimeType = mime,
+                    textContent = if (ext == "svg") decoded.toString(Charsets.UTF_8) else null,
+                    base64Content = if (ext == "svg") null else b64Clean,
+                    sizeBytes = decoded.size,
+                )
+                extractedCount++
+                "$quote$candidatePath$quote"
+            } else {
+                match.value
+            }
+        }
+
+        return Triple(workingHtml, nextAssets, extractedCount)
+    }
 }
+

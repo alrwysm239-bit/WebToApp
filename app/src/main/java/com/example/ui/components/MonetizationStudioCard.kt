@@ -357,7 +357,7 @@ fun MonetizationStudioCard(
                                     LtrAdIdField(
                                         value = config.admobRewardedId,
                                         onValueChange = { onConfigChange(config.copy(admobRewardedId = it.trim())) },
-                                        label = "AdMob Rewarded Unit ID (ca-app-pub-.../...)",
+                                        label = "AdMob Rewarded ID (/)",
                                         validation = AdMobValidator.validateUnitId(config.admobRewardedId),
                                         isRtl = isRtl,
                                         testTag = "admob_rewarded_id_input",
@@ -403,7 +403,7 @@ fun MonetizationStudioCard(
                                     LtrAdIdField(
                                         value = config.admobNativeId,
                                         onValueChange = { onConfigChange(config.copy(admobNativeId = it.trim())) },
-                                        label = "AdMob Native Unit ID (ca-app-pub-.../...)",
+                                        label = "AdMob Native ID (/)",
                                         validation = AdMobValidator.validateUnitId(config.admobNativeId),
                                         isRtl = isRtl,
                                         testTag = "admob_native_id_input",
@@ -431,7 +431,7 @@ fun MonetizationStudioCard(
                                     LtrAdIdField(
                                         value = config.admobAppOpenId,
                                         onValueChange = { onConfigChange(config.copy(admobAppOpenId = it.trim())) },
-                                        label = "AdMob App Open Unit ID (ca-app-pub-.../...)",
+                                        label = "AdMob App Open ID (/)",
                                         validation = AdMobValidator.validateUnitId(config.admobAppOpenId),
                                         isRtl = isRtl,
                                         testTag = "admob_app_open_id_input",

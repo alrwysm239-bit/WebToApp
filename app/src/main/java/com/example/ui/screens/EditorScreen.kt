@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Compress
@@ -125,6 +126,7 @@ fun EditorScreen(
     onCopiedFeedback: () -> Unit,
     onReplaceAllAcrossProject: (find: String, replace: String, ignoreCase: Boolean) -> Unit = { _, _, _ -> },
     onOpenProToolkit: () -> Unit = {},
+    onOpenDevToolbox: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -378,6 +380,13 @@ fun EditorScreen(
                     tint = ext.success,
                     onClick = onOpenProToolkit,
                     testTag = "editor_pro_toolkit_button",
+                )
+                ToolChip(
+                    label = if (state.settings.language.isRtl) "صندوق المطور" else "Dev Toolbox",
+                    icon = Icons.Rounded.Build,
+                    tint = ext.accent,
+                    onClick = onOpenDevToolbox,
+                    testTag = "editor_dev_toolbox_button",
                 )
             }
 

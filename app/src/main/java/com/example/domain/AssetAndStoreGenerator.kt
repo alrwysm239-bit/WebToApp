@@ -133,6 +133,121 @@ object AssetAndStoreGenerator {
         return renderSplashGraphic(iconBytes, config)
     }
 
+    fun generateFramedDeviceScreenshotPng(
+        context: Context,
+        config: AppExportConfig,
+        headlineText: String = config.appName,
+    ): ByteArray {
+        val w = 1080
+        val h = 1920
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val parsedBg = runCatching { Color.parseColor(config.themeColorHex) }.getOrDefault(Color.parseColor("#5B3DF5"))
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                intArrayOf(Color.parseColor("#0B091D"), parsedBg, Color.parseColor("#13102B")),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+        val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 68f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(headlineText.ifBlank { config.appName }.take(22), w / 2f, 190f, headPaint)
+
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#D4DCFF")
+            textSize = 34f
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText(config.seoDescription.ifBlank { config.packageName }.take(40), w / 2f, 252f, subPaint)
+
+        // Device Bezel
+        val bezelRect = RectF(130f, 330f, w - 130f, h - 110f)
+        val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1B1E36")
+        }
+        canvas.drawRoundRect(bezelRect, 64f, 64f, bezelPaint)
+
+        val screenRect = RectF(158f, 360f, w - 158f, h - 140f)
+        val screenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0E1024")
+        }
+        canvas.drawRoundRect(screenRect, 48f, 48f, screenPaint)
+
+        // Notch pill
+        val notchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#050611") }
+        canvas.drawRoundRect(RectF(w / 2f - 85f, 378f, w / 2f + 85f, 404f), 14f, 14f, notchPaint)
+
+        // Inside screen preview card
+        val iconSource = ZipArchiveManager.resolveIconPngBytes(context, config.customIconBase64)
+        val iconBmp = BitmapFactory.decodeByteArray(iconSource, 0, iconSource.size)
+        if (iconBmp != null) {
+            val scaled = Bitmap.createScaledBitmap(iconBmp, 200, 200, true)
+            canvas.drawBitmap(scaled, (w - 200) / 2f, 520f, null)
+        }
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(38, 255, 255, 255) }
+        canvas.drawRoundRect(RectF(210f, 800f, w - 210f, 1140f), 32f, 32f, cardPaint)
+        canvas.drawRoundRect(RectF(210f, 1180f, w - 210f, 1460f), 32f, 32f, cardPaint)
+
+        val insideTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 44f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(config.appName.take(20), w / 2f, 885f, insideTitlePaint)
+
+        val accentBtnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = parsedBg }
+        canvas.drawRoundRect(RectF(280f, 990f, w - 280f, 1085f), 26f, 26f, accentBtnPaint)
+
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 92, out)
+        return out.toByteArray()
+    }
+
+    fun generateAsoKeywordSuggestions(
+        appName: String,
+        html: String,
+        isRtl: Boolean,
+    ): String {
+        val h1 = Regex("""<h1[^>]*>([\s\S]*?)</h1>""", RegexOption.IGNORE_CASE).find(html)
+            ?.groupValues?.get(1)?.replace(Regex("""<[^>]+>"""), "")?.trim().orEmpty()
+        val title = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE).find(html)
+            ?.groupValues?.get(1)?.trim().orEmpty()
+        val words = (appName + " " + title + " " + h1)
+            .split(Regex("""[\s,.;:|/\\_-]+"""))
+            .map { it.trim() }
+            .filter { it.length >= 3 }
+            .distinct()
+            .take(10)
+        val defaultTags = if (isRtl) {
+            listOf("تطبيق", "سريع", "أوفلاين", "ذكي", "موبايل")
+        } else {
+            listOf("app", "fast", "offline", "mobile", "modern")
+        }
+        val finalTags = (words + defaultTags).distinct().take(12).joinToString(", ")
+        return if (isRtl) {
+            """
+            اسم مقترح للمتجر: ${appName.take(30)}
+            عنوان تعريفي: ${(h1.ifBlank { title }.ifBlank { appName }).take(80)}
+            الكلمات المفتاحية (ASO): $finalTags
+            """.trimIndent()
+        } else {
+            """
+            Store Title: ${appName.take(30)}
+            Short Hook: ${(h1.ifBlank { title }.ifBlank { appName }).take(80)}
+            ASO Keywords: $finalTags
+            """.trimIndent()
+        }
+    }
+
     fun generateStorePackZip(
         context: Context,
         config: AppExportConfig,
@@ -143,6 +258,7 @@ object AssetAndStoreGenerator {
         files["store-icon-512x512.png"] = ZipArchiveManager.resizePng(iconSource, 512)
         files["feature-graphic-1024x500.png"] = generateFeatureGraphicPng(context, config)
         files["promo-screenshot-1080x1920.png"] = generateScreenshotGraphicPng(context, config)
+        files["framed-device-screenshot-1080x1920.png"] = generateFramedDeviceScreenshotPng(context, config)
         files["privacy-policy.html"] = buildPrivacyPolicyHtml(config.appName).toByteArray(Charsets.UTF_8)
         files["terms-of-use.html"] = buildTermsHtml(config.appName).toByteArray(Charsets.UTF_8)
 

@@ -311,10 +311,12 @@ fun FileManagerSheet(
     onOpenPdfFile: (String) -> Unit = {},
     onOpenPdfWith: (String) -> Unit = {},
     onSharePdfFile: (String) -> Unit = {},
+    onEmbedPdfFile: (String) -> Unit = {},
     onDuplicateFile: (String) -> Unit = {},
     onDetectUnused: () -> Unit = {},
     onDeleteUnused: () -> Unit = {},
     onCompressAssetWebP: (String) -> Unit = {},
+    onOptimizeSvgFile: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -578,13 +580,16 @@ fun FileManagerSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             if (isPdf) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
                                     TextButton(
                                         onClick = {
                                             onDismiss()
                                             onOpenPdfFile(asset.path)
                                         },
-                                        modifier = Modifier.testTag("fm_open_pdf_${asset.path}"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("fm_open_pdf_${asset.path}"),
                                     ) {
                                         Icon(Icons.Rounded.PictureAsPdf, null, tint = Color(0xFFFB7185), modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
@@ -595,17 +600,35 @@ fun FileManagerSheet(
                                             onDismiss()
                                             onOpenPdfWith(asset.path)
                                         },
-                                        modifier = Modifier.testTag("fm_open_with_pdf_${asset.path}"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("fm_open_with_pdf_${asset.path}"),
                                     ) {
                                         Icon(Icons.Rounded.OpenInNew, null, tint = ext.accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text(if (isRtl) "فتح باستخدام" else "Open With", color = ext.accent)
                                     }
+                                    TextButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onEmbedPdfFile(asset.path)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("fm_embed_pdf_${asset.path}"),
+                                    ) {
+                                        Text(strings.embedPdfInProject, color = ext.softViolet, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            } else if (asset.path.endsWith(".svg", ignoreCase = true) && asset.isText) {
+                                TextButton(
+                                    onClick = { onOptimizeSvgFile(asset.path) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("optimize_svg_${asset.path}"),
+                                ) {
+                                    Icon(Icons.Rounded.AutoFixHigh, null, tint = ext.accent, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(strings.optimizeSvgBtn, color = ext.accent, fontWeight = FontWeight.Bold)
                                 }
                             } else if (isCompressibleImage) {
                                 TextButton(
                                     onClick = { onCompressAssetWebP(asset.path) },
-                                    modifier = Modifier.testTag("compress_webp_${asset.path}"),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("compress_webp_${asset.path}"),
                                 ) {
                                     Icon(Icons.Rounded.Compress, null, tint = ext.success, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(3.dp))

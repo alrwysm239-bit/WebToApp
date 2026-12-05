@@ -565,22 +565,26 @@ fun GeneratedAppSettingsSheet(
                             )
 
                             Text(
-                                text = if (isRtl) "العارض الافتراضي لـ PDF داخل التطبيق المُولّد:"
-                                else "Default PDF Viewer in Generated App:",
+                                text = strings.pdfViewerModeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            val normalizedPdfMode = when (appConfig.pdfDefaultViewerMode.lowercase()) {
+                                "internal" -> "internal"
+                                "system", "ask" -> "ask"
+                                else -> "external"
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 listOf(
-                                    "weboffice" to if (isRtl) "Web Office / WPS" else "Web Office / WPS",
-                                    "internal" to if (isRtl) "عارض مدمج" else "Internal Viewer",
-                                    "system" to if (isRtl) "اختيار النظام" else "System Chooser",
+                                    "external" to strings.pdfModeExternalLabel,
+                                    "internal" to strings.pdfModeInternalLabel,
+                                    "ask" to strings.pdfModeAskLabel,
                                 ).forEach { (key, lbl) ->
                                     FilterChip(
-                                        selected = appConfig.pdfDefaultViewerMode == key,
+                                        selected = normalizedPdfMode == key,
                                         onClick = {
                                             onUpdateConfig(
                                                 appConfig.copy(

@@ -173,9 +173,14 @@ object WebOfficePdfConverter {
             pdf.finishPage(page)
         }
 
-        var (currentPage, cursorY) = startPage(isFirst = true)
+        var currentPage: PdfDocument.Page? = null
+        var cursorY = marginTop
 
         try {
+            val first = startPage(isFirst = true)
+            currentPage = first.first
+            cursorY = first.second
+
             blocks.forEach { block ->
                 val clean = block.text.trim()
                 if (clean.isEmpty()) return@forEach
@@ -189,13 +194,13 @@ object WebOfficePdfConverter {
                 val blockH = layout.height.toFloat() + if (block.isHeading) 8f else 6f
 
                 if (cursorY + blockH > usableBottom) {
-                    finishPage(currentPage, pageCount)
+                    currentPage?.let { finishPage(it, pageCount) }
                     val next = startPage(isFirst = false)
                     currentPage = next.first
                     cursorY = next.second
                 }
 
-                val canvas = currentPage.canvas
+                val canvas = currentPage!!.canvas
                 if (block.isCode) {
                     canvas.drawRoundRect(
                         marginH,
@@ -213,9 +218,10 @@ object WebOfficePdfConverter {
                 canvas.restore()
                 cursorY += layout.height.toFloat() + if (block.isHeading) 8f else if (block.isCode) 12f else 6f
             }
-            finishPage(currentPage, pageCount)
-        } catch (t: Throwable) {
-            runCatching { pdf.finishPage(currentPage) }
+            currentPage?.let { finishPage(it, pageCount) }
+            currentPage = null
+        } catch (_: Throwable) {
+            currentPage?.let { page -> runCatching { pdf.finishPage(page) } }
         }
 
         val baos = ByteArrayOutputStream()

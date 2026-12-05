@@ -1033,6 +1033,27 @@ fun CodeEditorCard(
                         "[]" to "[\n  \"item\"\n]",
                         "\"k\":\"v\"" to "\"name\": \"WebForge\"",
                     )
+                    "xml", "svg" -> listOf(
+                        "<svg>" to "\n<svg viewBox=\"0 0 100 100\" xmlns=\"http://www.w3.org/2000/svg\">\n  <circle cx=\"50\" cy=\"50\" r=\"40\" fill=\"#5B3DF5\" />\n</svg>",
+                        "<rect/>" to "\n<rect x=\"10\" y=\"10\" width=\"80\" height=\"80\" rx=\"12\" />",
+                        "<path/>" to "\n<path d=\"M10 10 L90 90\" stroke=\"currentColor\" stroke-width=\"4\" fill=\"none\" />",
+                        "<?xml?>" to "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                    )
+                    "php" -> listOf(
+                        "<?php" to "<?php\n\n?>",
+                        "echo" to "\necho htmlspecialchars(\$value, ENT_QUOTES, 'UTF-8');",
+                        "fn" to "\nfunction handleRequest(array \$input): array {\n    return [];\n}",
+                    )
+                    "py" -> listOf(
+                        "def" to "\ndef main():\n    pass\n",
+                        "if __main__" to "\nif __name__ == \"__main__\":\n    main()\n",
+                        "import" to "\nimport json\n",
+                    )
+                    "sql" -> listOf(
+                        "SELECT" to "\nSELECT id, name FROM items WHERE active = 1 ORDER BY id DESC;",
+                        "INSERT" to "\nINSERT INTO items (name, created_at) VALUES ('item', CURRENT_TIMESTAMP);",
+                        "CREATE" to "\nCREATE TABLE items (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  name TEXT NOT NULL\n);",
+                    )
                     else -> listOf(
                         "<div>" to "\n<div class=\"box\"></div>",
                         "<style>" to "\n<style>\n  body { margin: 0; }\n</style>",
@@ -1168,6 +1189,99 @@ private fun computeSyntaxSpans(
             }
             Regex("""\[([^\]]+)\]\(([^)]+)\)""").findAll(raw).forEach { m ->
                 spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, attrColor))
+            }
+            return spans
+        }
+        "css", "scss" -> {
+            Regex(""""[^"\n]*"|'[^'\n]*'|#[0-9a-fA-F]{3,8}\b""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
+            }
+            Regex("""([.#]?[a-zA-Z0-9_-]+)\s*(?=\{)""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, tagColor))
+            }
+            Regex("""([a-zA-Z-]+)\s*(?=:)""").findAll(raw).forEach { m ->
+                val g = m.groups[1] ?: return@forEach
+                spans.add(SyntaxSpanRange(g.range.first, g.range.last + 1, attrColor))
+            }
+            Regex("""@(media|keyframes|import|font-face|supports)\b|!important\b""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, kwColor))
+            }
+            Regex("""/\*[\s\S]*?\*/""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, commentColor))
+            }
+            return spans
+        }
+        "js", "mjs", "ts", "tsx", "jsx" -> {
+            Regex(""""[^"\n]*"|'[^'\n]*'|`[^`]*`""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
+            }
+            Regex("""\b(function|const|let|var|return|if|else|for|while|switch|case|break|async|await|import|export|from|default|class|interface|type|try|catch|throw|new|true|false|null|undefined)\b""")
+                .findAll(raw).forEach { m ->
+                    spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, kwColor))
+                }
+            Regex("""\b([a-zA-Z_$][a-zA-Z0-9_$]*)(?=\s*\()""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, attrColor))
+            }
+            Regex("""//.*$|/\*[\s\S]*?\*/""", RegexOption.MULTILINE).findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, commentColor))
+            }
+            return spans
+        }
+        "xml", "svg" -> {
+            Regex(""""[^"\n]*"|'[^'\n]*'""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
+            }
+            Regex("""</?[a-zA-Z0-9:_-]+|/?>|<\?xml|\?>""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, tagColor))
+            }
+            Regex("""\s([a-zA-Z0-9:_-]+)(?==)""").findAll(raw).forEach { m ->
+                val g = m.groups[1] ?: return@forEach
+                spans.add(SyntaxSpanRange(g.range.first, g.range.last + 1, attrColor))
+            }
+            Regex("""<!--[\s\S]*?-->""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, commentColor))
+            }
+            return spans
+        }
+        "php" -> {
+            Regex(""""[^"\n]*"|'[^'\n]*'""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
+            }
+            Regex("""\$[a-zA-Z_][a-zA-Z0-9_]*""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, attrColor))
+            }
+            Regex("""\b(echo|return|function|class|public|private|protected|if|else|elseif|foreach|for|while|use|namespace|array|true|false|null)\b|</?\?php|\?>""")
+                .findAll(raw).forEach { m ->
+                    spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, kwColor))
+                }
+            Regex("""//.*$|#.*$|/\*[\s\S]*?\*/""", RegexOption.MULTILINE).findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, commentColor))
+            }
+            return spans
+        }
+        "py" -> {
+            Regex(""""[^"\n]*"|'[^'\n]*'""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
+            }
+            Regex("""\b(def|class|return|if|elif|else|for|while|in|import|from|as|with|try|except|pass|None|True|False|async|await|lambda)\b""")
+                .findAll(raw).forEach { m ->
+                    spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, kwColor))
+                }
+            Regex("""#.*$""", RegexOption.MULTILINE).findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, commentColor))
+            }
+            return spans
+        }
+        "sql" -> {
+            Regex("""'[^'\n]*'""").findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, valueColor))
+            }
+            Regex("""\b(SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|PRIMARY|KEY|INTEGER|TEXT|NOT|NULL|ORDER|BY|ASC|DESC|JOIN|ON|LIMIT|AND|OR)\b""", RegexOption.IGNORE_CASE)
+                .findAll(raw).forEach { m ->
+                    spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, kwColor))
+                }
+            Regex("""--.*$""", RegexOption.MULTILINE).findAll(raw).forEach { m ->
+                spans.add(SyntaxSpanRange(m.range.first, m.range.last + 1, commentColor))
             }
             return spans
         }

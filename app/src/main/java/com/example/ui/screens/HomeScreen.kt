@@ -28,11 +28,15 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.Handyman
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +91,9 @@ fun HomeScreen(
     onOpenAiStudio: (initialPrompt: String?) -> Unit,
     onOpenImportDialog: () -> Unit,
     onReopenProject: (Long) -> Unit,
+    onOpenVisualBuilder: () -> Unit = {},
+    onOpenConversionCenter: (initialTab: Int) -> Unit = {},
+    onOpenDevToolbox: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -273,6 +280,124 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f).testTag("home_import_card"),
                 )
             }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HubTileCard(
+                    title = if (isRtl) "المنشئ المرئي" else "Visual Builder",
+                    subtitle = if (isRtl) "13 نوع تطبيق وموقع" else "13 App & Site Types",
+                    icon = Icons.Rounded.Widgets,
+                    accent = WebForgePrimary,
+                    onClick = onOpenVisualBuilder,
+                    modifier = Modifier.weight(1f).testTag("home_visual_builder_card"),
+                )
+                HubTileCard(
+                    title = if (isRtl) "مركز التحويل" else "Conversion Center",
+                    subtitle = if (isRtl) "APK ↔ HTML • كل المسارات" else "APK ↔ HTML • All Pipelines",
+                    icon = Icons.Rounded.SwapHoriz,
+                    accent = WebForgeAccent,
+                    onClick = { onOpenConversionCenter(2) },
+                    modifier = Modifier.weight(1f).testTag("home_conversion_center_card"),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HubTileCard(
+                    title = if (isRtl) "تحويل APK → HTML" else "APK → HTML",
+                    subtitle = if (isRtl) "فحص وإعادة بناء ذكية" else "Inspect & AI Rebuild",
+                    icon = Icons.Rounded.Android,
+                    accent = WebForgeSuccess,
+                    onClick = { onOpenConversionCenter(0) },
+                    modifier = Modifier.weight(1f).testTag("home_apk_to_html_card"),
+                )
+                HubTileCard(
+                    title = if (isRtl) "رابط تطبيق → HTML" else "App Link → HTML",
+                    subtitle = if (isRtl) "Play / APK / Web URL" else "Play / APK / Web URL",
+                    icon = Icons.Rounded.Link,
+                    accent = WebForgeSoftViolet,
+                    onClick = { onOpenConversionCenter(1) },
+                    modifier = Modifier.weight(1f).testTag("home_app_link_to_html_card"),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            HubTileCard(
+                title = if (isRtl) "صندوق أدوات المطور" else "Developer Toolbox",
+                subtitle = if (isRtl) "تنسيق • تشفير • Regex • QR/SVG • API" else "Format • Hash • Regex • QR/SVG • API",
+                icon = Icons.Rounded.Handyman,
+                accent = WebForgeAccent,
+                onClick = onOpenDevToolbox,
+                modifier = Modifier.fillMaxWidth().testTag("home_dev_toolbox_card"),
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HubTileCard(
+                    title = if (isRtl) "المنشئ المرئي" else "Visual Builder",
+                    subtitle = if (isRtl) "13 نوع تطبيق وموقع" else "13 App & Site Types",
+                    icon = Icons.Rounded.Widgets,
+                    accent = WebForgePrimary,
+                    onClick = onOpenVisualBuilder,
+                    modifier = Modifier.weight(1f).testTag("home_visual_builder_card"),
+                )
+                HubTileCard(
+                    title = if (isRtl) "مركز التحويل" else "Conversion Center",
+                    subtitle = if (isRtl) "APK ↔ HTML • كل المسارات" else "APK ↔ HTML • All Pipelines",
+                    icon = Icons.Rounded.SwapHoriz,
+                    accent = WebForgeAccent,
+                    onClick = { onOpenConversionCenter(2) },
+                    modifier = Modifier.weight(1f).testTag("home_conversion_center_card"),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HubTileCard(
+                    title = if (isRtl) "تحويل APK → HTML" else "APK → HTML",
+                    subtitle = if (isRtl) "فحص وإعادة بناء ذكية" else "Inspect & AI Rebuild",
+                    icon = Icons.Rounded.Android,
+                    accent = WebForgeSuccess,
+                    onClick = { onOpenConversionCenter(0) },
+                    modifier = Modifier.weight(1f).testTag("home_apk_to_html_card"),
+                )
+                HubTileCard(
+                    title = if (isRtl) "رابط تطبيق → HTML" else "App Link → HTML",
+                    subtitle = if (isRtl) "Play / APK / Web URL" else "Play / APK / Web URL",
+                    icon = Icons.Rounded.Link,
+                    accent = WebForgeSoftViolet,
+                    onClick = { onOpenConversionCenter(1) },
+                    modifier = Modifier.weight(1f).testTag("home_app_link_to_html_card"),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            HubTileCard(
+                title = if (isRtl) "صندوق أدوات المطور" else "Developer Toolbox",
+                subtitle = if (isRtl) "تنسيق • تشفير • Regex • QR/SVG • API" else "Format • Hash • Regex • QR/SVG • API",
+                icon = Icons.Rounded.Handyman,
+                accent = WebForgeAccent,
+                onClick = onOpenDevToolbox,
+                modifier = Modifier.fillMaxWidth().testTag("home_dev_toolbox_card"),
+            )
 
             Spacer(Modifier.height(10.dp))
 

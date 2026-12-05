@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,36 +32,51 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,33 +94,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.ai.GeminiConfig
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.CompareArrows
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.RestoreFromTrash
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
+import com.example.ai.GeminiConfig
 import com.example.data.model.AppLanguage
 import com.example.data.model.DiffLine
 import com.example.data.model.DiffType
@@ -110,8 +116,11 @@ import com.example.data.model.ProjectSnapshot
 import com.example.data.model.ProjectSort
 import com.example.data.model.ProjectSummary
 import com.example.data.model.ProjectType
+import com.example.data.model.RecentPdfItem
 import com.example.data.model.ThemeMode
 import com.example.data.model.formatByteSize
+import com.example.data.model.formatFileCountLabel
+import com.example.data.model.formatRelativeDateLabel
 import com.example.domain.ProToolkit
 import com.example.domain.ads.GlobalMonetizationConfig
 import com.example.domain.ads.WebAdProvider
@@ -120,23 +129,82 @@ import com.example.ui.components.AdminControlPanelDialog
 import com.example.ui.components.ColorPickerDialog
 import com.example.ui.components.GlowingFrameCard
 import com.example.ui.components.GradientButton
-import com.example.ui.components.MonetizationStudioCard
 import com.example.ui.components.OutlinedGlowButton
+import com.example.ui.components.MonetizationStudioCard
 import com.example.ui.components.ProjectThumbnailImage
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.WebForgeAccentPresets
 import com.example.ui.theme.accessibleOnColor
-import androidx.compose.material.icons.rounded.Android
-import androidx.compose.material.icons.rounded.Tune
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+data class ProjectListActions(
+    val onNewProject: () -> Unit = {},
+    val onOpenAppImporter: () -> Unit = {},
+    val onSaveProjectNow: () -> Unit = {},
+    val onSaveSnapshot: () -> Unit = {},
+    val onReopenProject: (Long) -> Unit = {},
+    val onRenameProject: (Long, String) -> Unit = { _, _ -> },
+    val onToggleFavorite: (Long, Boolean) -> Unit = { _, _ -> },
+    val onDuplicateProject: (Long) -> Unit = {},
+    val onDeleteProject: (Long) -> Unit = {},
+    val onDeleteProjects: (Set<Long>) -> Unit = {},
+    val onRestoreTrashedProject: (Long) -> Unit = {},
+    val onPermanentDeleteProject: (Long) -> Unit = {},
+    val onEmptyTrash: () -> Unit = {},
+    val onRestoreSnapshot: (Long) -> Unit = {},
+    val onExportBackup: (saveToDevice: Boolean) -> Unit = {},
+    val onExportBackupZip: (saveToDevice: Boolean) -> Unit = {},
+    val onExportSelectedZip: (Set<Long>) -> Unit = {},
+    val onImportBackup: () -> Unit = {},
+    val onOpenDevicePdf: () -> Unit = {},
+    val onOpenRecentPdf: (RecentPdfItem) -> Unit = {},
+    val onClearRecentPdfs: () -> Unit = {},
+    val onShareProjectZip: (Long) -> Unit = {},
+    val onCopyProjectShareLink: (Long) -> Unit = {},
+    val onLoadSnapshotDiff: suspend (Long) -> Pair<String, List<DiffLine>>? = { null },
+)
+
+data class ProjectSettingsActions(
+    val onOpenOfflineHistory: (tabIndex: Int) -> Unit = {},
+    val onLanguageChange: (AppLanguage) -> Unit = {},
+    val onThemeModeChange: (ThemeMode) -> Unit = {},
+    val onAccentPresetChange: (Int) -> Unit = {},
+    val onCustomAccentChange: (Long?) -> Unit = {},
+    val onDynamicColorChange: (Boolean) -> Unit = {},
+    val onAppFontScaleChange: (Float) -> Unit = {},
+    val onEditorFontSizeChange: (Int) -> Unit = {},
+    val onEditorThemeChange: (EditorTheme) -> Unit = {},
+    val onAutoSaveChange: (Boolean) -> Unit = {},
+    val onOfflineModeChange: (Boolean) -> Unit = {},
+    val onDefaultPdfViewerChange: (String?) -> Unit = {},
+    val onSetMonetizationConfig: (GlobalMonetizationConfig) -> Unit = {},
+    val onInjectWebAdIntoProject: (WebAdProvider, String) -> Unit = { _, _ -> },
+    val onSetBuildDefaults: (packagePrefix: String, siteDir: String) -> Unit = { _, _ -> },
+    val onSetBiometricLockEnabled: (Boolean) -> Unit = {},
+    val onSetLockOnBackground: (Boolean) -> Unit = {},
+    val onSetInactivityLockMinutes: (Int) -> Unit = {},
+    val onSetAllowDeviceCredential: (Boolean) -> Unit = {},
+    val onSaveBackupPin: (String) -> Unit = {},
+    val onRemoveBackupPin: () -> Unit = {},
+    val onVerifyBackupPinOnly: (String) -> Boolean = { false },
+    val onBiometricPromptActiveChanged: (Boolean) -> Unit = {},
+    val onLockAppNow: () -> Unit = {},
+    val onOpenDeviceSecuritySettings: () -> Unit = {},
+    val onClearTokens: () -> Unit = {},
+    val onClearAllData: () -> Unit = {},
+    val onReopenOnboarding: () -> Unit = {},
+    val onOpenGeneratedAppSettings: (Long) -> Unit = {},
+    val onNotifyMessage: (String) -> Unit = {},
+    val onOpenUrl: (String) -> Unit = {},
+)
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ProjectsSettingsScreen(
     state: WebForgeUiState,
@@ -145,57 +213,53 @@ fun ProjectsSettingsScreen(
     historySnapshots: List<ProjectSnapshot>,
     pendingOfflineCount: Int,
     cachedOfflineCount: Int,
-    onOpenOfflineHistory: (tabIndex: Int) -> Unit,
-    onSaveProjectNow: () -> Unit,
-    onSaveSnapshot: () -> Unit,
-    onReopenProject: (Long) -> Unit,
-    onRenameProject: (Long, String) -> Unit = { _, _ -> },
-    onToggleFavorite: (Long, Boolean) -> Unit,
-    onDuplicateProject: (Long) -> Unit,
-    onDeleteProject: (Long) -> Unit,
-    onRestoreTrashedProject: (Long) -> Unit = {},
-    onPermanentDeleteProject: (Long) -> Unit = {},
-    onEmptyTrash: () -> Unit = {},
-    onRestoreSnapshot: (Long) -> Unit,
-    onExportBackup: (saveToDevice: Boolean) -> Unit,
-    onExportBackupZip: (saveToDevice: Boolean) -> Unit = onExportBackup,
-    onImportBackup: () -> Unit,
-    onOpenDevicePdf: () -> Unit = {},
-    onShareProjectZip: (Long) -> Unit = {},
-    onCopyProjectShareLink: (Long) -> Unit = {},
-    onLoadSnapshotDiff: suspend (Long) -> Pair<String, List<DiffLine>>? = { null },
-    onLanguageChange: (AppLanguage) -> Unit,
-    onThemeModeChange: (ThemeMode) -> Unit,
-    onAccentPresetChange: (Int) -> Unit,
-    onCustomAccentChange: (Long?) -> Unit,
-    onDynamicColorChange: (Boolean) -> Unit,
-    onAppFontScaleChange: (Float) -> Unit,
-    onEditorFontSizeChange: (Int) -> Unit,
-    onEditorThemeChange: (EditorTheme) -> Unit,
-    onAutoSaveChange: (Boolean) -> Unit,
-    onOfflineModeChange: (Boolean) -> Unit,
-    onDefaultPdfViewerChange: (String?) -> Unit = {},
-    onSetMonetizationConfig: (GlobalMonetizationConfig) -> Unit = {},
-    onInjectWebAdIntoProject: (WebAdProvider, String) -> Unit = { _, _ -> },
-    onSetBuildDefaults: (packagePrefix: String, siteDir: String) -> Unit = { _, _ -> },
-    onSetBiometricLockEnabled: (Boolean) -> Unit = {},
-    onSetLockOnBackground: (Boolean) -> Unit = {},
-    onSetInactivityLockMinutes: (Int) -> Unit = {},
-    onSetAllowDeviceCredential: (Boolean) -> Unit = {},
-    onSaveBackupPin: (String) -> Unit = {},
-    onRemoveBackupPin: () -> Unit = {},
-    onVerifyBackupPinOnly: (String) -> Boolean = { false },
-    onBiometricPromptActiveChanged: (Boolean) -> Unit = {},
-    onLockAppNow: () -> Unit = {},
-    onOpenDeviceSecuritySettings: () -> Unit = {},
-    onClearTokens: () -> Unit,
-    onClearAllData: () -> Unit,
-    onReopenOnboarding: () -> Unit,
-    onOpenGeneratedAppSettings: (Long) -> Unit = {},
-    onNotifyMessage: (String) -> Unit = {},
-    onOpenUrl: (String) -> Unit = {},
+    projectActions: ProjectListActions,
+    settingsActions: ProjectSettingsActions,
     modifier: Modifier = Modifier,
 ) {
+    val onOpenOfflineHistory = settingsActions.onOpenOfflineHistory
+    val onSaveProjectNow = projectActions.onSaveProjectNow
+    val onSaveSnapshot = projectActions.onSaveSnapshot
+    val onReopenProject = projectActions.onReopenProject
+    val onRenameProject = projectActions.onRenameProject
+    val onToggleFavorite = projectActions.onToggleFavorite
+    val onDuplicateProject = projectActions.onDuplicateProject
+    val onDeleteProject = projectActions.onDeleteProject
+    val onDeleteProjects = projectActions.onDeleteProjects
+    val onRestoreTrashedProject = projectActions.onRestoreTrashedProject
+    val onPermanentDeleteProject = projectActions.onPermanentDeleteProject
+    val onEmptyTrash = projectActions.onEmptyTrash
+    val onRestoreSnapshot = projectActions.onRestoreSnapshot
+    val onExportBackup = projectActions.onExportBackup
+    val onExportBackupZip = projectActions.onExportBackupZip
+    val onExportSelectedZip = projectActions.onExportSelectedZip
+    val onImportBackup = projectActions.onImportBackup
+    val onOpenDevicePdf = projectActions.onOpenDevicePdf
+    val onOpenRecentPdf = projectActions.onOpenRecentPdf
+    val onClearRecentPdfs = projectActions.onClearRecentPdfs
+    val onShareProjectZip = projectActions.onShareProjectZip
+    val onCopyProjectShareLink = projectActions.onCopyProjectShareLink
+    val onLoadSnapshotDiff = projectActions.onLoadSnapshotDiff
+    val onLanguageChange = settingsActions.onLanguageChange
+    val onThemeModeChange = settingsActions.onThemeModeChange
+    val onAccentPresetChange = settingsActions.onAccentPresetChange
+    val onCustomAccentChange = settingsActions.onCustomAccentChange
+    val onDynamicColorChange = settingsActions.onDynamicColorChange
+    val onAppFontScaleChange = settingsActions.onAppFontScaleChange
+    val onEditorFontSizeChange = settingsActions.onEditorFontSizeChange
+    val onEditorThemeChange = settingsActions.onEditorThemeChange
+    val onAutoSaveChange = settingsActions.onAutoSaveChange
+    val onOfflineModeChange = settingsActions.onOfflineModeChange
+    val onSetMonetizationConfig = settingsActions.onSetMonetizationConfig
+    val onInjectWebAdIntoProject = settingsActions.onInjectWebAdIntoProject
+    val onSetBuildDefaults = settingsActions.onSetBuildDefaults
+    val onClearTokens = settingsActions.onClearTokens
+    val onClearAllData = settingsActions.onClearAllData
+    val onReopenOnboarding = settingsActions.onReopenOnboarding
+    val onOpenGeneratedAppSettings = settingsActions.onOpenGeneratedAppSettings
+    val onNotifyMessage = settingsActions.onNotifyMessage
+    val onOpenUrl = settingsActions.onOpenUrl
+
     val strings = LocalStrings.current
     val ext = LocalWebForgeColors.current
     val context = LocalContext.current
@@ -205,6 +269,12 @@ fun ProjectsSettingsScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var sortBy by remember { mutableStateOf(ProjectSort.RECENT) }
+    var typeFilter by remember { mutableStateOf<ProjectType?>(null) }
+    var favoritesOnlyFilter by remember { mutableStateOf(false) }
+    var isGridView by remember { mutableStateOf(false) }
+    var selectedProjectIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var contextMenuProject by remember { mutableStateOf<ProjectSummary?>(null) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showAdminPanel by remember { mutableStateOf(false) }
     var showColorPicker by remember { mutableStateOf(false) }
@@ -216,12 +286,16 @@ fun ProjectsSettingsScreen(
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var permanentDeleteConfirmProject by remember { mutableStateOf<ProjectSummary?>(null) }
     var snapshotDiffData by remember { mutableStateOf<Triple<Long, String, List<DiffLine>>?>(null) }
-    var typeFilter by remember { mutableStateOf<ProjectType?>(null) }
 
-    val displayedProjects = remember(savedProjects, searchQuery, sortBy, typeFilter) {
+    BackHandler(enabled = selectedProjectIds.isNotEmpty()) {
+        selectedProjectIds = emptySet()
+    }
+
+    val displayedProjects = remember(savedProjects, searchQuery, sortBy, typeFilter, favoritesOnlyFilter) {
         val filtered = savedProjects.filter { p ->
             (searchQuery.isBlank() || p.name.contains(searchQuery, ignoreCase = true)) &&
-                (typeFilter == null || p.projectType == typeFilter)
+                (typeFilter == null || p.projectType == typeFilter) &&
+                (!favoritesOnlyFilter || p.isFavorite)
         }
         when (sortBy) {
             ProjectSort.RECENT -> filtered.sortedByDescending { it.updatedAt }
@@ -233,450 +307,141 @@ fun ProjectsSettingsScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-            // Save & Snapshot
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GradientButton(
-                    text = strings.saveProjectNow,
-                    icon = Icons.Rounded.Save,
-                    onClick = onSaveProjectNow,
-                    modifier = Modifier.weight(1f),
-                    testTag = "save_project_now_button",
-                )
-                OutlinedGlowButton(
-                    text = strings.saveSnapshot,
-                    icon = Icons.Rounded.BookmarkAdd,
-                    onClick = onSaveSnapshot,
-                    modifier = Modifier.weight(1f),
-                    testTag = "save_snapshot_button",
-                )
-            }
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                // Save & Snapshot
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GradientButton(
+                        text = strings.saveProjectNow,
+                        icon = Icons.Rounded.Save,
+                        onClick = onSaveProjectNow,
+                        modifier = Modifier.weight(1f),
+                        testTag = "save_project_now_button",
+                    )
+                    OutlinedGlowButton(
+                        text = strings.saveSnapshot,
+                        icon = Icons.Rounded.BookmarkAdd,
+                        onClick = onSaveSnapshot,
+                        modifier = Modifier.weight(1f),
+                        testTag = "save_snapshot_button",
+                    )
+                }
 
-            Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-            // ZIP & JSON Multi-Project Backup Export / Import
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedGlowButton(
-                    text = if (isRtl) "نسخ احتياطي .zip" else "Backup .zip",
-                    icon = Icons.Rounded.Download,
-                    onClick = { onExportBackupZip(true) },
-                    modifier = Modifier.weight(1f),
-                    testTag = "backup_export_zip_button",
-                )
-                OutlinedGlowButton(
-                    text = if (isRtl) "نسخة .json" else "Backup .json",
-                    icon = Icons.Rounded.Download,
-                    onClick = { onExportBackup(true) },
-                    modifier = Modifier.weight(1f),
-                    testTag = "backup_export_json_button",
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedGlowButton(
-                    text = if (isRtl) "استعادة نسخة احتياطية" else "Restore Backup",
-                    icon = Icons.Rounded.UploadFile,
-                    onClick = onImportBackup,
-                    modifier = Modifier.weight(1f),
-                    testTag = "backup_import_button",
-                )
-                OutlinedGlowButton(
-                    text = if (isRtl) "فتح ملف PDF" else "Open PDF",
-                    icon = Icons.Rounded.PictureAsPdf,
-                    onClick = onOpenDevicePdf,
-                    modifier = Modifier.weight(1f),
-                    testTag = "open_device_pdf_button",
-                )
-            }
+                // Quick Import & PDF row
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedGlowButton(
+                        text = strings.importFromAppTitle,
+                        icon = Icons.Rounded.Android,
+                        onClick = projectActions.onOpenAppImporter,
+                        modifier = Modifier.weight(1f),
+                        testTag = "projects_import_from_app_btn",
+                    )
+                    OutlinedGlowButton(
+                        text = strings.openPdfLabel,
+                        icon = Icons.Rounded.PictureAsPdf,
+                        onClick = onOpenDevicePdf,
+                        modifier = Modifier.weight(1f),
+                        testTag = "open_device_pdf_button",
+                    )
+                }
 
-            Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
-                text = strings.savedProjectsTitle,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+                // ZIP & JSON Multi-Project Backup Export / Import
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedGlowButton(
+                        text = if (isRtl) "نسخ .zip" else "Backup .zip",
+                        icon = Icons.Rounded.Download,
+                        onClick = { onExportBackupZip(true) },
+                        modifier = Modifier.weight(1f),
+                        testTag = "backup_export_zip_button",
+                    )
+                    OutlinedGlowButton(
+                        text = if (isRtl) "نسخ .json" else "Backup .json",
+                        icon = Icons.Rounded.Download,
+                        onClick = { onExportBackup(true) },
+                        modifier = Modifier.weight(1f),
+                        testTag = "backup_export_json_button",
+                    )
+                    OutlinedGlowButton(
+                        text = if (isRtl) "استعادة" else "Restore",
+                        icon = Icons.Rounded.UploadFile,
+                        onClick = onImportBackup,
+                        modifier = Modifier.weight(1f),
+                        testTag = "backup_import_button",
+                    )
+                }
 
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = { Text(strings.searchProjectsHint) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    focusedLabelColor = ext.accent,
-                    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    focusedBorderColor = ext.accent,
-                    unfocusedBorderColor = ext.cardBorder,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                ),
-                modifier = Modifier.fillMaxWidth().testTag("projects_search_input"),
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(typeFilter == null, { typeFilter = null }, { Text(if (isRtl) "الكل (${savedProjects.size})" else "All (${savedProjects.size})") })
-                FilterChip(typeFilter == ProjectType.APP, { typeFilter = ProjectType.APP }, { Text(if (isRtl) "تطبيقات أندرويد" else "Android Apps") })
-                FilterChip(typeFilter == ProjectType.WEBSITE, { typeFilter == ProjectType.WEBSITE }, { Text(if (isRtl) "مواقع ويب" else "Websites") })
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(sortBy == ProjectSort.RECENT, { sortBy = ProjectSort.RECENT }, { Text(strings.sortRecent) })
-                FilterChip(sortBy == ProjectSort.NAME, { sortBy = ProjectSort.NAME }, { Text(strings.sortName) })
-                FilterChip(sortBy == ProjectSort.SIZE, { sortBy = ProjectSort.SIZE }, { Text(if (isRtl) "الحجم" else "Size") })
-                FilterChip(sortBy == ProjectSort.FAVORITES, { sortBy = ProjectSort.FAVORITES }, { Text("${strings.sortFavorites} ★") })
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            when {
-                state.isProjectsLoading && savedProjects.isEmpty() -> {
-                    GlowingFrameCard(modifier = Modifier.fillMaxWidth(), glowing = false) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(20.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = ext.accent, strokeWidth = 2.dp)
-                            Spacer(Modifier.width(10.dp))
+                // Recent PDFs strip
+                if (state.settings.recentPdfs.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.PictureAsPdf, null, tint = Color(0xFFFB7185), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                text = strings.loadingProjectsMsg,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                text = strings.recentPdfsTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
-                    }
-                }
-                displayedProjects.isEmpty() -> {
-                    GlowingFrameCard(modifier = Modifier.fillMaxWidth(), glowing = false) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, null, tint = ext.accent, modifier = Modifier.size(34.dp))
-                            Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = onClearRecentPdfs, modifier = Modifier.heightIn(min = 48.dp)) {
                             Text(
-                                text = strings.noSavedProjects,
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = if (isRtl) "مسح" else "Clear",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                }
-                else -> {
-                    displayedProjects.forEach { project ->
-                        val isActive = project.id == state.activeProjectId
-                        Surface(
-                            onClick = { onReopenProject(project.id) },
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(if (isActive) 1.5.dp else 1.dp, if (isActive) ext.glowBorder else ext.cardBorder),
-                            tonalElevation = if (isActive) 3.dp else 1.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 12.dp)
-                                .testTag("project_card_${project.id}"),
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                // Top Header Row: Thumbnail + Full Readable Name + Status Badges
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.settings.recentPdfs.forEachIndexed { idx, pdf ->
+                            Surface(
+                                onClick = { onOpenRecentPdf(pdf) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, ext.cardBorder),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("recent_pdf_chip_$idx"),
+                            ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    ProjectThumbnailImage(
-                                        projectId = project.id,
-                                        projectName = project.name,
-                                        initialPath = project.thumbnailPath,
-                                        updatedAt = project.updatedAt,
-                                        modifier = Modifier.size(72.dp, 54.dp),
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Text(
-                                            text = project.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            if (isActive) {
-                                                Surface(
-                                                    color = ext.success.copy(alpha = 0.18f),
-                                                    shape = RoundedCornerShape(50.dp),
-                                                ) {
-                                                    Text(
-                                                        text = strings.activeProjectBadge,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = ext.success,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                    )
-                                                }
-                                            }
-                                            if (project.isFavorite) {
-                                                Surface(
-                                                    color = ext.warning.copy(alpha = 0.18f),
-                                                    shape = RoundedCornerShape(50.dp),
-                                                ) {
-                                                    Text(
-                                                        text = "★ ${strings.sortFavorites}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = ext.warning,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                    )
-                                                }
-                                            }
-                                            if (project.projectType == ProjectType.APP) {
-                                                Surface(
-                                                    color = ext.accent.copy(alpha = 0.16f),
-                                                    shape = RoundedCornerShape(50.dp),
-                                                ) {
-                                                    Text(
-                                                        text = if (isRtl) "تطبيق أندرويد" else "Android App",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = ext.accent,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                    )
-                                                }
-                                            } else {
-                                                Surface(
-                                                    color = ext.softViolet.copy(alpha = 0.16f),
-                                                    shape = RoundedCornerShape(50.dp),
-                                                ) {
-                                                    Text(
-                                                        text = if (isRtl) "موقع ويب" else "Website",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = ext.softViolet,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                    )
-                                                }
-                                            }
-                                            if (project.lastBuildStatus != "NONE") {
-                                                val ok = project.lastBuildStatus == "SUCCESS"
-                                                Surface(
-                                                    color = (if (ok) ext.success else MaterialTheme.colorScheme.error).copy(alpha = 0.16f),
-                                                    shape = RoundedCornerShape(50.dp),
-                                                ) {
-                                                    Text(
-                                                        text = if (ok) {
-                                                            if (isRtl) "بناء ناجح ✓ ${project.lastBuildFormat}" else "Built ✓ ${project.lastBuildFormat}"
-                                                        } else {
-                                                            if (isRtl) "فشل البناء" else "Build Failed"
-                                                        },
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = if (ok) ext.success else MaterialTheme.colorScheme.error,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                    )
-                                                }
-                                            }
-                                            if (project.pdfCount > 0) {
-                                                Surface(
-                                                    color = Color(0xFFF43F5E).copy(alpha = 0.18f),
-                                                    shape = RoundedCornerShape(50.dp),
-                                                ) {
-                                                    Text(
-                                                        text = "PDF ×${project.pdfCount}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = Color(0xFFFB7185),
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Spacer(Modifier.height(10.dp))
-
-                                // Clean Metadata Row (Date + File Count + Formatted Size)
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.background,
-                                        border = BorderStroke(1.dp, ext.cardBorder),
-                                    ) {
+                                    Icon(Icons.Rounded.PictureAsPdf, null, tint = Color(0xFFFB7185), modifier = Modifier.size(16.dp))
+                                    Column {
                                         Text(
-                                            text = formatter.format(Date(project.updatedAt)),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.background,
-                                        border = BorderStroke(1.dp, ext.cardBorder),
-                                    ) {
-                                        Text(
-                                            text = "${project.assetCount + 1} ${strings.assetsCountLabel}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = ext.accent.copy(alpha = 0.1f),
-                                        border = BorderStroke(1.dp, ext.accent.copy(alpha = 0.25f)),
-                                    ) {
-                                        Text(
-                                            text = formatByteSize(project.totalSizeBytes),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ext.accent,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(8.dp))
-                                Surface(
-                                    onClick = { onOpenGeneratedAppSettings(project.id) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = ext.softViolet.copy(alpha = 0.12f),
-                                    border = BorderStroke(1.dp, ext.softViolet.copy(alpha = 0.32f)),
-                                    modifier = Modifier.fillMaxWidth().testTag("project_generated_settings_${project.id}"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                    ) {
-                                        Icon(Icons.Rounded.Tune, null, tint = ext.softViolet, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isRtl) "إعدادات التطبيق المُولّد (البصمة • PDF • الهوية)" else "Generated App Settings (Biometric • PDF • Type)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ext.softViolet,
+                                            text = pdf.fileName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 160.dp),
                                         )
-                                    }
-                                }
-
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    color = ext.cardBorder,
-                                )
-
-                                // Dedicated Action Bar (Open + Share + Favorite + Duplicate + Delete)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Surface(
-                                        onClick = { onReopenProject(project.id) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isActive) ext.success.copy(alpha = 0.16f) else ext.accent.copy(alpha = 0.16f),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isActive) ext.success.copy(alpha = 0.45f) else ext.accent.copy(alpha = 0.45f),
-                                        ),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("reopen_project_${project.id}"),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.FolderOpen,
-                                                contentDescription = null,
-                                                tint = if (isActive) ext.success else ext.accent,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Spacer(Modifier.width(6.dp))
+                                        if (pdf.sizeBytes > 0) {
                                             Text(
-                                                text = if (isActive) {
-                                                    if (isRtl) "متابعة" else "Continue"
-                                                } else {
-                                                    strings.reopenProject
-                                                },
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (isActive) ext.success else ext.accent,
-                                                fontWeight = FontWeight.Bold,
+                                                text = formatByteSize(pdf.sizeBytes),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 11.sp,
                                             )
-                                        }
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                    ) {
-                                        IconButton(
-                                            onClick = {
-                                                renameTargetProject = project
-                                                renameDraft = project.name
-                                            },
-                                            modifier = Modifier.size(44.dp).testTag("rename_project_${project.id}"),
-                                        ) {
-                                            Icon(Icons.Rounded.Edit, if (isRtl) "إعادة تسمية" else "Rename", tint = ext.accent, modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(
-                                            onClick = { shareTargetProject = project },
-                                            modifier = Modifier.size(44.dp).testTag("share_project_${project.id}"),
-                                        ) {
-                                            Icon(Icons.Rounded.Share, if (isRtl) "مشاركة" else "Share", tint = ext.accent, modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(
-                                            onClick = { onToggleFavorite(project.id, project.isFavorite) },
-                                            modifier = Modifier.size(44.dp).testTag("favorite_project_${project.id}"),
-                                        ) {
-                                            Icon(
-                                                imageVector = if (project.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                                contentDescription = strings.sortFavorites,
-                                                tint = if (project.isFavorite) ext.warning else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(19.dp),
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onDuplicateProject(project.id) },
-                                            modifier = Modifier.size(44.dp).testTag("duplicate_project_${project.id}"),
-                                        ) {
-                                            Icon(Icons.Rounded.ContentCopy, strings.duplicateProject, tint = ext.accent, modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(
-                                            onClick = { deleteConfirmProject = project },
-                                            modifier = Modifier.size(44.dp).testTag("delete_project_${project.id}"),
-                                        ) {
-                                            Icon(Icons.Rounded.DeleteOutline, strings.deleteProject, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
                                         }
                                     }
                                 }
@@ -684,7 +449,281 @@ fun ProjectsSettingsScreen(
                         }
                     }
                 }
-            }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Contextual Multi-Select Action Bar OR Section Header + View Toggle
+                if (selectedProjectIds.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = ext.accent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, ext.accent.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("multi_select_action_bar"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { selectedProjectIds = emptySet() },
+                                    modifier = Modifier.size(48.dp).testTag("multi_select_close_btn"),
+                                ) {
+                                    Icon(Icons.Rounded.Close, strings.cancel, tint = MaterialTheme.colorScheme.onSurface)
+                                }
+                                Text(
+                                    text = "${selectedProjectIds.size} ${strings.selectedCountLabel}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val allIds = displayedProjects.map { it.id }.toSet()
+                                        selectedProjectIds = if (selectedProjectIds.containsAll(allIds)) emptySet() else allIds
+                                    },
+                                    modifier = Modifier.size(48.dp).testTag("multi_select_all_btn"),
+                                ) {
+                                    Icon(Icons.Rounded.SelectAll, strings.allFilterLabel, tint = ext.accent)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onExportSelectedZip(selectedProjectIds)
+                                        selectedProjectIds = emptySet()
+                                    },
+                                    modifier = Modifier.size(48.dp).testTag("multi_select_share_zip_btn"),
+                                ) {
+                                    Icon(Icons.Rounded.Share, strings.shareProject, tint = ext.accent)
+                                }
+                                IconButton(
+                                    onClick = { showBulkDeleteConfirm = true },
+                                    modifier = Modifier.size(48.dp).testTag("multi_select_delete_btn"),
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, strings.deleteProject, tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${strings.savedProjectsTitle} (${savedProjects.size})",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    if (displayedProjects.isNotEmpty()) {
+                                        selectedProjectIds = setOf(displayedProjects.first().id)
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp).testTag("projects_enter_select_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckBox,
+                                    contentDescription = strings.selectedCountLabel,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = { isGridView = !isGridView },
+                                modifier = Modifier.size(48.dp).testTag("projects_view_mode_toggle"),
+                            ) {
+                                Icon(
+                                    imageVector = if (isGridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                                    contentDescription = if (isGridView) strings.listViewLabel else strings.gridViewLabel,
+                                    tint = ext.accent,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text(strings.searchProjectsHint) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        focusedLabelColor = ext.accent,
+                        unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        focusedBorderColor = ext.accent,
+                        unfocusedBorderColor = ext.cardBorder,
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("projects_search_input"),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = typeFilter == null && !favoritesOnlyFilter,
+                        onClick = { typeFilter = null; favoritesOnlyFilter = false },
+                        label = { Text("${strings.allFilterLabel} (${savedProjects.size})") },
+                        modifier = Modifier.testTag("filter_all_chip"),
+                    )
+                    FilterChip(
+                        selected = favoritesOnlyFilter,
+                        onClick = { favoritesOnlyFilter = !favoritesOnlyFilter },
+                        label = { Text("★ ${strings.favoritesFilterLabel}") },
+                        modifier = Modifier.testTag("filter_favorites_chip"),
+                    )
+                    FilterChip(
+                        selected = typeFilter == ProjectType.APP,
+                        onClick = { typeFilter = if (typeFilter == ProjectType.APP) null else ProjectType.APP },
+                        label = { Text(strings.appsFilterLabel) },
+                        modifier = Modifier.testTag("filter_apps_chip"),
+                    )
+                    FilterChip(
+                        selected = typeFilter == ProjectType.WEBSITE,
+                        onClick = { typeFilter = if (typeFilter == ProjectType.WEBSITE) null else ProjectType.WEBSITE },
+                        label = { Text(strings.websitesFilterLabel) },
+                        modifier = Modifier.testTag("filter_websites_chip"),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(sortBy == ProjectSort.RECENT, { sortBy = ProjectSort.RECENT }, { Text(strings.sortRecent) })
+                    FilterChip(sortBy == ProjectSort.NAME, { sortBy = ProjectSort.NAME }, { Text(strings.sortName) })
+                    FilterChip(sortBy == ProjectSort.SIZE, { sortBy = ProjectSort.SIZE }, { Text(strings.sortSizeLabel) })
+                    FilterChip(sortBy == ProjectSort.FAVORITES, { sortBy = ProjectSort.FAVORITES }, { Text("${strings.sortFavorites} ★") })
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                when {
+                    state.isProjectsLoading && savedProjects.isEmpty() -> {
+                        GlowingFrameCard(modifier = Modifier.fillMaxWidth(), glowing = false) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = ext.accent, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = strings.loadingProjectsMsg,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                    displayedProjects.isEmpty() -> {
+                        GlowingFrameCard(modifier = Modifier.fillMaxWidth(), glowing = false) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, null, tint = ext.accent, modifier = Modifier.size(38.dp))
+                                Text(
+                                    text = strings.noSavedProjects,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                GradientButton(
+                                    text = strings.newProject,
+                                    icon = Icons.Rounded.Add,
+                                    onClick = projectActions.onNewProject,
+                                    testTag = "empty_projects_new_btn",
+                                )
+                            }
+                        }
+                    }
+                    isGridView -> {
+                        val rows = displayedProjects.chunked(2)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rows.forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    pair.forEach { project ->
+                                        CompactProjectCard(
+                                            project = project,
+                                            isActive = project.id == state.activeProjectId,
+                                            isSelected = project.id in selectedProjectIds,
+                                            inSelectionMode = selectedProjectIds.isNotEmpty(),
+                                            isCompactGrid = true,
+                                            isRtl = isRtl,
+                                            onClick = {
+                                                if (selectedProjectIds.isNotEmpty()) {
+                                                    selectedProjectIds = if (project.id in selectedProjectIds) {
+                                                        selectedProjectIds - project.id
+                                                    } else {
+                                                        selectedProjectIds + project.id
+                                                    }
+                                                } else {
+                                                    onReopenProject(project.id)
+                                                }
+                                            },
+                                            onLongClick = { contextMenuProject = project },
+                                            onShare = { shareTargetProject = project },
+                                            onToggleFavorite = { onToggleFavorite(project.id, project.isFavorite) },
+                                            onDuplicate = { onDuplicateProject(project.id) },
+                                            onDelete = { deleteConfirmProject = project },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            displayedProjects.forEach { project ->
+                                CompactProjectCard(
+                                    project = project,
+                                    isActive = project.id == state.activeProjectId,
+                                    isSelected = project.id in selectedProjectIds,
+                                    inSelectionMode = selectedProjectIds.isNotEmpty(),
+                                    isCompactGrid = false,
+                                    isRtl = isRtl,
+                                    onClick = {
+                                        if (selectedProjectIds.isNotEmpty()) {
+                                            selectedProjectIds = if (project.id in selectedProjectIds) {
+                                                selectedProjectIds - project.id
+                                            } else {
+                                                selectedProjectIds + project.id
+                                            }
+                                        } else {
+                                            onReopenProject(project.id)
+                                        }
+                                    },
+                                    onLongClick = { contextMenuProject = project },
+                                    onShare = { shareTargetProject = project },
+                                    onToggleFavorite = { onToggleFavorite(project.id, project.isFavorite) },
+                                    onDuplicate = { onDuplicateProject(project.id) },
+                                    onDelete = { deleteConfirmProject = project },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
 
             // Project Statistics Card
             val stats = remember(savedProjects.size, state.htmlContent, state.assets) {
@@ -1381,8 +1420,93 @@ fun ProjectsSettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(84.dp))
         }
+    }
+
+        // FAB for New Project
+        ExtendedFloatingActionButton(
+            onClick = projectActions.onNewProject,
+            icon = { Icon(Icons.Rounded.Add, contentDescription = strings.newProject) },
+            text = { Text(strings.newProject, fontWeight = FontWeight.Bold) },
+            containerColor = ext.accent,
+            contentColor = accessibleOnColor(ext.accent),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp)
+                .testTag("new_project_fab"),
+        )
+    }
+
+    contextMenuProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { contextMenuProject = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(target.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedGlowButton(
+                        text = strings.renameProject,
+                        icon = Icons.Rounded.Edit,
+                        onClick = {
+                            contextMenuProject = null
+                            renameTargetProject = target
+                            renameDraft = target.name
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "menu_rename_project_${target.id}",
+                    )
+                    OutlinedGlowButton(
+                        text = if (isRtl) "إعدادات التطبيق المُولّد" else "Generated App Settings",
+                        icon = Icons.Rounded.Tune,
+                        onClick = {
+                            contextMenuProject = null
+                            onOpenGeneratedAppSettings(target.id)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "menu_generated_settings_${target.id}",
+                    )
+                    OutlinedGlowButton(
+                        text = strings.selectedCountLabel.let { if (isRtl) "تحديد متعدد" else "Select Multiple" },
+                        icon = Icons.Rounded.CheckBox,
+                        onClick = {
+                            contextMenuProject = null
+                            selectedProjectIds = selectedProjectIds + target.id
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "menu_select_multiple_${target.id}",
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { contextMenuProject = null }) { Text(strings.cancel) }
+            },
+        )
+    }
+
+    if (showBulkDeleteConfirm && selectedProjectIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(strings.deleteProjectConfirmTitle, fontWeight = FontWeight.Bold) },
+            text = { Text("${strings.deleteProjectConfirmBody} (${selectedProjectIds.size})") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ids = selectedProjectIds
+                        showBulkDeleteConfirm = false
+                        selectedProjectIds = emptySet()
+                        onDeleteProjects(ids)
+                    },
+                    modifier = Modifier.testTag("confirm_bulk_delete_btn"),
+                ) {
+                    Text(strings.deleteProject, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) { Text(strings.cancel) }
+            },
+        )
     }
 
     if (showColorPicker) {
@@ -1597,17 +1721,13 @@ fun ProjectsSettingsScreen(
             containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Text(
-                    text = if (isRtl) "نقل المشروع لسلة المحذوفات؟" else "Move Project to Trash?",
+                    text = strings.deleteProjectConfirmTitle,
                     fontWeight = FontWeight.Bold,
                 )
             },
             text = {
                 Text(
-                    text = if (isRtl) {
-                        "سيتم نقل \"${target.name}\" إلى سلة المحذوفات ويمكنك استعادته لاحقاً في أي وقت."
-                    } else {
-                        "\"${target.name}\" will be moved to the Recycle Bin and can be restored later."
-                    },
+                    text = "${target.name}\n${strings.deleteProjectConfirmBody}",
                 )
             },
             confirmButton = {
@@ -1620,7 +1740,7 @@ fun ProjectsSettingsScreen(
                     modifier = Modifier.testTag("confirm_soft_delete_btn"),
                 ) {
                     Text(
-                        text = if (isRtl) "نقل للسلة" else "Move to Trash",
+                        text = strings.deleteProject,
                         color = MaterialTheme.colorScheme.error,
                         fontWeight = FontWeight.Bold,
                     )
@@ -1697,5 +1817,248 @@ fun ProjectsSettingsScreen(
                 TextButton(onClick = { showEmptyTrashConfirm = false }) { Text(strings.cancel) }
             },
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun CompactProjectCard(
+    project: ProjectSummary,
+    isActive: Boolean,
+    isSelected: Boolean,
+    inSelectionMode: Boolean,
+    isCompactGrid: Boolean,
+    isRtl: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onShare: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalStrings.current
+    val ext = LocalWebForgeColors.current
+    val borderColor = when {
+        isSelected -> ext.accent
+        else -> ext.cardBorder
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isSelected) ext.accent.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+        tonalElevation = if (isActive) 2.dp else 1.dp,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .testTag("project_card_${project.id}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Row 1: Thumbnail + Title & Clean 12sp Metadata Line
+            if (isCompactGrid) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        ProjectThumbnailImage(
+                            projectId = project.id,
+                            projectName = project.name,
+                            initialPath = project.thumbnailPath,
+                            updatedAt = project.updatedAt,
+                            modifier = Modifier.fillMaxWidth().height(84.dp),
+                        )
+                        if (inSelectionMode) {
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = { onClick() },
+                                modifier = Modifier.align(Alignment.TopEnd),
+                            )
+                        }
+                    }
+                    ProjectTitleAndMetaColumn(
+                        project = project,
+                        isActive = isActive,
+                        isRtl = isRtl,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (inSelectionMode) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onClick() },
+                            modifier = Modifier.size(48.dp).testTag("select_checkbox_${project.id}"),
+                        )
+                    }
+                    ProjectThumbnailImage(
+                        projectId = project.id,
+                        projectName = project.name,
+                        initialPath = project.thumbnailPath,
+                        updatedAt = project.updatedAt,
+                        modifier = Modifier.size(72.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    ProjectTitleAndMetaColumn(
+                        project = project,
+                        isActive = isActive,
+                        isRtl = isRtl,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            HorizontalDivider(color = ext.cardBorder)
+
+            // Row 2: Open/Continue primary pill + 4 clean icon buttons (>=48dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Surface(
+                    onClick = onClick,
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isActive) ext.success.copy(alpha = 0.14f) else ext.accent.copy(alpha = 0.14f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isActive) ext.success.copy(alpha = 0.4f) else ext.accent.copy(alpha = 0.4f),
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("reopen_project_${project.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = if (isCompactGrid) 10.dp else 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = if (isActive) ext.success else ext.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (isActive) strings.continueProject else strings.reopenProject,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (isActive) ext.success else ext.accent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    IconButton(
+                        onClick = onShare,
+                        modifier = Modifier.size(48.dp).testTag("share_project_${project.id}"),
+                    ) {
+                        Icon(Icons.Rounded.Share, strings.shareProject, tint = ext.accent, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier.size(48.dp).testTag("favorite_project_${project.id}"),
+                    ) {
+                        Icon(
+                            imageVector = if (project.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = strings.sortFavorites,
+                            tint = if (project.isFavorite) ext.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    if (!isCompactGrid) {
+                        IconButton(
+                            onClick = onDuplicate,
+                            modifier = Modifier.size(48.dp).testTag("duplicate_project_${project.id}"),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, strings.duplicateProject, tint = ext.accent, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(48.dp).testTag("delete_project_${project.id}"),
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, strings.deleteProject, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(48.dp).testTag("delete_project_${project.id}"),
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, strings.deleteProject, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProjectTitleAndMetaColumn(
+    project: ProjectSummary,
+    isActive: Boolean,
+    isRtl: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalStrings.current
+    val ext = LocalWebForgeColors.current
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = project.name,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (isActive) {
+                Surface(
+                    color = ext.success.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50.dp),
+                ) {
+                    Text(
+                        text = strings.currentlyOpenBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.success,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            val typeText = if (project.projectType == ProjectType.APP) strings.appsFilterLabel else strings.websitesFilterLabel
+            Text(
+                text = typeText,
+                fontSize = 12.sp,
+                color = if (project.projectType == ProjectType.APP) ext.accent else ext.softViolet,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "• ${formatRelativeDateLabel(project.updatedAt, isRtl)} • ${formatFileCountLabel(project.assetCount + 1, isRtl)} • ${formatByteSize(project.totalSizeBytes)}",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

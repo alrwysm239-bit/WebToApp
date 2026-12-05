@@ -297,11 +297,11 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `webForgeDatabase verifyOrResetOnBackground opens cleanly and handles v6 schema`() {
+    fun `webForgeDatabase verifyOrResetOnBackground opens cleanly and handles v7 schema`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = com.example.data.local.WebForgeDatabase.verifyOrResetOnBackground(context)
         assertTrue(db.openHelper.writableDatabase.isOpen)
-        assertEquals(6, db.openHelper.writableDatabase.version)
+        assertEquals(7, db.openHelper.writableDatabase.version)
     }
 
     @Test
@@ -759,5 +759,195 @@ class ExampleRobolectricTest {
         assertTrue(zipEntries["app/src/main/AndroidManifest.xml"]?.contains("APPLICATION_ID") == true)
         val mainKt = zipEntries.entries.firstOrNull { it.key.endsWith("MainActivity.kt") }?.value.orEmpty()
         assertTrue(mainKt.contains("AdView") && mainKt.contains("InterstitialAd"))
+    }
+
+    @Test
+    fun `webOfficePdfConverter visualBuilderCatalog and proToolkitAdditions work accurately`() {
+        val htmlPdf = com.example.domain.pdf.WebOfficePdfConverter.convertHtmlToPdf(
+            title = "تقرير المشروع",
+            html = "<!DOCTYPE html><html><body><h1>مرحبا</h1><p>محتوى اختباري</p><ul><li>بند 1</li></ul></body></html>",
+            isRtl = true,
+        )
+        assertTrue(htmlPdf.bytes.size > 100)
+        assertTrue(htmlPdf.pageCount >= 1)
+        assertTrue(String(htmlPdf.bytes.take(5).toByteArray(), Charsets.US_ASCII).startsWith("%PDF-"))
+
+        val textPdf = com.example.domain.pdf.WebOfficePdfConverter.convertTextToPdf(
+            title = "Manual",
+            bodyText = "# Heading\n- Bullet item\nParagraph text",
+            isRtl = false,
+        )
+        assertTrue(textPdf.bytes.size > 100)
+        assertTrue(textPdf.pageCount >= 1)
+        assertTrue(String(textPdf.bytes.take(5).toByteArray(), Charsets.US_ASCII).startsWith("%PDF-"))
+
+        // 13 specialized builders + custom block assembler
+        assertEquals(13, com.example.domain.VisualBuilderCatalog.specializedBuilders.size)
+        com.example.domain.VisualBuilderCatalog.specializedBuilders.forEach { preset ->
+            val rendered = preset.buildHtml("StudioApp", preset.accentHex, true)
+            assertTrue("Preset ${preset.id} must produce valid HTML", rendered.contains("<html") && rendered.contains("StudioApp"))
+        }
+        val assembled = com.example.domain.VisualBuilderCatalog.assembleCustomBlocksHtml(
+            projectTitle = "CustomApp",
+            accentHex = "#5B3DF5",
+            isRtl = false,
+            blocks = listOf(
+                com.example.domain.VisualBlockItem("1", com.example.domain.BuilderBlockKind.NAVBAR, "CustomApp", "", "Go"),
+                com.example.domain.VisualBlockItem("2", com.example.domain.BuilderBlockKind.CRUD_LIST, "Tasks", "Manage", "Add"),
+            ),
+        )
+        assertTrue(assembled.contains("CustomApp") && assembled.contains("vCrud1"))
+
+        // ProToolkit toast_notify & lazy_images + CodeLinter ADD_LANG
+        val pluginHtml = com.example.domain.ProToolkit.applyPluginsToHtml(
+            html = "<!DOCTYPE html><html><head></head><body><img src=\"a.png\" alt=\"a\" /></body></html>",
+            enabledIds = setOf("toast_notify", "lazy_images"),
+            isRtl = false,
+        )
+        assertTrue(pluginHtml.contains("showToast") && pluginHtml.contains("loading=\"lazy\""))
+
+        val fixedLang = com.example.domain.CodeLinterAndAudit.applyCodeFix(
+            html = "<!DOCTYPE html><html><body><h1>مرحبا بكم</h1></body></html>",
+            fixType = "ADD_LANG",
+            appName = "TestApp",
+        )
+        assertTrue(fixedLang.contains("lang=\"ar\"") && fixedLang.contains("dir=\"rtl\""))
+    }
+
+    @Test
+    fun `apkToHtmlEngine appLinkConverter developerToolbox and generatedAppBridge behave safely`() {
+        // 1. Bundled web APK extracts index.html and detects Capacitor/Cordova/WebView
+        val webApkBaos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(webApkBaos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("AndroidManifest.xml"))
+            zos.write("<manifest package=\"com.demo.cap\"><uses-permission android:name=\"android.permission.INTERNET\"/></manifest>".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("assets/capacitor.config.json"))
+            zos.write("""{"appName":"CapDemo"}""".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("assets/www/index.html"))
+            zos.write("<!DOCTYPE html><html><head><title>CapDemo</title></head><body><h1>Bundled Web App</h1></body></html>".toByteArray())
+            zos.closeEntry()
+        }
+        val webResult = com.example.domain.converter.ApkToHtmlEngine.inspectApkBytes(
+            apkBytes = webApkBaos.toByteArray(),
+            fileName = "capdemo.apk",
+            mode = com.example.domain.converter.ApkConversionMode.DIRECT_WEB_EXTRACTION,
+            isRtl = false,
+        ).getOrThrow()
+        assertTrue(webResult.hasBundledWebAssets)
+        assertTrue(webResult.framework.contains("Capacitor", ignoreCase = true))
+        assertTrue(webResult.entryHtml.contains("Bundled Web App"))
+
+        // 2. Native APK without assets/www produces honest UI reconstruction & detects Flutter
+        val nativeApkBaos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(nativeApkBaos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("AndroidManifest.xml"))
+            zos.write("<manifest package=\"com.demo.flut\"><application android:label=\"FlutApp\"><activity android:name=\".MainActivity\"/></application></manifest>".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("lib/arm64-v8a/libflutter.so"))
+            zos.write(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+            zos.closeEntry()
+        }
+        val nativeResult = com.example.domain.converter.ApkToHtmlEngine.inspectApkBytes(
+            apkBytes = nativeApkBaos.toByteArray(),
+            fileName = "flutapp.apk",
+            mode = com.example.domain.converter.ApkConversionMode.UI_RECREATION,
+            isRtl = false,
+        ).getOrThrow()
+        assertTrue(!nativeResult.hasBundledWebAssets)
+        assertTrue(nativeResult.framework.contains("Flutter", ignoreCase = true))
+        assertTrue(nativeResult.entryHtml.contains("<html"))
+
+        // 3. Zip Slip traversal in APK fails with SecurityException
+        val maliciousBaos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(maliciousBaos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("../../evil.sh"))
+            zos.write("rm -rf".toByteArray())
+            zos.closeEntry()
+        }
+        val zipSlipRes = com.example.domain.converter.ApkToHtmlEngine.inspectApkBytes(
+            apkBytes = maliciousBaos.toByteArray(),
+            fileName = "evil.apk",
+            mode = com.example.domain.converter.ApkConversionMode.DIRECT_WEB_EXTRACTION,
+            isRtl = false,
+        )
+        assertTrue(zipSlipRes.isFailure)
+        assertTrue(zipSlipRes.exceptionOrNull() is SecurityException)
+
+        // 4. AppLinkConverter classification, metadata parsing & showcase build
+        assertEquals(
+            com.example.domain.converter.AppLinkKind.GOOGLE_PLAY,
+            com.example.domain.converter.AppLinkConverter.classifyUrl("https://play.google.com/store/apps/details?id=com.whatsapp"),
+        )
+        assertEquals(
+            com.example.domain.converter.AppLinkKind.DIRECT_APK,
+            com.example.domain.converter.AppLinkConverter.classifyUrl("https://cdn.example.com/builds/app-release.apk"),
+        )
+        assertEquals(
+            com.example.domain.converter.AppLinkKind.PUBLIC_WEB_APP,
+            com.example.domain.converter.AppLinkConverter.classifyUrl("https://example.org/webapp"),
+        )
+        val listingMeta = com.example.domain.converter.AppLinkConverter.parseHtmlListingMetadata(
+            originalUrl = "https://play.google.com/store/apps/details?id=com.example.demo",
+            normalizedUrl = "https://play.google.com/store/apps/details?id=com.example.demo",
+            kind = com.example.domain.converter.AppLinkKind.GOOGLE_PLAY,
+            packageId = "com.example.demo",
+            html = """<html><head><meta property="og:title" content="Demo Store App - Apps on Google Play"/><meta property="og:description" content="Fast mobile utility"/></head></html>""",
+            isRtl = false,
+        )
+        assertEquals("Demo Store App", listingMeta.appName)
+        assertTrue(listingMeta.requiresLocalApkForCodeInspection)
+        val showcaseHtml = com.example.domain.converter.AppLinkConverter.buildShowcaseWebsiteHtml(listingMeta, isRtl = false)
+        assertTrue(showcaseHtml.contains("Demo Store App") && showcaseHtml.contains("com.example.demo"))
+
+        // 5. DeveloperToolbox helpers
+        val validJson = com.example.domain.DeveloperToolbox.formatAndValidate("""{"a":1}""", "json")
+        assertTrue(validJson.isValid && validJson.output.contains("\"a\": 1"))
+        val badJson = com.example.domain.DeveloperToolbox.formatAndValidate("""{"a":}""", "json")
+        assertTrue(!badJson.isValid)
+        val encoded = com.example.domain.DeveloperToolbox.base64Encode("WebForge Studio")
+        assertEquals("WebForge Studio", com.example.domain.DeveloperToolbox.base64Decode(encoded).getOrNull())
+        val hashes = com.example.domain.DeveloperToolbox.computeHashes("hello")
+        assertEquals("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", hashes["SHA-256"])
+        val qrSvg = com.example.domain.DeveloperToolbox.generateQrSvg("https://webforge.app")
+        assertTrue(qrSvg.startsWith("<svg") && qrSvg.contains("<path"))
+        val rxRes = com.example.domain.DeveloperToolbox.testRegex("""\d+""", ignoreCase = false, multiline = false, sample = "v12 build 45")
+        assertTrue(rxRes.isValid && rxRes.matches.size == 2)
+        val mdHtml = com.example.domain.DeveloperToolbox.markdownToHtml("# Title\n**Bold** item")
+        assertTrue(mdHtml.contains("<h1>Title</h1>") && mdHtml.contains("<strong>Bold</strong>"))
+        val (_, robots, sitemap) = com.example.domain.DeveloperToolbox.generateSeoRobotsAndSitemap(
+            siteTitle = "WebForge",
+            description = "Studio",
+            baseUrl = "https://webforge.app",
+            allowCrawling = true,
+            extraPaths = listOf("about"),
+        )
+        assertTrue(robots.contains("Sitemap: https://webforge.app/sitemap.xml") && sitemap.contains("https://webforge.app/about"))
+
+        // 6. Generated app runtime bridge for Biometric (pages) + WebOffice PDF
+        val rawPage = "<!DOCTYPE html><html><head></head><body><h1>Secure</h1></body></html>"
+        val guarded = OnDeviceApkBuilder.prepareApkEntryHtml(
+            projectName = "SecureApp",
+            html = rawPage,
+            config = AppExportConfig(
+                appName = "SecureApp",
+                webToApp = com.example.data.model.WebToAppExtrasConfig(
+                    biometricLockEnabled = true,
+                    biometricTriggerMode = "pages",
+                    biometricProtectedPages = listOf("#vault"),
+                    webOfficePdfEnabled = true,
+                ),
+            ),
+        )
+        assertTrue(guarded.contains("wf-biometric-page-guard") && guarded.contains("wf-weboffice-pdf-bar"))
+
+        // Default config preserves exact user HTML without unrequested injection
+        val cleanDefault = OnDeviceApkBuilder.prepareApkEntryHtml(
+            projectName = "PlainApp",
+            html = rawPage,
+            config = AppExportConfig(appName = "PlainApp"),
+        )
+        assertEquals(rawPage, cleanDefault)
     }
 }

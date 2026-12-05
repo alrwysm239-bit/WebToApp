@@ -166,6 +166,50 @@ object ProToolkit {
                 });
             """.trimIndent()
         }
+        if ("toast_notify" in enabledIds) {
+            htmlParts += "<div id=\"wf-toast-container\" aria-live=\"polite\"></div>"
+            cssParts += "#wf-toast-container{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:100000;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;}.wf-toast-item{background:rgba(15,23,42,.95);color:#F8FAFC;border:1px solid rgba(91,61,245,.55);padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;box-shadow:0 10px 26px rgba(0,0,0,.38);opacity:0;transform:translateY(8px);transition:opacity .22s ease,transform .22s ease;}.wf-toast-item.visible{opacity:1;transform:translateY(0);}"
+            jsParts += """
+                window.showToast=function(msg,duration){
+                  var c=document.getElementById('wf-toast-container');if(!c)return;
+                  var t=document.createElement('div');t.className='wf-toast-item';t.textContent=String(msg||'');
+                  c.appendChild(t);
+                  requestAnimationFrame(function(){t.classList.add('visible');});
+                  setTimeout(function(){t.classList.remove('visible');setTimeout(function(){t.remove();},240);},duration||2600);
+                };
+            """.trimIndent()
+        }
+
+        var workingHtml = cleaned
+        if ("lazy_images" in enabledIds) {
+            workingHtml = Regex("""<img\b(?![^>]*\bloading\s*=)([^>]*)>""", RegexOption.IGNORE_CASE)
+                .replace(workingHtml) { m -> "<img loading=\"lazy\"${m.groupValues[1]}>" }
+            jsParts += """
+                document.querySelectorAll('img:not([loading])').forEach(function(img){img.setAttribute('loading','lazy');});
+            """.trimIndent()
+        }
+        if ("toast_notify" in enabledIds) {
+            htmlParts += "<div id=\"wf-toast-container\" aria-live=\"polite\"></div>"
+            cssParts += "#wf-toast-container{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:100000;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;}.wf-toast-item{background:rgba(15,23,42,.95);color:#F8FAFC;border:1px solid rgba(91,61,245,.55);padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;box-shadow:0 10px 26px rgba(0,0,0,.38);opacity:0;transform:translateY(8px);transition:opacity .22s ease,transform .22s ease;}.wf-toast-item.visible{opacity:1;transform:translateY(0);}"
+            jsParts += """
+                window.showToast=function(msg,duration){
+                  var c=document.getElementById('wf-toast-container');if(!c)return;
+                  var t=document.createElement('div');t.className='wf-toast-item';t.textContent=String(msg||'');
+                  c.appendChild(t);
+                  requestAnimationFrame(function(){t.classList.add('visible');});
+                  setTimeout(function(){t.classList.remove('visible');setTimeout(function(){t.remove();},240);},duration||2600);
+                };
+            """.trimIndent()
+        }
+
+        var workingHtml = cleaned
+        if ("lazy_images" in enabledIds) {
+            workingHtml = Regex("""<img\b(?![^>]*\bloading\s*=)([^>]*)>""", RegexOption.IGNORE_CASE)
+                .replace(workingHtml) { m -> "<img loading=\"lazy\"${m.groupValues[1]}>" }
+            jsParts += """
+                document.querySelectorAll('img:not([loading])').forEach(function(img){img.setAttribute('loading','lazy');});
+            """.trimIndent()
+        }
 
         val block = buildString {
             appendLine(PLUGIN_START)
@@ -183,10 +227,10 @@ object ProToolkit {
             appendLine(PLUGIN_END)
         }
 
-        return if (cleaned.contains("</body>", ignoreCase = true)) {
-            cleaned.replaceFirst(Regex("</body>", RegexOption.IGNORE_CASE), "$block</body>")
+        return if (workingHtml.contains("</body>", ignoreCase = true)) {
+            workingHtml.replaceFirst(Regex("</body>", RegexOption.IGNORE_CASE), "$block</body>")
         } else {
-            "$cleaned\n$block"
+            "$workingHtml\n$block"
         }
     }
 

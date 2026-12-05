@@ -18,6 +18,7 @@ enum class ReadinessFixType {
     FIX_VERSION,
     FIX_VIEWPORT_SEO,
     FIX_HTTPS,
+    FIX_OFFLINE_CDN,
     NONE,
 }
 
@@ -191,7 +192,7 @@ object ExportReadinessChecker {
                     totalBytes > 8 * 1024 * 1024 -> "Large payload — consider compressing images to WebP"
                     else -> "Lightweight bundle (${assets.size + 1} files)"
                 },
-                fixType = ReadinessFixType.NONE,
+                fixType = if (hasExternalCdn) ReadinessFixType.FIX_OFFLINE_CDN else ReadinessFixType.NONE,
             )
         }
 

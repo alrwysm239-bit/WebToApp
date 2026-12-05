@@ -792,6 +792,10 @@ object HtmlToolkit {
         return html
     }
 
+    fun escapeHtml(value: String): String = escapeHtmlAttr(value)
+
+    fun escapeHtml(value: String): String = escapeHtmlAttr(value)
+
     private fun escapeHtmlAttr(value: String): String =
         value.replace("&", "&amp;")
             .replace("\"", "&quot;")

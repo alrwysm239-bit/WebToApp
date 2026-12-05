@@ -52,6 +52,7 @@ object OnDeviceApkBuilder {
             minSdk = 24,
             targetSdk = 34,
             shareTargetEnabled = config.shareTargetEnabled,
+            deepLinkScheme = config.deepLinkScheme,
         )
         val resourcesBytes = BinaryAndroidManifestEncoder.encodeResourcesArsc(
             packageName = pkg,

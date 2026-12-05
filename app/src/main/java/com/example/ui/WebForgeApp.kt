@@ -110,7 +110,6 @@ import com.example.R
 import com.example.domain.ads.AdBannerSlot
 import com.example.domain.ads.AdsManager
 import com.example.domain.security.BiometricAuthHelper
-import com.example.ui.components.BiometricLockScreen
 import com.example.ui.theme.DisplayFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -121,9 +120,12 @@ import com.example.ui.components.AiChatFullScreenDialog
 import com.example.ui.components.AiOfflineHistorySheet
 import com.example.ui.components.AiStudioSheetCoreActions
 import com.example.ui.components.AiStudioSheetProActions
+import com.example.ui.components.ConversionCenterSheet
+import com.example.ui.components.DeveloperToolboxSheet
 import com.example.ui.components.ExportPreviewConfirmDialog
 import com.example.ui.components.FileManagerSheet
 import com.example.ui.components.GeminiAiStudioSheet
+import com.example.ui.components.GeneratedAppSettingsSheet
 import com.example.ui.components.OfflineModeBanner
 import com.example.ui.components.PdfOpenWithSheet
 import com.example.ui.components.PdfReaderDialog
@@ -132,6 +134,7 @@ import com.example.ui.components.QrCodeDialog
 import com.example.ui.components.TemplatesBrowserSheet
 import com.example.ui.components.ToolsHubSheet
 import com.example.ui.components.UrlGithubImportDialog
+import com.example.ui.components.VisualAppBuilderDialog
 import com.example.ui.components.WebForgeTopBar
 import com.example.ui.i18n.LocalStrings
 import com.example.ui.i18n.stringsFor
@@ -197,6 +200,10 @@ fun WebForgeApp(
     var offlineHistoryInitialTab by remember { mutableIntStateOf(0) }
     var showToolsHubSheet by remember { mutableStateOf(false) }
     var showProToolkitSheet by remember { mutableStateOf(false) }
+    var showVisualBuilderDialog by remember { mutableStateOf(false) }
+    var showConversionCenterSheet by remember { mutableStateOf(false) }
+    var conversionCenterInitialTab by remember { mutableIntStateOf(0) }
+    var showDevToolboxSheet by remember { mutableStateOf(false) }
     var showPreviewQrDialog by remember { mutableStateOf(false) }
     var pendingAutoFreeDeploy by remember { mutableStateOf(false) }
     var pendingAutoApkBuilder by remember { mutableStateOf(false) }
@@ -453,6 +460,36 @@ fun WebForgeApp(
         onResult = { uri -> if (uri != null) viewModel.screenshotToHtmlWithAi(uri) },
     )
 
+    val apkPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.inspectApkUri(uri) },
+    )
+
+    val apkScreenshotLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.attachApkScreenshotUri(uri) },
+    )
+
+    val generatedAppPdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.importPdfIntoGeneratedProject(uri) },
+    )
+
+    val apkPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.inspectApkUri(uri) },
+    )
+
+    val apkScreenshotLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.attachApkScreenshotUri(uri) },
+    )
+
+    val generatedAppPdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.importPdfIntoGeneratedProject(uri) },
+    )
+
     val voiceInputLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = { result ->
@@ -576,20 +613,6 @@ fun WebForgeApp(
                 return@CompositionLocalProvider
             }
 
-            if (state.isAppLocked) {
-                BiometricLockScreen(
-                    settings = state.settings,
-                    onUnlockSuccess = viewModel::unlockApp,
-                    onVerifyBackupPin = { pin -> viewModel.verifyBackupPinAndUnlock(pin) },
-                    onGetPinLockoutRemainingSec = { viewModel.getPinLockoutRemainingSeconds() },
-                    onPromptActiveChanged = viewModel::setBiometricPromptActive,
-                    onMinimizeApp = {
-                        BiometricAuthHelper.findFragmentActivity(context)?.moveTaskToBack(true)
-                    },
-                )
-                return@CompositionLocalProvider
-            }
-
             if (!state.settings.hasCompletedOnboarding) {
                 OnboardingScreen(
                     isRtl = state.settings.language.isRtl,
@@ -637,8 +660,12 @@ fun WebForgeApp(
                     !showOfflineHistorySheet &&
                     !showToolsHubSheet &&
                     !showProToolkitSheet &&
+                    !showVisualBuilderDialog &&
+                    !showConversionCenterSheet &&
+                    !showDevToolboxSheet &&
                     !showPreviewQrDialog &&
                     !showDirtyLeaveDialog &&
+                    state.generatedAppSettingsTarget == null &&
                     state.pendingExportConfirmation == null &&
                     pendingImportKeystoreBytes == null &&
                     state.activePdfDocument == null &&
@@ -852,6 +879,12 @@ fun WebForgeApp(
                                             viewModel.reopenProject(id)
                                             navigateToTab(ROUTE_EDITOR)
                                         },
+                                        onOpenVisualBuilder = { showVisualBuilderDialog = true },
+                                        onOpenConversionCenter = { tab ->
+                                            conversionCenterInitialTab = tab
+                                            showConversionCenterSheet = true
+                                        },
+                                        onOpenDevToolbox = { showDevToolboxSheet = true },
                                         onOpenUrl = { url ->
                                             viewModel.suppressNextBackgroundLock()
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
@@ -899,6 +932,7 @@ fun WebForgeApp(
                                         onClearCode = viewModel::clearCode,
                                         onSaveProject = { viewModel.saveCurrentProject(withSnapshot = true) },
                                         onOpenProToolkit = { showProToolkitSheet = true },
+                                        onOpenDevToolbox = { showDevToolboxSheet = true },
                                         onConsoleLog = viewModel::appendConsoleLog,
                                         onCopiedFeedback = { viewModel.emitMessage(strings.copiedSuccess) },
                                         onReplaceAllAcrossProject = { find, replace, ignoreCase ->
@@ -985,6 +1019,7 @@ fun WebForgeApp(
                                         onSaveAdsToGlobal = viewModel::saveProjectAdsToGlobal,
                                         onExplainBuildError = viewModel::explainBuildErrorWithAi,
                                         onClearBuildError = viewModel::clearLastBuildError,
+                                        onOpenGeneratedAppSettings = { viewModel.openGeneratedAppSettings() },
                                         onOpenUrl = { url ->
                                             viewModel.suppressNextBackgroundLock()
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
@@ -1072,6 +1107,7 @@ fun WebForgeApp(
                                         onClearTokens = viewModel::clearSavedTokens,
                                         onClearAllData = viewModel::clearAllData,
                                         onReopenOnboarding = viewModel::reopenOnboarding,
+                                        onOpenGeneratedAppSettings = viewModel::openGeneratedAppSettings,
                                         onNotifyMessage = viewModel::emitMessage,
                                         onOpenUrl = { url ->
                                             viewModel.suppressNextBackgroundLock()
@@ -1469,6 +1505,324 @@ fun WebForgeApp(
                     onSaveCopyPdf = viewModel::saveCopyPdfDocument,
                     onOpenWithExternal = viewModel::openPdfWithExternalApp,
                     onDismiss = viewModel::dismissPdfReader,
+                )
+            }
+
+            if (showVisualBuilderDialog) {
+                VisualAppBuilderDialog(
+                    isRtl = state.settings.language.isRtl,
+                    onDismiss = { showVisualBuilderDialog = false },
+                    onCreateNewProject = { name, type, html ->
+                        viewModel.createProjectFromVisualBuilder(name, type, html)
+                        showVisualBuilderDialog = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                    onApplyToCurrentProject = { name, type, html ->
+                        viewModel.applyVisualBuilderToCurrent(name, type, html)
+                        showVisualBuilderDialog = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                )
+            }
+
+            if (showConversionCenterSheet) {
+                ConversionCenterSheet(
+                    initialTab = conversionCenterInitialTab,
+                    isRtl = state.settings.language.isRtl,
+                    isOffline = state.isEffectiveOffline,
+                    apkState = state.apkToHtml,
+                    appLinkState = state.appLinkState,
+                    conversionJob = state.conversionJob,
+                    projectName = state.projectName,
+                    onDismiss = { showConversionCenterSheet = false },
+                    onPickApkClick = {
+                        viewModel.suppressNextBackgroundLock()
+                        apkPickerLauncher.launch(
+                            arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"),
+                        )
+                    },
+                    onSelectApkMode = viewModel::selectApkConversionMode,
+                    onPickApkScreenshotClick = {
+                        viewModel.suppressNextBackgroundLock()
+                        apkScreenshotLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onClearApkScreenshot = viewModel::clearApkScreenshot,
+                    onUpdateApkNotes = viewModel::updateApkRebuildNotes,
+                    onRebuildApkUiWithAi = viewModel::rebuildApkUiWithAi,
+                    onApplyApkToEditor = { type ->
+                        viewModel.applyApkConversionToNewProject(type) {
+                            showConversionCenterSheet = false
+                            navigateToTab(ROUTE_EDITOR)
+                        }
+                    },
+                    onApplyApkAndPreview = {
+                        viewModel.applyApkConversionToNewProject {
+                            showConversionCenterSheet = false
+                            navigateToTab(ROUTE_PREVIEW)
+                        }
+                    },
+                    onUpdateAppLinkUrl = viewModel::updateAppLinkUrlInput,
+                    onAnalyzeAppLink = viewModel::analyzeAppLinkUrl,
+                    onConvertAppLinkToProject = {
+                        viewModel.convertAppLinkToProject {
+                            showConversionCenterSheet = false
+                            navigateToTab(ROUTE_EDITOR)
+                        }
+                    },
+                    onConvertWebsiteUrl = { url ->
+                        viewModel.convertWebsiteUrlInCenter(url) {
+                            showConversionCenterSheet = false
+                            navigateToTab(ROUTE_EDITOR)
+                        }
+                    },
+                    onQuickExportSingleHtml = {
+                        showConversionCenterSheet = false
+                        viewModel.requestExportSingleHtml(true)
+                    },
+                    onQuickExportZip = {
+                        showConversionCenterSheet = false
+                        viewModel.requestExportWebsiteZip(false, true)
+                    },
+                    onQuickExportPwa = {
+                        showConversionCenterSheet = false
+                        viewModel.requestExportWebsiteZip(true, true)
+                    },
+                    onQuickBuildApk = {
+                        showConversionCenterSheet = false
+                        pendingAutoApkBuilder = true
+                        navigateToTab(ROUTE_EXPORT)
+                    },
+                    onQuickPublishSite = {
+                        showConversionCenterSheet = false
+                        pendingAutoFreeDeploy = true
+                        navigateToTab(ROUTE_EXPORT)
+                    },
+                    onImportZipClick = {
+                        showConversionCenterSheet = false
+                        viewModel.suppressNextBackgroundLock()
+                        openDocumentLauncher.launch(
+                            arrayOf("text/html", "application/zip", "application/x-zip-compressed", "*/*"),
+                        )
+                    },
+                    onExportProjectZipClick = {
+                        showConversionCenterSheet = false
+                        viewModel.requestExportWebsiteZip(true, true)
+                    },
+                    onCopyText = { txt ->
+                        clipboard.setText(AnnotatedString(txt))
+                        viewModel.emitMessage(strings.copiedSuccess)
+                    },
+                )
+            }
+
+            if (showDevToolboxSheet) {
+                DeveloperToolboxSheet(
+                    isRtl = state.settings.language.isRtl,
+                    isOffline = state.isEffectiveOffline,
+                    currentEditorCode = state.currentEditorCode,
+                    projectName = state.projectName,
+                    onDismiss = { showDevToolboxSheet = false },
+                    onCopyOutput = { txt ->
+                        clipboard.setText(AnnotatedString(txt))
+                        viewModel.emitMessage(strings.copiedSuccess)
+                    },
+                    onInsertIntoEditor = { code ->
+                        viewModel.insertToolboxCodeIntoEditor(code)
+                        showDevToolboxSheet = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                    onSaveAsFile = { path, mime, content ->
+                        viewModel.saveToolboxAssetFile(path, mime, content)
+                        showDevToolboxSheet = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                )
+            }
+
+            state.generatedAppSettingsTarget?.let { target ->
+                GeneratedAppSettingsSheet(
+                    projectName = target.projectName,
+                    appConfig = target.appConfig,
+                    assets = target.assets,
+                    isRtl = state.settings.language.isRtl,
+                    onDismiss = viewModel::closeGeneratedAppSettings,
+                    onUpdateConfig = viewModel::updateGeneratedAppConfig,
+                    onOpenPdfAsset = viewModel::openGeneratedProjectPdfAsset,
+                    onOpenPdfInWebOffice = viewModel::openPdfAssetInWebOffice,
+                    onSharePdfAsset = viewModel::shareGeneratedProjectPdfAsset,
+                    onDeleteAsset = viewModel::deleteGeneratedProjectAsset,
+                    onImportPdfClick = {
+                        viewModel.suppressNextBackgroundLock()
+                        generatedAppPdfPickerLauncher.launch(arrayOf("application/pdf"))
+                    },
+                    onConvertProjectHtmlToPdf = viewModel::convertGeneratedProjectHtmlToPdf,
+                    onCreateCustomPdf = viewModel::createCustomPdfForGeneratedProject,
+                    onOpenFullExportConfig = {
+                        viewModel.closeGeneratedAppSettings()
+                        navigateToTab(ROUTE_EXPORT)
+                    },
+                    onNotifyMessage = viewModel::emitMessage,
+                )
+            }
+
+            if (showVisualBuilderDialog) {
+                VisualAppBuilderDialog(
+                    isRtl = state.settings.language.isRtl,
+                    onDismiss = { showVisualBuilderDialog = false },
+                    onCreateNewProject = { name, type, html ->
+                        viewModel.createProjectFromVisualBuilder(name, type, html)
+                        showVisualBuilderDialog = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                    onApplyToCurrentProject = { name, type, html ->
+                        viewModel.applyVisualBuilderToCurrent(name, type, html)
+                        showVisualBuilderDialog = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                )
+            }
+
+            if (showConversionCenterSheet) {
+                ConversionCenterSheet(
+                    initialTab = conversionCenterInitialTab,
+                    isRtl = state.settings.language.isRtl,
+                    isOffline = state.isEffectiveOffline,
+                    apkState = state.apkToHtml,
+                    appLinkState = state.appLinkState,
+                    conversionJob = state.conversionJob,
+                    projectName = state.projectName,
+                    onDismiss = { showConversionCenterSheet = false },
+                    onPickApkClick = {
+                        viewModel.suppressNextBackgroundLock()
+                        apkPickerLauncher.launch(
+                            arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"),
+                        )
+                    },
+                    onSelectApkMode = viewModel::selectApkConversionMode,
+                    onPickApkScreenshotClick = {
+                        viewModel.suppressNextBackgroundLock()
+                        apkScreenshotLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onClearApkScreenshot = viewModel::clearApkScreenshot,
+                    onUpdateApkNotes = viewModel::updateApkRebuildNotes,
+                    onRebuildApkUiWithAi = viewModel::rebuildApkUiWithAi,
+                    onApplyApkToEditor = { type ->
+                        viewModel.applyApkConversionToNewProject(type) {
+                            showConversionCenterSheet = false
+                            navigateToTab(ROUTE_EDITOR)
+                        }
+                    },
+                    onApplyApkAndPreview = {
+                        viewModel.applyApkConversionToNewProject {
+                            showConversionCenterSheet = false
+                            navigateToTab(ROUTE_PREVIEW)
+                        }
+                    },
+                    onUpdateAppLinkUrl = viewModel::updateAppLinkUrlInput,
+                    onAnalyzeAppLink = viewModel::analyzeAppLinkUrl,
+                    onConvertAppLinkToProject = {
+                        viewModel.convertAppLinkToProject {
+                            showConversionCenterSheet = false
+                            navigateToTab(ROUTE_EDITOR)
+                        }
+                    },
+                    onConvertWebsiteUrl = { url ->
+                        viewModel.convertWebsiteUrlInCenter(url) {
+                            showConversionCenterSheet = false
+                            navigateToTab(ROUTE_EDITOR)
+                        }
+                    },
+                    onQuickExportSingleHtml = {
+                        showConversionCenterSheet = false
+                        viewModel.requestExportSingleHtml(true)
+                    },
+                    onQuickExportZip = {
+                        showConversionCenterSheet = false
+                        viewModel.requestExportWebsiteZip(false, true)
+                    },
+                    onQuickExportPwa = {
+                        showConversionCenterSheet = false
+                        viewModel.requestExportWebsiteZip(true, true)
+                    },
+                    onQuickBuildApk = {
+                        showConversionCenterSheet = false
+                        pendingAutoApkBuilder = true
+                        navigateToTab(ROUTE_EXPORT)
+                    },
+                    onQuickPublishSite = {
+                        showConversionCenterSheet = false
+                        pendingAutoFreeDeploy = true
+                        navigateToTab(ROUTE_EXPORT)
+                    },
+                    onImportZipClick = {
+                        showConversionCenterSheet = false
+                        viewModel.suppressNextBackgroundLock()
+                        openDocumentLauncher.launch(
+                            arrayOf("text/html", "application/zip", "application/x-zip-compressed", "*/*"),
+                        )
+                    },
+                    onExportProjectZipClick = {
+                        showConversionCenterSheet = false
+                        viewModel.requestExportWebsiteZip(true, true)
+                    },
+                    onCopyText = { txt ->
+                        clipboard.setText(AnnotatedString(txt))
+                        viewModel.emitMessage(strings.copiedSuccess)
+                    },
+                )
+            }
+
+            if (showDevToolboxSheet) {
+                DeveloperToolboxSheet(
+                    isRtl = state.settings.language.isRtl,
+                    isOffline = state.isEffectiveOffline,
+                    currentEditorCode = state.currentEditorCode,
+                    projectName = state.projectName,
+                    onDismiss = { showDevToolboxSheet = false },
+                    onCopyOutput = { txt ->
+                        clipboard.setText(AnnotatedString(txt))
+                        viewModel.emitMessage(strings.copiedSuccess)
+                    },
+                    onInsertIntoEditor = { code ->
+                        viewModel.insertToolboxCodeIntoEditor(code)
+                        showDevToolboxSheet = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                    onSaveAsFile = { path, mime, content ->
+                        viewModel.saveToolboxAssetFile(path, mime, content)
+                        showDevToolboxSheet = false
+                        navigateToTab(ROUTE_EDITOR)
+                    },
+                )
+            }
+
+            state.generatedAppSettingsTarget?.let { target ->
+                GeneratedAppSettingsSheet(
+                    projectName = target.projectName,
+                    appConfig = target.appConfig,
+                    assets = target.assets,
+                    isRtl = state.settings.language.isRtl,
+                    onDismiss = viewModel::closeGeneratedAppSettings,
+                    onUpdateConfig = viewModel::updateGeneratedAppConfig,
+                    onOpenPdfAsset = viewModel::openGeneratedProjectPdfAsset,
+                    onOpenPdfInWebOffice = viewModel::openPdfAssetInWebOffice,
+                    onSharePdfAsset = viewModel::shareGeneratedProjectPdfAsset,
+                    onDeleteAsset = viewModel::deleteGeneratedProjectAsset,
+                    onImportPdfClick = {
+                        viewModel.suppressNextBackgroundLock()
+                        generatedAppPdfPickerLauncher.launch(arrayOf("application/pdf"))
+                    },
+                    onConvertProjectHtmlToPdf = viewModel::convertGeneratedProjectHtmlToPdf,
+                    onCreateCustomPdf = viewModel::createCustomPdfForGeneratedProject,
+                    onOpenFullExportConfig = {
+                        viewModel.closeGeneratedAppSettings()
+                        navigateToTab(ROUTE_EXPORT)
+                    },
+                    onNotifyMessage = viewModel::emitMessage,
                 )
             }
 

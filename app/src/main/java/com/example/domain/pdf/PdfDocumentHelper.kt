@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,15 +28,18 @@ data class PdfPageText(
 
 /**
  * Offline, thread-safe PDF page renderer powered by Android's native [PdfRenderer].
- * Renders one page at a time under a coroutine [Mutex], uses bounded memory caching,
- * and never keeps multiple PdfRenderer.Page instances open concurrently.
+ * Renders one page at a time under a coroutine [Mutex], uses bounded [LruCache] memory caching,
+ * and surfaces password-protection ([SecurityException]) explicitly.
  */
 class PdfPageRenderer(private val pdfFile: File) : AutoCloseable {
     private val mutex = Mutex()
     private var descriptor: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
-    private val cache = object : LinkedHashMap<Int, Bitmap>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Bitmap>?): Boolean = size > 4
+    private val maxCacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L)
+        .toInt()
+        .coerceIn(4096, 20480)
+    private val cache = object : LruCache<Int, Bitmap>(maxCacheKb) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
     var pageCount: Int = 0
@@ -44,9 +48,14 @@ class PdfPageRenderer(private val pdfFile: File) : AutoCloseable {
     var openError: String? = null
         private set
 
+    var isPasswordProtected: Boolean = false
+        private set
+
     suspend fun open(): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (renderer != null) return@withLock true
+            isPasswordProtected = false
+            openError = null
             val res = runCatching {
                 val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
                 val r = PdfRenderer(pfd)
@@ -55,6 +64,9 @@ class PdfPageRenderer(private val pdfFile: File) : AutoCloseable {
                 pageCount = r.pageCount
             }
             res.onFailure { err ->
+                if (err is SecurityException) {
+                    isPasswordProtected = true
+                }
                 openError = err.localizedMessage ?: "Unsupported or corrupted PDF file"
             }
             res.isSuccess && pageCount > 0
@@ -65,7 +77,7 @@ class PdfPageRenderer(private val pdfFile: File) : AutoCloseable {
         mutex.withLock {
             val r = renderer ?: return@withLock null
             if (pageIndex !in 0 until r.pageCount) return@withLock null
-            cache[pageIndex]?.let { cached ->
+            cache.get(pageIndex)?.let { cached ->
                 if (!cached.isRecycled) return@withLock cached
             }
             val safeWidth = targetWidthPx.coerceIn(480, 1500)
@@ -79,7 +91,7 @@ class PdfPageRenderer(private val pdfFile: File) : AutoCloseable {
                     val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                     Canvas(bitmap).drawColor(Color.WHITE)
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    cache[pageIndex] = bitmap
+                    cache.put(pageIndex, bitmap)
                     bitmap
                 }
             }.getOrNull()
@@ -87,7 +99,7 @@ class PdfPageRenderer(private val pdfFile: File) : AutoCloseable {
     }
 
     override fun close() {
-        cache.clear()
+        cache.evictAll()
         runCatching { renderer?.close() }
         runCatching { descriptor?.close() }
         renderer = null

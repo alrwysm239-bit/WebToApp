@@ -15,6 +15,7 @@ import com.example.data.model.AiResponseLength
 import com.example.data.model.AppLanguage
 import com.example.data.model.EditorTheme
 import com.example.data.model.HostingProvider
+import com.example.data.model.RecentPdfItem
 import com.example.data.model.ThemeMode
 import com.example.domain.ads.GlobalMonetizationConfig
 import com.example.domain.ads.WebAdProvider
@@ -56,6 +57,7 @@ data class UserSettings(
     val aiAssistantSettings: AiAssistantSettings = AiAssistantSettings(),
     val defaultPdfViewerPackage: String? = null,
     val pdfLastPages: Map<String, Int> = emptyMap(),
+    val recentPdfs: List<RecentPdfItem> = emptyList(),
     val biometricLockEnabled: Boolean = false,
     val lockOnBackground: Boolean = true,
     val inactivityLockMinutes: Int = 5,
@@ -101,6 +103,7 @@ class SettingsRepository(private val context: Context) {
         val AI_ASSIST_LANGUAGE = stringPreferencesKey("ai_assist_language")
         val DEFAULT_PDF_VIEWER_PKG = stringPreferencesKey("default_pdf_viewer_pkg")
         val PDF_LAST_PAGES_JSON = stringPreferencesKey("pdf_last_pages_json")
+        val RECENT_PDFS_JSON = stringPreferencesKey("recent_pdfs_json")
 
         val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
         val LOCK_ON_BACKGROUND = booleanPreferencesKey("lock_on_background")
@@ -153,6 +156,7 @@ class SettingsRepository(private val context: Context) {
                     ),
                     defaultPdfViewerPackage = prefs[Keys.DEFAULT_PDF_VIEWER_PKG]?.takeIf { it.isNotBlank() },
                     pdfLastPages = decodePdfLastPages(prefs[Keys.PDF_LAST_PAGES_JSON]),
+                    recentPdfs = decodeRecentPdfs(prefs[Keys.RECENT_PDFS_JSON]),
                     biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK_ENABLED] ?: false,
                     lockOnBackground = prefs[Keys.LOCK_ON_BACKGROUND] ?: true,
                     inactivityLockMinutes = (prefs[Keys.INACTIVITY_LOCK_MINUTES] ?: 5).let {
@@ -445,6 +449,59 @@ class SettingsRepository(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyMap())
+    }
+
+    suspend fun recordRecentPdf(item: RecentPdfItem) {
+        if (item.uriString.isBlank()) return
+        safeEdit { prefs ->
+            val existing = decodeRecentPdfs(prefs[Keys.RECENT_PDFS_JSON])
+                .filterNot { it.uriString == item.uriString }
+            val updated = (listOf(item) + existing).take(15)
+            prefs[Keys.RECENT_PDFS_JSON] = encodeRecentPdfs(updated)
+        }
+    }
+
+    suspend fun clearRecentPdfs() {
+        safeEdit { prefs -> prefs.remove(Keys.RECENT_PDFS_JSON) }
+    }
+
+    private fun decodeRecentPdfs(raw: String?): List<RecentPdfItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val uri = obj.optString("uri").trim()
+                    val name = obj.optString("name").trim()
+                    if (uri.isNotEmpty() && name.isNotEmpty()) {
+                        add(
+                            RecentPdfItem(
+                                uriString = uri,
+                                fileName = name,
+                                sizeBytes = obj.optInt("size", 0).coerceAtLeast(0),
+                                lastOpenedAt = obj.optLong("ts", 0L),
+                            ),
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeRecentPdfs(items: List<RecentPdfItem>): String {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("uri", item.uriString)
+                    put("name", item.fileName)
+                    put("size", item.sizeBytes)
+                    put("ts", item.lastOpenedAt)
+                },
+            )
+        }
+        return arr.toString()
     }
 
     suspend fun clearAll() {

@@ -311,6 +311,13 @@ data class ConsoleEntry(
     val timestamp: Long = System.currentTimeMillis(),
 )
 
+data class RecentPdfItem(
+    val uriString: String,
+    val fileName: String,
+    val sizeBytes: Int = 0,
+    val lastOpenedAt: Long = System.currentTimeMillis(),
+)
+
 data class ProjectSummary(
     val id: Long,
     val name: String,
@@ -338,7 +345,72 @@ fun formatByteSize(bytes: Int): String {
     return when {
         safe < 1024 -> "$safe B"
         safe < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", safe / 1024f)
-        else -> String.format(Locale.US, "%.2f MB", safe / (1024f * 1024f))
+        else -> String.format(Locale.US, "%.1f MB", safe / (1024f * 1024f))
+    }
+}
+
+fun formatFileCountLabel(count: Int, isRtl: Boolean): String {
+    val safe = count.coerceAtLeast(0)
+    if (!isRtl) {
+        return if (safe == 1) "1 file" else "$safe files"
+    }
+    return when {
+        safe == 1 -> "ملف واحد"
+        safe == 2 -> "ملفان"
+        safe in 3..10 -> "$safe ملفات"
+        else -> "$safe ملف"
+    }
+}
+
+fun formatRelativeDateLabel(timestampMs: Long, isRtl: Boolean, nowMs: Long = System.currentTimeMillis()): String {
+    val diff = (nowMs - timestampMs).coerceAtLeast(0L)
+    val minuteMs = 60_000L
+    val hourMs = 3_600_000L
+    val dayMs = 86_400_000L
+    return when {
+        diff < minuteMs -> if (isRtl) "الآن" else "Just now"
+        diff < hourMs -> {
+            val mins = (diff / minuteMs).toInt().coerceAtLeast(1)
+            if (isRtl) {
+                when {
+                    mins == 1 -> "منذ دقيقة"
+                    mins == 2 -> "منذ دقيقتين"
+                    mins <= 10 -> "منذ $mins دقائق"
+                    else -> "منذ $mins دقيقة"
+                }
+            } else {
+                "${mins}m ago"
+            }
+        }
+        diff < dayMs -> {
+            val hrs = (diff / hourMs).toInt().coerceAtLeast(1)
+            if (isRtl) {
+                when {
+                    hrs == 1 -> "منذ ساعة"
+                    hrs == 2 -> "منذ ساعتين"
+                    hrs <= 10 -> "منذ $hrs ساعات"
+                    else -> "منذ $hrs ساعة"
+                }
+            } else {
+                "${hrs}h ago"
+            }
+        }
+        diff < 7L * dayMs -> {
+            val days = (diff / dayMs).toInt().coerceAtLeast(1)
+            if (isRtl) {
+                when {
+                    days == 1 -> "أمس"
+                    days == 2 -> "منذ يومين"
+                    else -> "منذ $days أيام"
+                }
+            } else {
+                if (days == 1) "Yesterday" else "${days}d ago"
+            }
+        }
+        else -> {
+            val fmt = java.text.SimpleDateFormat("yyyy/MM/dd", Locale.US)
+            fmt.format(java.util.Date(timestampMs))
+        }
     }
 }
 
@@ -364,6 +436,8 @@ data class PendingExportConfirmation(
     val entryHtmlSha256: String,
     val isUrlMode: Boolean = false,
     val sourceUrl: String = "",
+    val assetCount: Int = 1,
+    val permissionsSummary: String = "",
 )
 
 data class ProjectSnapshot(
