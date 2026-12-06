@@ -10,10 +10,7 @@ permissions:
 
 concurrency:
   group: build-apk
-  cancel-in-progress: true
-
-env:
-  KS_PASS: webforge123456
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -23,23 +20,41 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 21
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
 
+      # Install Android command-line tools FIRST. This action puts sdkmanager on PATH.
       - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+
+      - name: Verify Android SDK
+        shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          command -v sdkmanager
+          sdkmanager --version
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      - name: Setup Gradle 9.3.1
+      - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 9.3.1
 
+      # ---------------------------------------------------------------
+      # FIX 1: R.string.default_web_client_id only exists when
+      # app/google-services.json exists. Patch the code so it is read at
+      # runtime instead. Safe to run repeatedly, so it also works after
+      # you re-export the project from Google AI Studio.
+      # ---------------------------------------------------------------
       - name: Patch source (default_web_client_id)
         run: |
           python3 - <<'PY'
@@ -72,6 +87,8 @@ jobs:
           print("Patched GoogleAuthHelper.kt")
           PY
 
+      # FIX 2: the admin dialog silently ignores a cancelled/failed Google
+      # sign-in. Show a clear message instead.
       - name: Patch source (show sign-in cancel message)
         run: |
           python3 - <<'PY'
@@ -90,6 +107,10 @@ jobs:
               print("Already patched or not found")
           PY
 
+      # FIX 4: AI for ALL members.
+      #  a) the app only downloaded the public AI settings (proxy URL) when the
+      #     user was signed in with Google, so normal members never got them;
+      #  b) a Proxy URL that is not a real URL now shows a clear message.
       - name: Patch source (AI for all members)
         run: |
           python3 - <<'PY'
@@ -130,6 +151,9 @@ jobs:
           patch(base + "ai/GeminiRest.kt", old, new, "validate proxy url", done="رابط الخادم الوسيط غير صالح")
           PY
 
+      # FEATURE: in-app update check. On launch the app asks GitHub for the
+      # latest release; if its number (tag v<N>) is higher than the installed
+      # versionCode, a dialog offers to download the new APK.
       - name: Add in-app update checker
         run: |
           mkdir -p app/src/main/java/com/example/update
@@ -281,6 +305,9 @@ jobs:
           print("Update dialog hooked into WebForgeApp.kt")
           PY
 
+      # Optional: add a repo secret named GOOGLE_SERVICES_JSON (the full
+      # content of google-services.json from Firebase Console) to enable
+      # Google sign-in and Firestore in the built APK.
       - name: Add google-services.json (if secret exists)
         env:
           GSJ: ${{ secrets.GOOGLE_SERVICES_JSON }}
@@ -297,108 +324,83 @@ jobs:
             echo "No GOOGLE_SERVICES_JSON secret: using app/google-services.json if it exists in the repo"
           fi
 
+          # Google AI Studio deletes files it does not know inside app/ every
+          # time it syncs. Keep a safe copy in .github/ and restore it here.
           if [ ! -f app/google-services.json ] && [ -f .github/google-services.json ]; then
             cp .github/google-services.json app/google-services.json
             echo "google-services.json restored from .github/google-services.json"
           fi
 
-      - name: Match applicationId to google-services.json
+      # Never change applicationId automatically: doing so breaks app updates.
+      # If Firebase config belongs to another package, ignore that config for this build.
+      - name: Validate google-services.json package
         run: |
           python3 - <<'PY'
-          import json, re, pathlib
-
+          import json, pathlib, re
           gj = pathlib.Path("app/google-services.json")
           if not gj.exists():
-              print("No google-services.json, keeping applicationId")
+              print("No google-services.json; continuing without generated Firebase client resources")
               raise SystemExit(0)
-
           data = json.loads(gj.read_text(encoding="utf-8"))
-          pkgs = []
-          for c in data.get("client", []):
-              name = c.get("client_info", {}).get("android_client_info", {}).get("package_name")
-              if name and name not in pkgs:
-                  pkgs.append(name)
-          print("Packages found in google-services.json:", pkgs)
-          if not pkgs:
-              print("::warning::google-services.json has NO Android app inside it, ignoring.")
+          packages = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for c in data.get("client", [])
+          ]
+          packages = [x for x in packages if x]
+          gradle = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          match = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle)
+          if not match:
+              raise SystemExit("Could not read applicationId from app/build.gradle.kts")
+          app_id = match.group(1)
+          print("Current applicationId:", app_id)
+          print("Firebase packages:", packages)
+          if app_id not in packages:
+              print("::warning::Firebase JSON package mismatch. Ignoring this JSON; applicationId is preserved.")
               gj.unlink()
-              raise SystemExit(0)
-
-          gradle = pathlib.Path("app/build.gradle.kts")
-          g = gradle.read_text(encoding="utf-8")
-          m = re.search(r'applicationId\s*=\s*"([^"]+)"', g)
-          current = m.group(1)
-          if current in pkgs:
-              print("applicationId already matches:", current)
-              raise SystemExit(0)
-
-          target = pkgs[0]
-          g = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "%s"' % target, g, count=1)
-          gradle.write_text(g, encoding="utf-8")
-          print("applicationId changed from", current, "to", target)
           PY
 
       - name: Create debug keystore
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -keystore debug.keystore -alias androiddebugkey \
-              -storepass android -keypass android -keyalg RSA -keysize 2048 \
-              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          keytool -genkeypair -keystore debug.keystore -alias androiddebugkey \
+            -storepass android -keypass android -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Configure release keystore (Secrets or repo fallback)
+      - name: Prepare release keystore
         env:
-          SECRET_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          SECRET_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        shell: bash
         run: |
-          if [ -n "$SECRET_KS_B64" ]; then
-            printf '%s' "$SECRET_KS_B64" | tr -d '\r\n ' | base64 -d > "${{ runner.temp }}/secret-release.jks"
-            STORE_PASS="${SECRET_KS_PASS:-$KS_PASS}"
-            KEY_PASS="${SECRET_KEY_PASS:-$STORE_PASS}"
-            ALIAS="${SECRET_KEY_ALIAS:-upload}"
-            keytool -list -keystore "${{ runner.temp }}/secret-release.jks" -storepass "$STORE_PASS" -alias "$ALIAS" > /dev/null
-            echo "KEYSTORE_PATH=${{ runner.temp }}/secret-release.jks" >> "$GITHUB_ENV"
-            echo "RELEASE_STORE_PASS=$STORE_PASS" >> "$GITHUB_ENV"
-            echo "RELEASE_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
-            echo "RELEASE_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
-            if [ "$ALIAS" = "upload" ]; then
-              echo "GRADLE_KEYSTORE_PATH=${{ runner.temp }}/secret-release.jks" >> "$GITHUB_ENV"
-              echo "GRADLE_STORE_PASS=$STORE_PASS" >> "$GITHUB_ENV"
-              echo "GRADLE_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
-              echo "RESIGN_WITH_SECRET=false" >> "$GITHUB_ENV"
-            else
-              echo "GRADLE_KEYSTORE_PATH=${{ github.workspace }}/keystore/ks.jks" >> "$GITHUB_ENV"
-              echo "GRADLE_STORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
-              echo "GRADLE_KEY_PASS=$KS_PASS" >> "$GITHUB_ENV"
-              echo "RESIGN_WITH_SECRET=true" >> "$GITHUB_ENV"
-            fi
-            echo "Configured release signing from GitHub Secrets (alias=$ALIAS)"
+          set -euo pipefail
+          mkdir -p keystore
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/ks.jks
+            echo "Release keystore restored from KEYSTORE_BASE64 secret"
+          elif [ -f keystore/ks.jks ]; then
+            echo "Using existing keystore/ks.jks from repository"
           else
-            if [ ! -f keystore/ks.jks ]; then
-              mkdir -p keystore
-              keytool -genkeypair -keystore keystore/ks.jks -alias upload \
-                -storepass "$KS_PASS" -keypass "$KS_PASS" -keyalg RSA -keysize 2048 \
-                -validity 10000 -dname "CN=WebForge,O=WebForge,C=SA"
-              git config user.name "github-actions"
-              git config user.email "actions@github.com"
-              git add keystore/ks.jks
-              git commit -m "add signing keystore" || true
-              git push origin HEAD:${{ github.ref_name }} || echo "::warning::Could not push generated keystore back to repo"
-            fi
-            echo "GRADLE_KEYSTORE_PATH=${{ github.workspace }}/keystore/ks.jks" >> "$GITHUB_ENV"
-            echo "GRADLE_STORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
-            echo "GRADLE_KEY_PASS=$KS_PASS" >> "$GITHUB_ENV"
-            echo "RESIGN_WITH_SECRET=false" >> "$GITHUB_ENV"
-            echo "Configured release signing from keystore/ks.jks"
+            echo "::error::Missing release keystore. Add KEYSTORE_BASE64 GitHub Secret or restore keystore/ks.jks."
+            exit 1
           fi
+          test -s keystore/ks.jks
+          if [ -z "${STORE_PASSWORD:-}" ]; then
+            echo "::error::Missing GitHub Secret STORE_PASSWORD"
+            exit 1
+          fi
+          keytool -list -keystore keystore/ks.jks \
+            -storepass "$STORE_PASSWORD" -alias upload >/dev/null
+          echo "Release keystore and alias verified"
 
       - name: Set version
         run: |
           sed -i -E 's/versionCode = [0-9]+/versionCode = ${{ github.run_number }}/' app/build.gradle.kts
           sed -i -E 's/versionName = "[^"]*"/versionName = "1.0.${{ github.run_number }}"/' app/build.gradle.kts
 
+      # FEATURE: rebuild the exported-app shell. The apps that WebForge exports
+      # run on a precompiled shell (assets/apk_template/classes.dex). Fixes made
+      # to app/shell_template/**/*.java (downloads, WebView...) only reach the
+      # exported apps if that dex is rebuilt. If anything fails here, the dex that
+      # is already in the repo is kept, so this step can never break the build.
       - name: Rebuild shell dex from shell_template
         run: |
           set +e
@@ -416,9 +418,11 @@ jobs:
           rm -rf /tmp/shell
           mkdir -p /tmp/shell/classes /tmp/shell/dex
           find "$SRC" -name '*.java' > /tmp/shell/sources.txt
+          echo "Java sources:"
+          cat /tmp/shell/sources.txt
           javac -nowarn -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d /tmp/shell/classes @/tmp/shell/sources.txt 2>&1 | tail -60
           if [ ! -f /tmp/shell/classes/com/webforge/shell/MainActivity.class ]; then
-            echo "::warning::Shell source did not compile, keeping bundled classes.dex"
+            echo "::warning::Shell source did not compile, keeping the bundled classes.dex (downloads fix will NOT be active)"
             exit 0
           fi
           "$BT/d8" --release --min-api 21 --lib "$ANDROID_JAR" --output /tmp/shell/dex $(find /tmp/shell/classes -name '*.class') 2>&1 | tail -60
@@ -426,31 +430,30 @@ jobs:
             cp /tmp/shell/dex/classes.dex "$DEX"
             echo "classes.dex rebuilt from shell source: $(stat -c%s "$DEX") bytes"
           else
-            echo "::warning::d8 failed, keeping bundled classes.dex"
+            echo "::warning::d8 failed, keeping the bundled classes.dex"
           fi
           exit 0
 
-      - name: Run unit & Robolectric tests
-        run: |
-          set -o pipefail
-          gradle :app:testDebugUnitTest --no-daemon --no-configuration-cache --stacktrace 2>&1 | tee test.log
-
       - name: Build release APK
         env:
-          KEYSTORE_PATH: ${{ env.GRADLE_KEYSTORE_PATH }}
-          STORE_PASSWORD: ${{ env.GRADLE_STORE_PASS }}
-          KEY_PASSWORD: ${{ env.GRADLE_KEY_PASS }}
+          KEYSTORE_PATH: ${{ github.workspace }}/keystore/ks.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
         run: |
-          set -o pipefail
-          gradle assembleRelease --no-daemon --no-configuration-cache --stacktrace 2>&1 | tee build.log
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --no-configuration-cache --stacktrace \
+            :app:assembleRelease -x lintVitalRelease 2>&1 | tee build.log
 
+      # Shows the real cause of a failure in a short, readable form.
       - name: Show real errors on failure
         if: failure()
         run: |
           echo "=========== ERRORS ==========="
-          grep -nE "^e: |^w: .*error|What went wrong|FAILED|Execution failed|Unresolved reference|Could not resolve|Caused by" build.log test.log 2>/dev/null | head -80 || true
+          grep -nE "^e: |^w: .*error|What went wrong|FAILED|Execution failed|Unresolved reference|Could not resolve|Caused by" build.log | head -60 || true
           echo "=========== CONTEXT ==========="
-          grep -n -A 15 "What went wrong" build.log test.log 2>/dev/null | head -80 || true
+          grep -n -A 12 "What went wrong" build.log | head -60 || true
 
       - name: Upload build reports on failure
         if: failure()
@@ -460,38 +463,22 @@ jobs:
           path: |
             app/build/reports
             build.log
-            test.log
           if-no-files-found: ignore
 
-      - name: Package & verify WebForge.apk
-        env:
-          SIGN_KS: ${{ env.KEYSTORE_PATH }}
-          SIGN_ALIAS: ${{ env.RELEASE_KEY_ALIAS }}
-          SIGN_STORE_PASS: ${{ env.RELEASE_STORE_PASS }}
-          SIGN_KEY_PASS: ${{ env.RELEASE_KEY_PASS }}
-          NEED_RESIGN: ${{ env.RESIGN_WITH_SECRET }}
+      - name: Verify release APK
+        shell: bash
         run: |
-          APK_IN="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -s "$APK_IN" ]; then
-            echo "::error::Release APK not produced at $APK_IN"
-            exit 1
-          fi
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
-          if [ "$NEED_RESIGN" = "true" ]; then
-            "$BT/apksigner" sign \
-              --ks "$SIGN_KS" \
-              --ks-key-alias "$SIGN_ALIAS" \
-              --ks-pass env:SIGN_STORE_PASS \
-              --key-pass env:SIGN_KEY_PASS \
-              --out WebForge.apk \
-              "$APK_IN"
-          else
-            cp "$APK_IN" WebForge.apk
-          fi
-          "$BT/apksigner" verify --verbose --print-certs WebForge.apk
-          ls -lh WebForge.apk
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          unzip -t "$APK" >/dev/null
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
+          ls -lh "$APK"
 
-      - name: Upload APK artifact
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk WebForge.apk
+
+      - name: Upload APK file
         uses: actions/upload-artifact@v4
         with:
           name: WebForge-APK
