@@ -365,62 +365,42 @@ jobs:
             -storepass android -keypass android -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Prepare and verify release keystore
+      - name: Prepare and verify original release keystore
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.STORE_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
+
+          KEYSTORE_FILE="keystore/ks.jks"
           mkdir -p keystore
-          test -n "${STORE_PASSWORD:-}" || { echo "::error::Missing GitHub Secret STORE_PASSWORD"; exit 1; }
-          test -n "${KEY_PASSWORD:-}" || { echo "::error::Missing GitHub Secret KEY_PASSWORD"; exit 1; }
 
-          # Prefer a valid Base64 secret. If it is malformed, do not abort
-          # immediately: safely fall back to the existing repository keystore.
-          RESTORED=""
-          if [ -n "${KEYSTORE_BASE64:-}" ]; then
-            if python3 - <<'PY'
-          import os, re, base64, pathlib, sys
-          raw = os.environ.get("KEYSTORE_BASE64", "").strip()
-          if raw.startswith("data:") and "," in raw:
-              raw = raw.split(",", 1)[1]
-          raw = re.sub(r"\s+", "", raw)
-          try:
-              data = base64.b64decode(raw, validate=True)
-              if not data:
-                  raise ValueError("empty decoded data")
-              pathlib.Path("keystore/ks.from-secret.jks").write_bytes(data)
-          except Exception as exc:
-              print("Invalid KEYSTORE_BASE64 secret:", str(exc))
-              sys.exit(1)
-          PY
-            then
-              if keytool -list -keystore keystore/ks.from-secret.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
-                mv keystore/ks.from-secret.jks keystore/ks.jks
-                RESTORED="secret"
-              else
-                echo "::warning::KEYSTORE_BASE64 decoded but is not the expected keystore/password/alias; checking repository keystore."
-                rm -f keystore/ks.from-secret.jks
-              fi
-            else
-              echo "::warning::KEYSTORE_BASE64 is malformed; checking repository keystore instead."
-            fi
+          # This project already contains the original signing key.
+          # Do not decode KEYSTORE_BASE64 and do not generate a replacement key.
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Missing keystore/ks.jks. Restore the ORIGINAL signing keystore; do not generate a new one."
+            exit 1
           fi
 
-          if [ -z "$RESTORED" ]; then
-            if [ -s keystore/ks.jks ]; then
-              echo "Using existing keystore/ks.jks from repository."
-            else
-              echo "::error::No usable release keystore. Correct KEYSTORE_BASE64 or restore keystore/ks.jks."
-              exit 1
-            fi
+          if [ -z "${STORE_PASSWORD:-}" ]; then
+            echo "::error::Missing GitHub Actions Secret STORE_PASSWORD. Set it to the existing keystore password."
+            exit 1
           fi
 
-          test -s keystore/ks.jks
-          keytool -list -keystore keystore/ks.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null
-          echo "Release keystore file and alias 'upload' verified."
+          if [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::error::Missing KEY_PASSWORD and STORE_PASSWORD fallback."
+            exit 1
+          fi
+
+          # Validate the existing store and required alias without printing secrets.
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+            echo "::error::STORE_PASSWORD does not unlock keystore/ks.jks, or alias 'upload' is missing. Set STORE_PASSWORD to the password used by the existing signing key."
+            exit 1
+          fi
+
+          echo "Original release keystore found and store password/alias verified."
+          echo "The existing signing key will be preserved."
 
       - name: Set version
         run: |
