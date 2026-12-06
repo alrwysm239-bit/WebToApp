@@ -71,6 +71,7 @@ import com.example.data.model.ProjectType
 import com.example.data.model.formatByteSize
 import com.example.domain.security.BiometricAuthHelper
 import com.example.domain.security.BiometricStatus
+import com.example.ui.i18n.LocalStrings
 import com.example.ui.theme.LocalWebForgeColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -93,6 +94,7 @@ fun GeneratedAppSettingsSheet(
     onNotifyMessage: (String) -> Unit,
 ) {
     val ext = LocalWebForgeColors.current
+    val strings = LocalStrings.current
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val activity = remember(context) { BiometricAuthHelper.findFragmentActivity(context) }

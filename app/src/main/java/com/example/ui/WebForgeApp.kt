@@ -43,8 +43,10 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -143,6 +145,8 @@ import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PreviewScreen
+import com.example.ui.screens.ProjectListActions
+import com.example.ui.screens.ProjectSettingsActions
 import com.example.ui.screens.ProjectsSettingsScreen
 import com.example.ui.theme.LocalWebForgeColors
 import com.example.ui.theme.WebForgePrimary
@@ -475,21 +479,6 @@ fun WebForgeApp(
         onResult = { uri -> if (uri != null) viewModel.importPdfIntoGeneratedProject(uri) },
     )
 
-    val apkPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> if (uri != null) viewModel.inspectApkUri(uri) },
-    )
-
-    val apkScreenshotLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri -> if (uri != null) viewModel.attachApkScreenshotUri(uri) },
-    )
-
-    val generatedAppPdfPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> if (uri != null) viewModel.importPdfIntoGeneratedProject(uri) },
-    )
-
     val voiceInputLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
         onResult = { result ->
@@ -574,6 +563,20 @@ fun WebForgeApp(
         viewModel.events.collect { event ->
             when (event) {
                 is UiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.text)
+                is UiEvent.ShowUndoDelete -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = event.text,
+                        actionLabel = event.actionLabel,
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        if (event.projectIds.isNotEmpty()) {
+                            viewModel.restoreTrashedProjects(event.projectIds)
+                        } else if (event.projectId > 0L) {
+                            viewModel.restoreTrashedProject(event.projectId)
+                        }
+                    }
+                }
                 is UiEvent.SaveBytesToSaf -> {
                     pendingSafSave = event
                     viewModel.suppressNextBackgroundLock()
@@ -1036,83 +1039,99 @@ fun WebForgeApp(
                                         historySnapshots = historySnapshots,
                                         pendingOfflineCount = pendingAiRequests.size,
                                         cachedOfflineCount = cachedAiResponses.size,
-                                        onOpenOfflineHistory = { tab ->
-                                            offlineHistoryInitialTab = tab
-                                            showOfflineHistorySheet = true
-                                        },
-                                        onSaveProjectNow = { viewModel.saveCurrentProject(withSnapshot = false) },
-                                        onSaveSnapshot = { viewModel.saveCurrentProject(withSnapshot = true) },
-                                        onReopenProject = { id ->
-                                            viewModel.reopenProject(id)
-                                            navigateToTab(ROUTE_EDITOR)
-                                        },
-                                        onRenameProject = viewModel::renameProject,
-                                        onToggleFavorite = viewModel::toggleFavoriteProject,
-                                        onDuplicateProject = viewModel::duplicateProject,
-                                        onDeleteProject = viewModel::softDeleteProject,
-                                        onRestoreTrashedProject = viewModel::restoreTrashedProject,
-                                        onPermanentDeleteProject = viewModel::permanentlyDeleteProject,
-                                        onEmptyTrash = viewModel::emptyTrash,
-                                        onRestoreSnapshot = { snapId ->
-                                            viewModel.restoreSnapshot(snapId)
-                                            navigateToTab(ROUTE_EDITOR)
-                                        },
-                                        onExportBackup = { save -> viewModel.exportFullBackup(save, asZip = false) },
-                                        onExportBackupZip = { save -> viewModel.exportFullBackup(save, asZip = true) },
-                                        onImportBackup = {
-                                            viewModel.suppressNextBackgroundLock()
-                                            importBackupLauncher.launch(
-                                                arrayOf("application/zip", "application/json", "*/*"),
-                                            )
-                                        },
-                                        onOpenDevicePdf = {
-                                            viewModel.suppressNextBackgroundLock()
-                                            openDevicePdfLauncher.launch(arrayOf("application/pdf"))
-                                        },
-                                        onShareProjectZip = { pid -> viewModel.shareSingleProjectZip(pid, saveViaSaf = false) },
-                                        onCopyProjectShareLink = { pid ->
-                                            viewModel.copySingleProjectShareLink(pid) { link ->
-                                                clipboard.setText(AnnotatedString(link))
-                                                viewModel.emitMessage(strings.copiedSuccess)
-                                            }
-                                        },
-                                        onLoadSnapshotDiff = viewModel::loadSnapshotDiff,
-                                        onLanguageChange = viewModel::setLanguage,
-                                        onThemeModeChange = viewModel::setThemeMode,
-                                        onAccentPresetChange = viewModel::setAccentPresetIndex,
-                                        onCustomAccentChange = viewModel::setCustomAccentArgb,
-                                        onDynamicColorChange = viewModel::setUseDynamicColor,
-                                        onAppFontScaleChange = viewModel::setAppFontScale,
-                                        onEditorFontSizeChange = viewModel::setEditorFontSize,
-                                        onEditorThemeChange = viewModel::setEditorTheme,
-                                        onAutoSaveChange = viewModel::setAutoSave,
-                                        onOfflineModeChange = viewModel::setOfflineMode,
-                                        onDefaultPdfViewerChange = viewModel::setDefaultPdfViewerPackage,
-                                        onSetMonetizationConfig = viewModel::setMonetizationConfig,
-                                        onInjectWebAdIntoProject = viewModel::injectWebAdIntoProjectHtml,
-                                        onSetBuildDefaults = viewModel::setBuildDefaults,
-                                        onSetBiometricLockEnabled = viewModel::setBiometricLockEnabled,
-                                        onSetLockOnBackground = viewModel::setLockOnBackground,
-                                        onSetInactivityLockMinutes = viewModel::setInactivityLockMinutes,
-                                        onSetAllowDeviceCredential = viewModel::setAllowDeviceCredentialFallback,
-                                        onSaveBackupPin = viewModel::saveBackupPin,
-                                        onRemoveBackupPin = viewModel::removeBackupPin,
-                                        onVerifyBackupPinOnly = viewModel::verifyBackupPinOnly,
-                                        onBiometricPromptActiveChanged = viewModel::setBiometricPromptActive,
-                                        onLockAppNow = viewModel::lockAppNow,
-                                        onOpenDeviceSecuritySettings = {
-                                            viewModel.suppressNextBackgroundLock()
-                                            BiometricAuthHelper.openBiometricEnrollSettings(context)
-                                        },
-                                        onClearTokens = viewModel::clearSavedTokens,
-                                        onClearAllData = viewModel::clearAllData,
-                                        onReopenOnboarding = viewModel::reopenOnboarding,
-                                        onOpenGeneratedAppSettings = viewModel::openGeneratedAppSettings,
-                                        onNotifyMessage = viewModel::emitMessage,
-                                        onOpenUrl = { url ->
-                                            viewModel.suppressNextBackgroundLock()
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
-                                        },
+                                        projectActions = ProjectListActions(
+                                            onNewProject = {
+                                                viewModel.createBlankNewProject()
+                                                navigateToTab(ROUTE_EDITOR)
+                                            },
+                                            onOpenAppImporter = {
+                                                conversionCenterInitialTab = 0
+                                                showConversionCenterSheet = true
+                                            },
+                                            onSaveProjectNow = { viewModel.saveCurrentProject(withSnapshot = false) },
+                                            onSaveSnapshot = { viewModel.saveCurrentProject(withSnapshot = true) },
+                                            onReopenProject = { id ->
+                                                viewModel.reopenProject(id)
+                                                navigateToTab(ROUTE_EDITOR)
+                                            },
+                                            onRenameProject = viewModel::renameProject,
+                                            onToggleFavorite = viewModel::toggleFavoriteProject,
+                                            onDuplicateProject = viewModel::duplicateProject,
+                                            onDeleteProject = viewModel::softDeleteProject,
+                                            onDeleteProjects = viewModel::softDeleteProjects,
+                                            onRestoreTrashedProject = viewModel::restoreTrashedProject,
+                                            onPermanentDeleteProject = viewModel::permanentlyDeleteProject,
+                                            onEmptyTrash = viewModel::emptyTrash,
+                                            onRestoreSnapshot = { snapId ->
+                                                viewModel.restoreSnapshot(snapId)
+                                                navigateToTab(ROUTE_EDITOR)
+                                            },
+                                            onExportBackup = { save -> viewModel.exportFullBackup(save, asZip = false) },
+                                            onExportBackupZip = { save -> viewModel.exportFullBackup(save, asZip = true) },
+                                            onExportSelectedZip = { ids -> viewModel.exportSelectedProjectsZip(ids, saveViaSaf = false) },
+                                            onImportBackup = {
+                                                viewModel.suppressNextBackgroundLock()
+                                                importBackupLauncher.launch(
+                                                    arrayOf("application/zip", "application/json", "*/*"),
+                                                )
+                                            },
+                                            onOpenDevicePdf = {
+                                                viewModel.suppressNextBackgroundLock()
+                                                openDevicePdfLauncher.launch(arrayOf("application/pdf"))
+                                            },
+                                            onOpenRecentPdf = viewModel::openRecentPdf,
+                                            onClearRecentPdfs = viewModel::clearRecentPdfs,
+                                            onShareProjectZip = { pid -> viewModel.shareSingleProjectZip(pid, saveViaSaf = false) },
+                                            onCopyProjectShareLink = { pid ->
+                                                viewModel.copySingleProjectShareLink(pid) { link ->
+                                                    clipboard.setText(AnnotatedString(link))
+                                                    viewModel.emitMessage(strings.copiedSuccess)
+                                                }
+                                            },
+                                            onLoadSnapshotDiff = viewModel::loadSnapshotDiff,
+                                        ),
+                                        settingsActions = ProjectSettingsActions(
+                                            onOpenOfflineHistory = { tab ->
+                                                offlineHistoryInitialTab = tab
+                                                showOfflineHistorySheet = true
+                                            },
+                                            onLanguageChange = viewModel::setLanguage,
+                                            onThemeModeChange = viewModel::setThemeMode,
+                                            onAccentPresetChange = viewModel::setAccentPresetIndex,
+                                            onCustomAccentChange = viewModel::setCustomAccentArgb,
+                                            onDynamicColorChange = viewModel::setUseDynamicColor,
+                                            onAppFontScaleChange = viewModel::setAppFontScale,
+                                            onEditorFontSizeChange = viewModel::setEditorFontSize,
+                                            onEditorThemeChange = viewModel::setEditorTheme,
+                                            onAutoSaveChange = viewModel::setAutoSave,
+                                            onOfflineModeChange = viewModel::setOfflineMode,
+                                            onDefaultPdfViewerChange = viewModel::setDefaultPdfViewerPackage,
+                                            onSetMonetizationConfig = viewModel::setMonetizationConfig,
+                                            onInjectWebAdIntoProject = viewModel::injectWebAdIntoProjectHtml,
+                                            onSetBuildDefaults = viewModel::setBuildDefaults,
+                                            onSetBiometricLockEnabled = viewModel::setBiometricLockEnabled,
+                                            onSetLockOnBackground = viewModel::setLockOnBackground,
+                                            onSetInactivityLockMinutes = viewModel::setInactivityLockMinutes,
+                                            onSetAllowDeviceCredential = viewModel::setAllowDeviceCredentialFallback,
+                                            onSaveBackupPin = viewModel::saveBackupPin,
+                                            onRemoveBackupPin = viewModel::removeBackupPin,
+                                            onVerifyBackupPinOnly = viewModel::verifyBackupPinOnly,
+                                            onBiometricPromptActiveChanged = viewModel::setBiometricPromptActive,
+                                            onLockAppNow = viewModel::lockAppNow,
+                                            onOpenDeviceSecuritySettings = {
+                                                viewModel.suppressNextBackgroundLock()
+                                                BiometricAuthHelper.openBiometricEnrollSettings(context)
+                                            },
+                                            onClearTokens = viewModel::clearSavedTokens,
+                                            onClearAllData = viewModel::clearAllData,
+                                            onReopenOnboarding = viewModel::reopenOnboarding,
+                                            onOpenGeneratedAppSettings = viewModel::openGeneratedAppSettings,
+                                            onNotifyMessage = viewModel::emitMessage,
+                                            onOpenUrl = { url ->
+                                                viewModel.suppressNextBackgroundLock()
+                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+                                            },
+                                        ),
                                     )
                                 }
                             }
@@ -1505,165 +1524,6 @@ fun WebForgeApp(
                     onSaveCopyPdf = viewModel::saveCopyPdfDocument,
                     onOpenWithExternal = viewModel::openPdfWithExternalApp,
                     onDismiss = viewModel::dismissPdfReader,
-                )
-            }
-
-            if (showVisualBuilderDialog) {
-                VisualAppBuilderDialog(
-                    isRtl = state.settings.language.isRtl,
-                    onDismiss = { showVisualBuilderDialog = false },
-                    onCreateNewProject = { name, type, html ->
-                        viewModel.createProjectFromVisualBuilder(name, type, html)
-                        showVisualBuilderDialog = false
-                        navigateToTab(ROUTE_EDITOR)
-                    },
-                    onApplyToCurrentProject = { name, type, html ->
-                        viewModel.applyVisualBuilderToCurrent(name, type, html)
-                        showVisualBuilderDialog = false
-                        navigateToTab(ROUTE_EDITOR)
-                    },
-                )
-            }
-
-            if (showConversionCenterSheet) {
-                ConversionCenterSheet(
-                    initialTab = conversionCenterInitialTab,
-                    isRtl = state.settings.language.isRtl,
-                    isOffline = state.isEffectiveOffline,
-                    apkState = state.apkToHtml,
-                    appLinkState = state.appLinkState,
-                    conversionJob = state.conversionJob,
-                    projectName = state.projectName,
-                    onDismiss = { showConversionCenterSheet = false },
-                    onPickApkClick = {
-                        viewModel.suppressNextBackgroundLock()
-                        apkPickerLauncher.launch(
-                            arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"),
-                        )
-                    },
-                    onSelectApkMode = viewModel::selectApkConversionMode,
-                    onPickApkScreenshotClick = {
-                        viewModel.suppressNextBackgroundLock()
-                        apkScreenshotLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onClearApkScreenshot = viewModel::clearApkScreenshot,
-                    onUpdateApkNotes = viewModel::updateApkRebuildNotes,
-                    onRebuildApkUiWithAi = viewModel::rebuildApkUiWithAi,
-                    onApplyApkToEditor = { type ->
-                        viewModel.applyApkConversionToNewProject(type) {
-                            showConversionCenterSheet = false
-                            navigateToTab(ROUTE_EDITOR)
-                        }
-                    },
-                    onApplyApkAndPreview = {
-                        viewModel.applyApkConversionToNewProject {
-                            showConversionCenterSheet = false
-                            navigateToTab(ROUTE_PREVIEW)
-                        }
-                    },
-                    onUpdateAppLinkUrl = viewModel::updateAppLinkUrlInput,
-                    onAnalyzeAppLink = viewModel::analyzeAppLinkUrl,
-                    onConvertAppLinkToProject = {
-                        viewModel.convertAppLinkToProject {
-                            showConversionCenterSheet = false
-                            navigateToTab(ROUTE_EDITOR)
-                        }
-                    },
-                    onConvertWebsiteUrl = { url ->
-                        viewModel.convertWebsiteUrlInCenter(url) {
-                            showConversionCenterSheet = false
-                            navigateToTab(ROUTE_EDITOR)
-                        }
-                    },
-                    onQuickExportSingleHtml = {
-                        showConversionCenterSheet = false
-                        viewModel.requestExportSingleHtml(true)
-                    },
-                    onQuickExportZip = {
-                        showConversionCenterSheet = false
-                        viewModel.requestExportWebsiteZip(false, true)
-                    },
-                    onQuickExportPwa = {
-                        showConversionCenterSheet = false
-                        viewModel.requestExportWebsiteZip(true, true)
-                    },
-                    onQuickBuildApk = {
-                        showConversionCenterSheet = false
-                        pendingAutoApkBuilder = true
-                        navigateToTab(ROUTE_EXPORT)
-                    },
-                    onQuickPublishSite = {
-                        showConversionCenterSheet = false
-                        pendingAutoFreeDeploy = true
-                        navigateToTab(ROUTE_EXPORT)
-                    },
-                    onImportZipClick = {
-                        showConversionCenterSheet = false
-                        viewModel.suppressNextBackgroundLock()
-                        openDocumentLauncher.launch(
-                            arrayOf("text/html", "application/zip", "application/x-zip-compressed", "*/*"),
-                        )
-                    },
-                    onExportProjectZipClick = {
-                        showConversionCenterSheet = false
-                        viewModel.requestExportWebsiteZip(true, true)
-                    },
-                    onCopyText = { txt ->
-                        clipboard.setText(AnnotatedString(txt))
-                        viewModel.emitMessage(strings.copiedSuccess)
-                    },
-                )
-            }
-
-            if (showDevToolboxSheet) {
-                DeveloperToolboxSheet(
-                    isRtl = state.settings.language.isRtl,
-                    isOffline = state.isEffectiveOffline,
-                    currentEditorCode = state.currentEditorCode,
-                    projectName = state.projectName,
-                    onDismiss = { showDevToolboxSheet = false },
-                    onCopyOutput = { txt ->
-                        clipboard.setText(AnnotatedString(txt))
-                        viewModel.emitMessage(strings.copiedSuccess)
-                    },
-                    onInsertIntoEditor = { code ->
-                        viewModel.insertToolboxCodeIntoEditor(code)
-                        showDevToolboxSheet = false
-                        navigateToTab(ROUTE_EDITOR)
-                    },
-                    onSaveAsFile = { path, mime, content ->
-                        viewModel.saveToolboxAssetFile(path, mime, content)
-                        showDevToolboxSheet = false
-                        navigateToTab(ROUTE_EDITOR)
-                    },
-                )
-            }
-
-            state.generatedAppSettingsTarget?.let { target ->
-                GeneratedAppSettingsSheet(
-                    projectName = target.projectName,
-                    appConfig = target.appConfig,
-                    assets = target.assets,
-                    isRtl = state.settings.language.isRtl,
-                    onDismiss = viewModel::closeGeneratedAppSettings,
-                    onUpdateConfig = viewModel::updateGeneratedAppConfig,
-                    onOpenPdfAsset = viewModel::openGeneratedProjectPdfAsset,
-                    onOpenPdfInWebOffice = viewModel::openPdfAssetInWebOffice,
-                    onSharePdfAsset = viewModel::shareGeneratedProjectPdfAsset,
-                    onDeleteAsset = viewModel::deleteGeneratedProjectAsset,
-                    onImportPdfClick = {
-                        viewModel.suppressNextBackgroundLock()
-                        generatedAppPdfPickerLauncher.launch(arrayOf("application/pdf"))
-                    },
-                    onConvertProjectHtmlToPdf = viewModel::convertGeneratedProjectHtmlToPdf,
-                    onCreateCustomPdf = viewModel::createCustomPdfForGeneratedProject,
-                    onOpenFullExportConfig = {
-                        viewModel.closeGeneratedAppSettings()
-                        navigateToTab(ROUTE_EXPORT)
-                    },
-                    onNotifyMessage = viewModel::emitMessage,
                 )
             }
 

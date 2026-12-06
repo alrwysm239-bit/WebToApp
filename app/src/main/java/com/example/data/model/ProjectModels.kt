@@ -345,7 +345,7 @@ fun formatByteSize(bytes: Int): String {
     return when {
         safe < 1024 -> "$safe B"
         safe < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", safe / 1024f)
-        else -> String.format(Locale.US, "%.1f MB", safe / (1024f * 1024f))
+        else -> String.format(Locale.US, "%.2f MB", safe / (1024f * 1024f))
     }
 }
 

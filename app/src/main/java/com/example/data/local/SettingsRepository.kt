@@ -23,6 +23,7 @@ import com.example.domain.security.PinSecurityHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -117,6 +118,8 @@ class SettingsRepository(private val context: Context) {
         val DEFAULT_SITE_DIR = stringPreferencesKey("default_site_dir")
         val ENABLED_PLUGINS_JSON = stringPreferencesKey("enabled_plugins_json")
     }
+
+    suspend fun loadSettings(): UserSettings = settingsFlow.first()
 
     val settingsFlow: Flow<UserSettings> = context.webForgeDataStore.data
         .catch { err ->

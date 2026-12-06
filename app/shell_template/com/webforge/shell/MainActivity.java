@@ -2124,7 +2124,7 @@ public class MainActivity extends Activity {
                 }
             } else if (!partFile.exists()) {
                 try (FileOutputStream fos = new FileOutputStream(partFile, false)) {
-                    // Create empty placeholder for zero-byte download
+                    fos.flush();
                 }
             }
 
