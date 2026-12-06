@@ -365,31 +365,62 @@ jobs:
             -storepass android -keypass android -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Prepare release keystore
+      - name: Prepare and verify release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p keystore
+          test -n "${STORE_PASSWORD:-}" || { echo "::error::Missing GitHub Secret STORE_PASSWORD"; exit 1; }
+          test -n "${KEY_PASSWORD:-}" || { echo "::error::Missing GitHub Secret KEY_PASSWORD"; exit 1; }
+
+          # Prefer a valid Base64 secret. If it is malformed, do not abort
+          # immediately: safely fall back to the existing repository keystore.
+          RESTORED=""
           if [ -n "${KEYSTORE_BASE64:-}" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > keystore/ks.jks
-            echo "Release keystore restored from KEYSTORE_BASE64 secret"
-          elif [ -f keystore/ks.jks ]; then
-            echo "Using existing keystore/ks.jks from repository"
-          else
-            echo "::error::Missing release keystore. Add KEYSTORE_BASE64 GitHub Secret or restore keystore/ks.jks."
-            exit 1
+            if python3 - <<'PY'
+          import os, re, base64, pathlib, sys
+          raw = os.environ.get("KEYSTORE_BASE64", "").strip()
+          if raw.startswith("data:") and "," in raw:
+              raw = raw.split(",", 1)[1]
+          raw = re.sub(r"\s+", "", raw)
+          try:
+              data = base64.b64decode(raw, validate=True)
+              if not data:
+                  raise ValueError("empty decoded data")
+              pathlib.Path("keystore/ks.from-secret.jks").write_bytes(data)
+          except Exception as exc:
+              print("Invalid KEYSTORE_BASE64 secret:", str(exc))
+              sys.exit(1)
+          PY
+            then
+              if keytool -list -keystore keystore/ks.from-secret.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+                mv keystore/ks.from-secret.jks keystore/ks.jks
+                RESTORED="secret"
+              else
+                echo "::warning::KEYSTORE_BASE64 decoded but is not the expected keystore/password/alias; checking repository keystore."
+                rm -f keystore/ks.from-secret.jks
+              fi
+            else
+              echo "::warning::KEYSTORE_BASE64 is malformed; checking repository keystore instead."
+            fi
           fi
+
+          if [ -z "$RESTORED" ]; then
+            if [ -s keystore/ks.jks ]; then
+              echo "Using existing keystore/ks.jks from repository."
+            else
+              echo "::error::No usable release keystore. Correct KEYSTORE_BASE64 or restore keystore/ks.jks."
+              exit 1
+            fi
+          fi
+
           test -s keystore/ks.jks
-          if [ -z "${STORE_PASSWORD:-}" ]; then
-            echo "::error::Missing GitHub Secret STORE_PASSWORD"
-            exit 1
-          fi
-          keytool -list -keystore keystore/ks.jks \
-            -storepass "$STORE_PASSWORD" -alias upload >/dev/null
-          echo "Release keystore and alias verified"
+          keytool -list -keystore keystore/ks.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null
+          echo "Release keystore file and alias 'upload' verified."
 
       - name: Set version
         run: |
