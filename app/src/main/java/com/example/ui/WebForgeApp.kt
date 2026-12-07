@@ -122,7 +122,10 @@ import com.example.ui.components.AiChatFullScreenDialog
 import com.example.ui.components.AiOfflineHistorySheet
 import com.example.ui.components.AiStudioSheetCoreActions
 import com.example.ui.components.AiStudioSheetProActions
+import com.example.ui.components.ConversionApkActions
 import com.example.ui.components.ConversionCenterSheet
+import com.example.ui.components.ConversionLinkActions
+import com.example.ui.components.ConversionPipelineActions
 import com.example.ui.components.DeveloperToolboxSheet
 import com.example.ui.components.ExportPreviewConfirmDialog
 import com.example.ui.components.FileManagerSheet
@@ -470,8 +473,8 @@ fun WebForgeApp(
     )
 
     val apkScreenshotLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri -> if (uri != null) viewModel.attachApkScreenshotUri(uri) },
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5),
+        onResult = { uris -> if (uris.isNotEmpty()) viewModel.attachApkScreenshots(uris) },
     )
 
     val generatedAppPdfPickerLauncher = rememberLauncherForActivityResult(
@@ -1545,90 +1548,112 @@ fun WebForgeApp(
             }
 
             if (showConversionCenterSheet) {
+                val apkActions = remember(viewModel, apkPickerLauncher, apkScreenshotLauncher) {
+                    ConversionApkActions(
+                        onPickApkClick = {
+                            viewModel.suppressNextBackgroundLock()
+                            apkPickerLauncher.launch(
+                                arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"),
+                            )
+                        },
+                        onLoadInstalledApps = viewModel::loadInstalledApps,
+                        onInspectInstalledApp = { pkg -> viewModel.inspectInstalledApp(pkg) },
+                        onSetOwnership = viewModel::setImportOwnership,
+                        onSelectApkMode = viewModel::selectApkConversionMode,
+                        onPickApkScreenshotsClick = {
+                            viewModel.suppressNextBackgroundLock()
+                            apkScreenshotLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onRemoveApkScreenshotAt = viewModel::removeApkScreenshotAt,
+                        onClearApkScreenshots = viewModel::clearApkScreenshot,
+                        onUpdateApkNotes = viewModel::updateApkRebuildNotes,
+                        onRebuildApkUiWithAi = viewModel::rebuildApkUiWithAi,
+                        onApplyApkToEditor = { type ->
+                            viewModel.applyApkConversionToNewProject(type) {
+                                showConversionCenterSheet = false
+                                navigateToTab(ROUTE_EDITOR)
+                            }
+                        },
+                        onApplyApkAndPreview = {
+                            viewModel.applyApkConversionToNewProject {
+                                showConversionCenterSheet = false
+                                navigateToTab(ROUTE_PREVIEW)
+                            }
+                        },
+                    )
+                }
+                val linkActions = remember(viewModel) {
+                    ConversionLinkActions(
+                        onUpdateAppLinkUrl = viewModel::updateAppLinkUrlInput,
+                        onToggleAdvancedMode = viewModel::setAppLinkAdvancedMode,
+                        onSelectCrawlPages = viewModel::setAppLinkCrawlPages,
+                        onAnalyzeAppLink = viewModel::analyzeAppLinkUrl,
+                        onConvertAppLinkToProject = {
+                            viewModel.convertAppLinkToProject {
+                                showConversionCenterSheet = false
+                                navigateToTab(ROUTE_EDITOR)
+                            }
+                        },
+                        onConvertWebsiteUrl = { url, useAdvanced ->
+                            viewModel.convertWebsiteUrlInCenter(url, useAdvanced) {
+                                showConversionCenterSheet = false
+                                navigateToTab(ROUTE_EDITOR)
+                            }
+                        },
+                    )
+                }
+                val pipelineActions = remember(viewModel, openDocumentLauncher) {
+                    ConversionPipelineActions(
+                        onQuickExportSingleHtml = {
+                            showConversionCenterSheet = false
+                            viewModel.requestExportSingleHtml(true)
+                        },
+                        onQuickExportZip = {
+                            showConversionCenterSheet = false
+                            viewModel.requestExportWebsiteZip(false, true)
+                        },
+                        onQuickExportPwa = {
+                            showConversionCenterSheet = false
+                            viewModel.requestExportWebsiteZip(true, true)
+                        },
+                        onQuickBuildApk = {
+                            showConversionCenterSheet = false
+                            pendingAutoApkBuilder = true
+                            navigateToTab(ROUTE_EXPORT)
+                        },
+                        onQuickPublishSite = {
+                            showConversionCenterSheet = false
+                            pendingAutoFreeDeploy = true
+                            navigateToTab(ROUTE_EXPORT)
+                        },
+                        onImportZipClick = {
+                            showConversionCenterSheet = false
+                            viewModel.suppressNextBackgroundLock()
+                            openDocumentLauncher.launch(
+                                arrayOf("text/html", "application/zip", "application/x-zip-compressed", "*/*"),
+                            )
+                        },
+                        onExportProjectZipClick = {
+                            showConversionCenterSheet = false
+                            viewModel.requestExportWebsiteZip(true, true)
+                        },
+                    )
+                }
                 ConversionCenterSheet(
                     initialTab = conversionCenterInitialTab,
                     isRtl = state.settings.language.isRtl,
-                    isOffline = state.isEffectiveOffline,
+                    connectivityStatus = state.connectivityStatus,
+                    manualOfflineMode = state.settings.offlineMode,
                     apkState = state.apkToHtml,
                     appLinkState = state.appLinkState,
                     conversionJob = state.conversionJob,
                     projectName = state.projectName,
+                    apkActions = apkActions,
+                    linkActions = linkActions,
+                    pipelineActions = pipelineActions,
                     onDismiss = { showConversionCenterSheet = false },
-                    onPickApkClick = {
-                        viewModel.suppressNextBackgroundLock()
-                        apkPickerLauncher.launch(
-                            arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*"),
-                        )
-                    },
-                    onSelectApkMode = viewModel::selectApkConversionMode,
-                    onPickApkScreenshotClick = {
-                        viewModel.suppressNextBackgroundLock()
-                        apkScreenshotLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onClearApkScreenshot = viewModel::clearApkScreenshot,
-                    onUpdateApkNotes = viewModel::updateApkRebuildNotes,
-                    onRebuildApkUiWithAi = viewModel::rebuildApkUiWithAi,
-                    onApplyApkToEditor = { type ->
-                        viewModel.applyApkConversionToNewProject(type) {
-                            showConversionCenterSheet = false
-                            navigateToTab(ROUTE_EDITOR)
-                        }
-                    },
-                    onApplyApkAndPreview = {
-                        viewModel.applyApkConversionToNewProject {
-                            showConversionCenterSheet = false
-                            navigateToTab(ROUTE_PREVIEW)
-                        }
-                    },
-                    onUpdateAppLinkUrl = viewModel::updateAppLinkUrlInput,
-                    onAnalyzeAppLink = viewModel::analyzeAppLinkUrl,
-                    onConvertAppLinkToProject = {
-                        viewModel.convertAppLinkToProject {
-                            showConversionCenterSheet = false
-                            navigateToTab(ROUTE_EDITOR)
-                        }
-                    },
-                    onConvertWebsiteUrl = { url ->
-                        viewModel.convertWebsiteUrlInCenter(url) {
-                            showConversionCenterSheet = false
-                            navigateToTab(ROUTE_EDITOR)
-                        }
-                    },
-                    onQuickExportSingleHtml = {
-                        showConversionCenterSheet = false
-                        viewModel.requestExportSingleHtml(true)
-                    },
-                    onQuickExportZip = {
-                        showConversionCenterSheet = false
-                        viewModel.requestExportWebsiteZip(false, true)
-                    },
-                    onQuickExportPwa = {
-                        showConversionCenterSheet = false
-                        viewModel.requestExportWebsiteZip(true, true)
-                    },
-                    onQuickBuildApk = {
-                        showConversionCenterSheet = false
-                        pendingAutoApkBuilder = true
-                        navigateToTab(ROUTE_EXPORT)
-                    },
-                    onQuickPublishSite = {
-                        showConversionCenterSheet = false
-                        pendingAutoFreeDeploy = true
-                        navigateToTab(ROUTE_EXPORT)
-                    },
-                    onImportZipClick = {
-                        showConversionCenterSheet = false
-                        viewModel.suppressNextBackgroundLock()
-                        openDocumentLauncher.launch(
-                            arrayOf("text/html", "application/zip", "application/x-zip-compressed", "*/*"),
-                        )
-                    },
-                    onExportProjectZipClick = {
-                        showConversionCenterSheet = false
-                        viewModel.requestExportWebsiteZip(true, true)
-                    },
                     onCopyText = { txt ->
                         clipboard.setText(AnnotatedString(txt))
                         viewModel.emitMessage(strings.copiedSuccess)

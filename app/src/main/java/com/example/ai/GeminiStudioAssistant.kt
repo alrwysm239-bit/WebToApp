@@ -858,26 +858,41 @@ class GeminiStudioAssistant {
         attachment: PendingVisionAttachment,
         extraNotes: String,
         preferArabic: Boolean,
+    ): String = screenshotsToHtml(listOf(attachment), extraNotes, preferArabic)
+
+    suspend fun screenshotsToHtml(
+        attachments: List<PendingVisionAttachment>,
+        extraNotes: String,
+        preferArabic: Boolean,
     ): String {
-        val langNote = if (preferArabic) "Use Arabic RTL UI if text fits Arabic, matching the layout visually." else "Match the layout faithfully."
+        val langNote = if (preferArabic) "Use Arabic RTL UI if text fits Arabic, matching the visual hierarchy." else "Match the layout faithfully."
+        val multiScreenNote = if (attachments.size > 1) {
+            "Combine all ${attachments.size} attached screenshots into a cohesive multi-view interactive single-file HTML5 app with working tab/screen navigation buttons switching between every screen cleanly."
+        } else {
+            "Convert the attached UI screenshot / design mockup into a complete, responsive single-file HTML5 + CSS3 + vanilla JS page."
+        }
         val prompt = """
-            Convert the attached UI screenshot / design mockup into a complete, responsive single-file HTML5 + CSS3 + vanilla JS page.
+            $multiScreenNote
+            Include an unobtrusive top banner noting this is an AI visual approximation (without native source logic or backend).
             Recreate layout, cards, buttons, palette gradients, spacing, and interactive polish accurately.
             $langNote
-            Extra user instructions: ${extraNotes.ifBlank { "Match screenshot faithfully." }}
+            Extra context / user instructions: ${extraNotes.ifBlank { "Match screenshot(s) faithfully." }}
             Return ONLY raw HTML5 starting with <!DOCTYPE html> (no markdown fences).
         """.trimIndent()
+        val turns = buildList {
+            attachments.take(5).forEachIndexed { idx, att ->
+                add(
+                    GeminiChatTurn(
+                        role = "user",
+                        text = if (idx == 0) "$prompt\n\n[Screen 1 of ${attachments.size}]" else "[Screen ${idx + 1} of ${attachments.size}]",
+                        imageBase64 = att.base64,
+                        imageMimeType = att.mimeType,
+                    ),
+                )
+            }
+        }
         val sb = StringBuilder()
-        GeminiRest.streamConversationText(
-            turns = listOf(
-                GeminiChatTurn(
-                    role = "user",
-                    text = prompt,
-                    imageBase64 = attachment.base64,
-                    imageMimeType = attachment.mimeType,
-                ),
-            ),
-        ).collect { sb.append(it) }
+        GeminiRest.streamConversationText(turns = turns).collect { sb.append(it) }
         return stripCodeFence(sb.toString())
     }
 

@@ -80,11 +80,15 @@ import com.example.domain.ads.WebAdHtmlInjector
 import com.example.domain.ads.WebAdProvider
 import com.example.domain.apk.CustomKeystoreManager
 import com.example.domain.apk.OnDeviceApkBuilder
+import com.example.domain.converter.AdvancedWebScraper
 import com.example.domain.converter.ApkConversionMode
 import com.example.domain.converter.ApkInspectionResult
 import com.example.domain.converter.ApkToHtmlEngine
 import com.example.domain.converter.AppLinkConverter
+import com.example.domain.converter.AppLinkKind
 import com.example.domain.converter.AppLinkMetadata
+import com.example.domain.converter.InstalledAppEntry
+import com.example.domain.converter.LinkAnalysisException
 import com.example.domain.pdf.ExternalPdfOpener
 import com.example.domain.pdf.PdfTextExtractor
 import com.example.domain.pdf.WebOfficePdfConverter
@@ -137,21 +141,49 @@ data class ConversionJobState(
     val lastSummary: String? = null,
 )
 
+enum class ConnectivityStatus {
+    ONLINE,
+    OFFLINE,
+    UNKNOWN,
+}
+
+enum class OwnershipKind {
+    MY_APP,
+    LICENSED,
+    OPEN_SOURCE,
+}
+
 data class ApkToHtmlUiState(
     val result: ApkInspectionResult? = null,
     val selectedMode: ApkConversionMode = ApkConversionMode.UI_RECREATION,
-    val screenshotAttachment: PendingVisionAttachment? = null,
+    val screenshots: List<PendingVisionAttachment> = emptyList(),
     val notes: String = "",
     val isWorking: Boolean = false,
     val error: String? = null,
-)
+    val ownershipConfirmed: Boolean = false,
+    val ownershipKind: OwnershipKind = OwnershipKind.MY_APP,
+    val installedApps: List<InstalledAppEntry> = emptyList(),
+    val isLoadingInstalledApps: Boolean = false,
+    val installedAppsLoaded: Boolean = false,
+) {
+    val screenshotAttachment: PendingVisionAttachment?
+        get() = screenshots.firstOrNull()
+}
 
 data class AppLinkUiState(
     val urlInput: String = "",
     val metadata: AppLinkMetadata? = null,
     val previewHtml: String? = null,
+    val scrapedAssets: List<ProjectAsset> = emptyList(),
+    val advancedMode: Boolean = false,
+    val crawlMaxPages: Int = 3,
+    val pagesCaptured: Int = 0,
+    val totalCapturedBytes: Long = 0L,
+    val usedAdvancedScrape: Boolean = false,
+    val copyrightNotice: String? = null,
     val isWorking: Boolean = false,
     val error: String? = null,
+    val errorDetails: String? = null,
 )
 
 data class WebForgeUiState(
@@ -171,6 +203,7 @@ data class WebForgeUiState(
     val previewRevision: Int = 0,
     val settings: UserSettings = UserSettings(),
     val isDeviceOnline: Boolean = true,
+    val connectivityStatus: ConnectivityStatus = ConnectivityStatus.ONLINE,
     val isImporting: Boolean = false,
     val codeIssues: List<CodeIssue> = emptyList(),
     val auditReport: AuditReport? = null,
@@ -501,14 +534,41 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun resolveConnectivityStatus(cm: ConnectivityManager): ConnectivityStatus {
+        return try {
+            val activeNet = cm.activeNetwork ?: return ConnectivityStatus.OFFLINE
+            val caps = cm.getNetworkCapabilities(activeNet) ?: return ConnectivityStatus.UNKNOWN
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                ConnectivityStatus.ONLINE
+            } else {
+                ConnectivityStatus.OFFLINE
+            }
+        } catch (_: Throwable) {
+            ConnectivityStatus.UNKNOWN
+        }
+    }
+
     private fun observeConnectivity() {
-        runCatching {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-            val initialOnline = runCatching {
-                val activeCap = cm.getNetworkCapabilities(cm.activeNetwork)
-                activeCap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-            }.getOrDefault(true)
-            _uiState.update { it.copy(isDeviceOnline = initialOnline) }
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm == null) {
+                _uiState.update {
+                    it.copy(
+                        connectivityStatus = ConnectivityStatus.UNKNOWN,
+                        isDeviceOnline = true,
+                    )
+                }
+                return
+            }
+
+            val initialStatus = resolveConnectivityStatus(cm)
+            val initialOnline = initialStatus != ConnectivityStatus.OFFLINE
+            _uiState.update {
+                it.copy(
+                    connectivityStatus = initialStatus,
+                    isDeviceOnline = initialOnline,
+                )
+            }
             if (initialOnline) {
                 viewModelScope.launch(Dispatchers.IO + backgroundErrorHandler) {
                     delay(1200L)
@@ -520,7 +580,12 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    _uiState.update { it.copy(isDeviceOnline = true) }
+                    _uiState.update {
+                        it.copy(
+                            connectivityStatus = ConnectivityStatus.ONLINE,
+                            isDeviceOnline = true,
+                        )
+                    }
                     if (!_uiState.value.settings.offlineMode) {
                         viewModelScope.launch(Dispatchers.IO + backgroundErrorHandler) {
                             AiOfflineSyncWorker.enqueueSync(context)
@@ -528,16 +593,46 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
 
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val hasInternet = runCatching {
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    }.getOrDefault(true)
+                    val nextStatus = if (hasInternet) ConnectivityStatus.ONLINE else ConnectivityStatus.OFFLINE
+                    _uiState.update {
+                        it.copy(
+                            connectivityStatus = nextStatus,
+                            isDeviceOnline = nextStatus != ConnectivityStatus.OFFLINE,
+                        )
+                    }
+                }
+
                 override fun onLost(network: Network) {
-                    val stillOnline = runCatching {
-                        val cap = cm.getNetworkCapabilities(cm.activeNetwork)
-                        cap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-                    }.getOrDefault(false)
-                    _uiState.update { it.copy(isDeviceOnline = stillOnline) }
+                    val nextStatus = resolveConnectivityStatus(cm)
+                    _uiState.update {
+                        it.copy(
+                            connectivityStatus = nextStatus,
+                            isDeviceOnline = nextStatus != ConnectivityStatus.OFFLINE,
+                        )
+                    }
                 }
             }
             connectivityCallback = callback
-            runCatching { cm.registerDefaultNetworkCallback(callback) }
+            val registered = runCatching { cm.registerDefaultNetworkCallback(callback) }
+            if (registered.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        connectivityStatus = ConnectivityStatus.UNKNOWN,
+                        isDeviceOnline = true,
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            _uiState.update {
+                it.copy(
+                    connectivityStatus = ConnectivityStatus.UNKNOWN,
+                    isDeviceOnline = true,
+                )
+            }
         }
     }
 
@@ -1024,8 +1119,9 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun importFromUrl(url: String) {
-        if (_uiState.value.isEffectiveOffline) {
-            emitMessage(strings().offlineDeployBlocked)
+        val isAr = _uiState.value.settings.language.isRtl
+        if (!AppLinkConverter.isValidHttpUrl(url)) {
+            emitMessage(strings().urlMustStartHttp)
             return
         }
         viewModelScope.launch {
@@ -1068,8 +1164,9 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     emitMessage("${res.suggestedName} ✓")
                 }
                 .onFailure { err ->
+                    val classified = AppLinkConverter.classifyNetworkThrowable(err, url, isAr)
                     _uiState.update { it.copy(isImporting = false) }
-                    emitMessage(err.localizedMessage ?: "URL import failed")
+                    emitMessage(classified.message)
                 }
         }
     }
@@ -4983,18 +5080,56 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     }
 
     // APK -> HTML & Universal Conversion Center
+    fun setImportOwnership(confirmed: Boolean, kind: OwnershipKind = _uiState.value.apkToHtml.ownershipKind) {
+        _uiState.update {
+            it.copy(
+                apkToHtml = it.apkToHtml.copy(
+                    ownershipConfirmed = confirmed,
+                    ownershipKind = kind,
+                    error = if (confirmed) null else it.apkToHtml.error,
+                ),
+            )
+        }
+    }
+
+    fun loadInstalledApps(forceRefresh: Boolean = false) {
+        val current = _uiState.value.apkToHtml
+        if (current.isLoadingInstalledApps || (current.installedAppsLoaded && !forceRefresh)) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(isLoadingInstalledApps = true)) }
+            val apps = withContext(Dispatchers.IO) {
+                runCatching { ApkToHtmlEngine.loadInstalledUserApps(context) }.getOrDefault(emptyList())
+            }
+            _uiState.update {
+                it.copy(
+                    apkToHtml = it.apkToHtml.copy(
+                        installedApps = apps,
+                        isLoadingInstalledApps = false,
+                        installedAppsLoaded = true,
+                    ),
+                )
+            }
+        }
+    }
+
     fun inspectApkUri(
         uri: Uri,
         mode: ApkConversionMode = _uiState.value.apkToHtml.selectedMode,
     ) {
         val isAr = _uiState.value.settings.language.isRtl
+        if (!_uiState.value.apkToHtml.ownershipConfirmed) {
+            val warn = strings().ownershipMustConfirmHint
+            _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(error = warn)) }
+            emitMessage(warn)
+            return
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     apkToHtml = it.apkToHtml.copy(isWorking = true, selectedMode = mode, error = null),
                     conversionJob = ConversionJobState(
                         isRunning = true,
-                        stageLabel = if (isAr) "جاري فحص أرشيف APK واستخراج Manifest..." else "Inspecting APK archive & manifest...",
+                        stageLabel = if (isAr) "جاري فحص أرشيف APK وتفكيك resources.arsc والـ XML..." else "Inspecting APK archive, resources.arsc & XML layouts...",
                         progress = 0.45f,
                     ),
                 )
@@ -5032,6 +5167,61 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun inspectInstalledApp(
+        packageName: String,
+        mode: ApkConversionMode = _uiState.value.apkToHtml.selectedMode,
+    ) {
+        val isAr = _uiState.value.settings.language.isRtl
+        if (!_uiState.value.apkToHtml.ownershipConfirmed) {
+            val warn = strings().ownershipMustConfirmHint
+            _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(error = warn)) }
+            emitMessage(warn)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    apkToHtml = it.apkToHtml.copy(isWorking = true, selectedMode = mode, error = null),
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (isAr) "جاري فحص التطبيق المثبّت واستخراج موارد الواجهة..." else "Inspecting installed app resources & layouts...",
+                        progress = 0.45f,
+                    ),
+                )
+            }
+            val res = withContext(Dispatchers.IO) {
+                ApkToHtmlEngine.inspectInstalledApp(context, packageName, mode, isAr)
+            }
+            res.onSuccess { inspected ->
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(
+                            result = inspected,
+                            selectedMode = mode,
+                            isWorking = false,
+                            error = null,
+                        ),
+                        conversionJob = ConversionJobState(
+                            isRunning = false,
+                            stageLabel = if (isAr) "اكتمل التحليل (${inspected.framework})" else "Analyzed (${inspected.framework})",
+                            progress = 1f,
+                            lastSummary = "${inspected.appName} (${inspected.extractedAssetCount} assets)",
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Installed app inspection failed"
+                _uiState.update {
+                    it.copy(
+                        apkToHtml = it.apkToHtml.copy(isWorking = false, error = msg),
+                        conversionJob = ConversionJobState(isRunning = false, error = msg),
+                    )
+                }
+                emitMessage(msg)
+            }
+        }
+    }
+
     fun selectApkConversionMode(mode: ApkConversionMode) {
         val isAr = _uiState.value.settings.language.isRtl
         val current = _uiState.value.apkToHtml.result
@@ -5046,16 +5236,33 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun attachApkScreenshotUri(uri: Uri) {
+        attachApkScreenshots(listOf(uri))
+    }
+
+    fun attachApkScreenshots(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            val attachment = withContext(Dispatchers.IO) { AiIconRenderer.encodeVisionImageFromUri(context, uri) }
-            if (attachment != null) {
-                _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(screenshotAttachment = attachment)) }
+            val encoded = withContext(Dispatchers.IO) {
+                uris.take(5).mapNotNull { AiIconRenderer.encodeVisionImageFromUri(context, it) }
+            }
+            if (encoded.isNotEmpty()) {
+                _uiState.update { cur ->
+                    val merged = (cur.apkToHtml.screenshots + encoded).take(5)
+                    cur.copy(apkToHtml = cur.apkToHtml.copy(screenshots = merged))
+                }
             }
         }
     }
 
+    fun removeApkScreenshotAt(index: Int) {
+        _uiState.update { cur ->
+            val updated = cur.apkToHtml.screenshots.filterIndexed { i, _ -> i != index }
+            cur.copy(apkToHtml = cur.apkToHtml.copy(screenshots = updated))
+        }
+    }
+
     fun clearApkScreenshot() {
-        _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(screenshotAttachment = null)) }
+        _uiState.update { it.copy(apkToHtml = it.apkToHtml.copy(screenshots = emptyList())) }
     }
 
     fun updateApkRebuildNotes(notes: String) {
@@ -5066,7 +5273,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         val st = _uiState.value
         val inspected = st.apkToHtml.result ?: return
         val isAr = st.settings.language.isRtl
-        if (st.isEffectiveOffline) {
+        if (st.settings.offlineMode) {
             emitMessage(strings().offlineAiDisabledMsg)
             return
         }
@@ -5076,7 +5283,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                     apkToHtml = it.apkToHtml.copy(isWorking = true, error = null),
                     conversionJob = ConversionJobState(
                         isRunning = true,
-                        stageLabel = if (isAr) "إعادة بناء الواجهة بالذكاء الاصطناعي..." else "Rebuilding responsive UI with AI...",
+                        stageLabel = if (isAr) "توليد واجهة HTML بالذكاء الاصطناعي..." else "Generating responsive UI via Gemini...",
                         progress = 0.6f,
                     ),
                 )
@@ -5085,17 +5292,18 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 appendLine("App Name: ${inspected.appName}")
                 appendLine("Package: ${inspected.packageName}")
                 appendLine("Framework: ${inspected.framework}")
+                appendLine("Tier: ${inspected.importTier.titleEn}")
                 if (inspected.activities.isNotEmpty()) appendLine("Screens: ${inspected.activities.joinToString(", ")}")
                 if (inspected.permissions.isNotEmpty()) appendLine("Permissions: ${inspected.permissions.joinToString(", ")}")
                 if (st.apkToHtml.notes.isNotBlank()) appendLine("User notes: ${st.apkToHtml.notes}")
             }
             val aiResult = runCatching {
-                val shot = st.apkToHtml.screenshotAttachment
-                if (shot != null) {
-                    geminiAssistant.screenshotToHtml(shot, notesBlock, isAr)
+                val shots = st.apkToHtml.screenshots
+                if (shots.isNotEmpty()) {
+                    geminiAssistant.screenshotsToHtml(shots, notesBlock, isAr)
                 } else {
                     geminiAssistant.generatePageFromDescription(
-                        description = "Build a polished clean responsive HTML5 mobile web app recreating the UI of '${inspected.appName}' (${inspected.framework}). Include interactive navigation across its screens (${inspected.activities.take(5).joinToString()}). Context:\n$notesBlock",
+                        description = "Build an approximate responsive HTML5 mobile web app recreating the UI of '${inspected.appName}' (${inspected.framework}). Include interactive navigation across its screens (${inspected.activities.take(5).joinToString()}). Add an explicit header note that this UI is an approximate visual recreation. Context:\n$notesBlock",
                         themeColorHex = st.appConfig.themeColorHex,
                         preferArabic = isAr,
                     )
@@ -5114,12 +5322,12 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                         conversionJob = ConversionJobState(
                             isRunning = false,
                             progress = 1f,
-                            lastSummary = if (isAr) "تمت إعادة بناء الواجهة بالذكاء الاصطناعي ✓" else "AI UI reconstruction ready ✓",
+                            lastSummary = if (isAr) "تمت إعادة بناء الواجهة بالذكاء الاصطناعي ✓" else "AI UI approximation ready ✓",
                         ),
                     )
                 }
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "AI UI rebuild failed"
+                val msg = AppLinkConverter.classifyNetworkThrowable(err, "gemini://generate", isAr).message
                 _uiState.update {
                     it.copy(
                         apkToHtml = it.apkToHtml.copy(isWorking = false, error = msg),
@@ -5180,62 +5388,200 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
 
     // App Link -> HTML
     fun updateAppLinkUrlInput(url: String) {
-        _uiState.update { it.copy(appLinkState = it.appLinkState.copy(urlInput = url, error = null)) }
+        _uiState.update {
+            it.copy(
+                appLinkState = it.appLinkState.copy(
+                    urlInput = url,
+                    error = null,
+                    errorDetails = null,
+                ),
+            )
+        }
     }
 
-    fun analyzeAppLinkUrl(rawUrl: String = _uiState.value.appLinkState.urlInput) {
+    fun setAppLinkAdvancedMode(enabled: Boolean) {
+        _uiState.update { it.copy(appLinkState = it.appLinkState.copy(advancedMode = enabled)) }
+    }
+
+    fun setAppLinkCrawlPages(pages: Int) {
+        _uiState.update {
+            it.copy(appLinkState = it.appLinkState.copy(crawlMaxPages = pages.coerceIn(1, 3)))
+        }
+    }
+
+    fun analyzeAppLinkUrl(
+        rawUrl: String = _uiState.value.appLinkState.urlInput,
+        useAdvanced: Boolean = _uiState.value.appLinkState.advancedMode,
+    ) {
         val st = _uiState.value
         val isAr = st.settings.language.isRtl
-        if (st.isEffectiveOffline) {
-            emitMessage(strings().offlineDeployBlocked)
+        if (!st.apkToHtml.ownershipConfirmed) {
+            val warn = strings().ownershipMustConfirmHint
+            _uiState.update { it.copy(appLinkState = it.appLinkState.copy(error = warn, errorDetails = null)) }
+            emitMessage(warn)
             return
         }
-        viewModelScope.launch {
+        val trimmedUrl = rawUrl.trim()
+        if (!AppLinkConverter.isValidHttpUrl(trimmedUrl)) {
+            val msg = strings().urlMustStartHttp
             _uiState.update {
                 it.copy(
-                    appLinkState = it.appLinkState.copy(urlInput = rawUrl, isWorking = true, error = null),
-                    conversionJob = ConversionJobState(
-                        isRunning = true,
-                        stageLabel = if (isAr) "جاري تحليل رابط التطبيق واستخراج البيانات..." else "Analyzing app URL metadata...",
-                        progress = 0.5f,
+                    appLinkState = it.appLinkState.copy(
+                        urlInput = rawUrl,
+                        error = msg,
+                        errorDetails = "Invalid URL scheme or host: '$trimmedUrl'",
                     ),
                 )
             }
-            val res = AppLinkConverter.fetchAndAnalyzeAppLink(rawUrl, isAr)
-            res.onSuccess { meta ->
-                val preview = AppLinkConverter.buildShowcaseWebsiteHtml(meta, isAr)
-                _uiState.update {
-                    it.copy(
-                        appLinkState = it.appLinkState.copy(
-                            metadata = meta,
-                            previewHtml = preview,
-                            isWorking = false,
-                            error = null,
-                        ),
-                        conversionJob = ConversionJobState(
-                            isRunning = false,
-                            progress = 1f,
-                            lastSummary = meta.appName,
-                        ),
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    appLinkState = it.appLinkState.copy(
+                        urlInput = trimmedUrl,
+                        isWorking = true,
+                        error = null,
+                        errorDetails = null,
+                    ),
+                    conversionJob = ConversionJobState(
+                        isRunning = true,
+                        stageLabel = if (useAdvanced) {
+                            if (isAr) "التحليل المتقدم عبر WebView (تصفح + التقاط الأصول)..."
+                            else "Running Advanced WebView scrape & asset capture..."
+                        } else {
+                            if (isAr) "جاري جلب وتحليل رابط التطبيق..."
+                            else "Fetching & analyzing URL metadata..."
+                        },
+                        progress = 0.35f,
+                    ),
+                )
+            }
+
+            if (useAdvanced) {
+                val scrapeRes = AdvancedWebScraper.scrapeWithWebView(
+                    context = context,
+                    rawUrl = trimmedUrl,
+                    maxPages = st.appLinkState.crawlMaxPages,
+                    isRtl = isAr,
+                    onProgress = { label ->
+                        _uiState.update { cur ->
+                            cur.copy(
+                                conversionJob = cur.conversionJob.copy(
+                                    isRunning = true,
+                                    stageLabel = label,
+                                    progress = 0.65f,
+                                ),
+                            )
+                        }
+                    },
+                )
+                scrapeRes.onSuccess { scraped ->
+                    val meta = AppLinkMetadata(
+                        originalUrl = trimmedUrl,
+                        normalizedUrl = scraped.sourceUrl,
+                        kind = AppLinkKind.PUBLIC_WEB_APP,
+                        appName = scraped.suggestedName,
+                        developer = runCatching { java.net.URI(scraped.sourceUrl).host }.getOrNull() ?: "Web Publisher",
+                        packageId = "",
+                        category = if (isAr) "موقع ويب (تحليل متقدم)" else "Web App (Advanced Scrape)",
+                        ratingText = "",
+                        description = scraped.description.ifBlank {
+                            if (isAr) "تم التقاط ${scraped.pagesCaptured} صفحة و${scraped.assets.size} ملف أصل من DOM بعد تنفيذ JavaScript."
+                            else "Captured ${scraped.pagesCaptured} pages and ${scraped.assets.size} hydrated assets after JavaScript execution."
+                        },
+                        iconUrl = "",
+                        screenshotUrls = emptyList(),
+                        requiresLocalApkForCodeInspection = false,
+                        noticeBanner = scraped.copyrightNotice,
+                        rawHtml = scraped.entryHtml,
                     )
+                    _uiState.update {
+                        it.copy(
+                            appLinkState = it.appLinkState.copy(
+                                metadata = meta,
+                                previewHtml = scraped.entryHtml,
+                                scrapedAssets = scraped.assets,
+                                pagesCaptured = scraped.pagesCaptured,
+                                totalCapturedBytes = scraped.totalCapturedBytes,
+                                usedAdvancedScrape = true,
+                                copyrightNotice = scraped.copyrightNotice,
+                                isWorking = false,
+                                error = null,
+                                errorDetails = null,
+                            ),
+                            conversionJob = ConversionJobState(
+                                isRunning = false,
+                                progress = 1f,
+                                lastSummary = "${scraped.suggestedName} (${scraped.pagesCaptured}p • ${scraped.assets.size} assets)",
+                            ),
+                        )
+                    }
+                }.onFailure { err ->
+                    val classified = AppLinkConverter.classifyNetworkThrowable(err, trimmedUrl, isAr)
+                    val details = (err as? LinkAnalysisException)?.technicalDetails ?: classified.technicalDetails
+                    _uiState.update {
+                        it.copy(
+                            appLinkState = it.appLinkState.copy(
+                                isWorking = false,
+                                error = classified.message,
+                                errorDetails = details,
+                            ),
+                            conversionJob = ConversionJobState(isRunning = false, error = classified.message),
+                        )
+                    }
                 }
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "App link analysis failed"
-                _uiState.update {
-                    it.copy(
-                        appLinkState = it.appLinkState.copy(isWorking = false, error = msg),
-                        conversionJob = ConversionJobState(isRunning = false, error = msg),
-                    )
+            } else {
+                val res = AppLinkConverter.fetchAndAnalyzeAppLink(trimmedUrl, isAr)
+                res.onSuccess { meta ->
+                    val preview = AppLinkConverter.buildShowcaseWebsiteHtml(meta, isAr)
+                    _uiState.update {
+                        it.copy(
+                            appLinkState = it.appLinkState.copy(
+                                metadata = meta,
+                                previewHtml = preview,
+                                scrapedAssets = emptyList(),
+                                pagesCaptured = 1,
+                                totalCapturedBytes = preview.toByteArray(Charsets.UTF_8).size.toLong(),
+                                usedAdvancedScrape = false,
+                                copyrightNotice = AdvancedWebScraper.copyrightNotice(isAr),
+                                isWorking = false,
+                                error = null,
+                                errorDetails = null,
+                            ),
+                            conversionJob = ConversionJobState(
+                                isRunning = false,
+                                progress = 1f,
+                                lastSummary = meta.appName,
+                            ),
+                        )
+                    }
+                }.onFailure { err ->
+                    val classified = AppLinkConverter.classifyNetworkThrowable(err, trimmedUrl, isAr)
+                    val details = (err as? LinkAnalysisException)?.technicalDetails
+                        ?: "${classified.technicalDetails}\n${err.stackTraceToString().take(600)}"
+                    _uiState.update {
+                        it.copy(
+                            appLinkState = it.appLinkState.copy(
+                                isWorking = false,
+                                error = classified.message,
+                                errorDetails = details,
+                            ),
+                            conversionJob = ConversionJobState(isRunning = false, error = classified.message),
+                        )
+                    }
                 }
             }
         }
     }
 
     fun convertAppLinkToProject(onApplied: () -> Unit = {}) {
-        val meta = _uiState.value.appLinkState.metadata ?: return
-        val html = _uiState.value.appLinkState.previewHtml ?: return
-        val prev = _uiState.value
-        flushPreviousStateBeforeSwitch(prev)
+        val st = _uiState.value
+        val meta = st.appLinkState.metadata ?: return
+        val html = st.appLinkState.previewHtml ?: return
+        val scrapedAssets = st.appLinkState.scrapedAssets
+        flushPreviousStateBeforeSwitch(st)
         projectEpoch++
         autoSaveJob?.cancel()
         clearAllUndoRedoStacks()
@@ -5249,7 +5595,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                 activeProjectId = 0L,
                 projectName = meta.appName,
                 htmlContent = html,
-                assets = emptyList(),
+                assets = scrapedAssets,
                 selectedAssetPath = null,
                 publishedUrl = null,
                 isFavorite = false,
@@ -5278,42 +5624,86 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun convertWebsiteUrlInCenter(url: String, onSuccess: () -> Unit = {}) {
-        if (_uiState.value.isEffectiveOffline) {
-            emitMessage(strings().offlineDeployBlocked)
+    fun convertWebsiteUrlInCenter(
+        url: String,
+        useAdvanced: Boolean = _uiState.value.appLinkState.advancedMode,
+        onSuccess: () -> Unit = {},
+    ) {
+        val st = _uiState.value
+        val isAr = st.settings.language.isRtl
+        if (!st.apkToHtml.ownershipConfirmed) {
+            val warn = strings().ownershipMustConfirmHint
+            _uiState.update { it.copy(conversionJob = ConversionJobState(isRunning = false, error = warn)) }
+            emitMessage(warn)
             return
         }
-        val isAr = _uiState.value.settings.language.isRtl
+        val trimmedUrl = url.trim()
+        if (!AppLinkConverter.isValidHttpUrl(trimmedUrl)) {
+            val msg = strings().urlMustStartHttp
+            _uiState.update {
+                it.copy(
+                    appLinkState = it.appLinkState.copy(error = msg, errorDetails = "Invalid URL: '$trimmedUrl'"),
+                    conversionJob = ConversionJobState(isRunning = false, error = msg),
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
+                    appLinkState = it.appLinkState.copy(error = null, errorDetails = null),
                     conversionJob = ConversionJobState(
                         isRunning = true,
-                        stageLabel = if (isAr) "استيراد وتحليل الموقع..." else "Importing website HTML & metadata...",
-                        progress = 0.55f,
+                        stageLabel = if (useAdvanced) {
+                            if (isAr) "التحليل المتقدم للموقع (WebView + CSS/JS/صور)..." else "Advanced WebView site capture..."
+                        } else {
+                            if (isAr) "استيراد وتحليل الموقع..." else "Importing website HTML & metadata..."
+                        },
+                        progress = 0.5f,
                     ),
                 )
             }
-            runCatching { WebImporter.importFromUrl(url) }
-                .onSuccess { res ->
+            val importAttempt = if (useAdvanced) {
+                AdvancedWebScraper.scrapeWithWebView(
+                    context = context,
+                    rawUrl = trimmedUrl,
+                    maxPages = st.appLinkState.crawlMaxPages,
+                    isRtl = isAr,
+                    onProgress = { label ->
+                        _uiState.update { cur ->
+                            cur.copy(conversionJob = cur.conversionJob.copy(isRunning = true, stageLabel = label, progress = 0.7f))
+                        }
+                    },
+                ).map { scraped ->
+                    Triple(scraped.suggestedName, scraped.entryHtml, scraped.assets)
+                }
+            } else {
+                runCatching {
+                    val res = WebImporter.analyzeAndImportFromUrl(trimmedUrl)
+                    Triple(res.imported.suggestedName, res.imported.entryHtml, res.imported.assets)
+                }
+            }
+
+            importAttempt
+                .onSuccess { (siteName, entryHtml, capturedAssets) ->
                     flushPreviousStateBeforeSwitch(_uiState.value)
                     projectEpoch++
                     autoSaveJob?.cancel()
                     clearAllUndoRedoStacks()
                     websiteCustomizeUndoHtml = null
-                    val meta = HtmlToolkit.extractSiteMetadata(res.entryHtml, res.suggestedName)
+                    val meta = HtmlToolkit.extractSiteMetadata(entryHtml, siteName, capturedAssets)
                     _uiState.update {
                         it.copy(
                             activeProjectId = 0L,
-                            projectName = res.suggestedName,
-                            htmlContent = res.entryHtml,
-                            assets = emptyList(),
+                            projectName = siteName,
+                            htmlContent = entryHtml,
+                            assets = capturedAssets,
                             selectedAssetPath = null,
                             publishedUrl = null,
                             canUndo = false,
                             canRedo = false,
                             appConfig = it.appConfig.copy(
-                                appName = res.suggestedName,
+                                appName = siteName,
                                 packageName = meta.existingPackageName ?: meta.suggestedPackageName,
                                 seoDescription = meta.description.ifBlank { it.appConfig.seoDescription },
                                 siteSlug = meta.suggestedDomainSlug.ifBlank { it.appConfig.siteSlug },
@@ -5322,22 +5712,27 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
                             conversionJob = ConversionJobState(
                                 isRunning = false,
                                 progress = 1f,
-                                lastSummary = res.suggestedName,
+                                lastSummary = siteName,
                             ),
                             previewRevision = it.previewRevision + 1,
                         )
                     }
-                    scheduleLintDetection(res.entryHtml, null)
-                    flushProjectToRoom("URL -> HTML: ${res.suggestedName}")
-                    emitMessage("${res.suggestedName} ✓")
+                    scheduleLintDetection(entryHtml, null)
+                    flushProjectToRoom("URL -> HTML: $siteName")
+                    emitMessage("$siteName ✓")
                     onSuccess()
                 }
                 .onFailure { err ->
-                    val msg = err.localizedMessage ?: "Import failed"
+                    val classified = AppLinkConverter.classifyNetworkThrowable(err, trimmedUrl, isAr)
+                    val details = (err as? LinkAnalysisException)?.technicalDetails
+                        ?: "${classified.technicalDetails}\n${err.stackTraceToString().take(600)}"
                     _uiState.update {
-                        it.copy(conversionJob = ConversionJobState(isRunning = false, error = msg))
+                        it.copy(
+                            appLinkState = it.appLinkState.copy(error = classified.message, errorDetails = details),
+                            conversionJob = ConversionJobState(isRunning = false, error = classified.message),
+                        )
                     }
-                    emitMessage(msg)
+                    emitMessage(classified.message)
                 }
         }
     }

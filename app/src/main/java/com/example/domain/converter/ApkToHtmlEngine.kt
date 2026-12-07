@@ -24,6 +24,56 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
+enum class AppImportTier(
+    val level: Int,
+    val titleAr: String,
+    val titleEn: String,
+    val subtitleAr: String,
+    val subtitleEn: String,
+) {
+    TIER_1_WEB(
+        level = 1,
+        titleAr = "المستوى 1: تطبيق ويب (دقة كاملة)",
+        titleEn = "Tier 1: Web App (Full Accuracy)",
+        subtitleAr = "تم اكتشاف ملفات ويب مدمجة (HTML/CSS/JS) — يتم استخراج الهيكل الحقيقي للملفات.",
+        subtitleEn = "Bundled web assets (HTML/CSS/JS) detected — extracts authentic file structure.",
+    ),
+    TIER_2_NATIVE_XML(
+        level = 2,
+        titleAr = "المستوى 2: إعادة بناء من الموارد والـ XML",
+        titleEn = "Tier 2: Resource & XML UI Reconstruction",
+        subtitleAr = "تمت قراءة resources.arsc وتخطيطات XML والرسوم المتجهة لبناء صفحات متجاوبة دون تنفيذ الكود.",
+        subtitleEn = "Reconstructed from resources.arsc, XML layouts & vector drawables without executing code.",
+    ),
+    TIER_3_AI_SCREENSHOTS(
+        level = 3,
+        titleAr = "المستوى 3: تقريب بالذكاء الاصطناعي (لقطات الشاشة)",
+        titleEn = "Tier 3: AI Approximate via Screenshots",
+        subtitleAr = "التطبيق مبني بـ Compose أو Flutter أو Unity بدون XML — أرفق لقطات شاشة لتوليد واجهة HTML تقريبية.",
+        subtitleEn = "Compose / Flutter / Unity app without XML layouts — attach screenshots for AI UI approximation.",
+    ),
+}
+
+enum class ApkErrorKind {
+    CORRUPT_ARCHIVE,
+    SPLIT_APK_UNSUPPORTED,
+    PROTECTED_APP,
+    FILE_TOO_LARGE,
+}
+
+class ApkInspectException(
+    val kind: ApkErrorKind,
+    override val message: String,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
+data class InstalledAppEntry(
+    val appName: String,
+    val packageName: String,
+    val versionName: String,
+    val sizeMb: Float,
+)
+
 enum class ApkConversionMode(
     val key: String,
     val titleAr: String,
@@ -33,24 +83,24 @@ enum class ApkConversionMode(
 ) {
     DIRECT_WEB_EXTRACTION(
         key = "direct_web",
-        titleAr = "استخراج أصول الويب المدمجة",
-        titleEn = "Direct Web Asset Extraction",
+        titleAr = "استخراج أصول الويب المدمجة (المستوى 1)",
+        titleEn = "Direct Web Asset Extraction (Tier 1)",
         descAr = "يستخرج ملفات HTML/CSS/JS/الصور الحقيقية من assets/www إن وجدت داخل APK.",
         descEn = "Extracts bundled HTML/CSS/JS/media from assets/www when present inside the APK.",
     ),
     UI_RECREATION(
         key = "ui_recreation",
         titleAr = "إعادة بناء واجهة متجاوبة (UI Rebuild)",
-        titleEn = "Clean Responsive UI Reconstruction",
-        descAr = "يبني تطبيق ويب متجاوب يحاكي الشاشات والأذونات والأيقونة (دون ادعاء فك كود السورس الأصلي).",
-        descEn = "Reconstructs a clean responsive HTML5 web app from inspected screens, permissions & screenshots.",
+        titleEn = "Responsive UI Rebuild (Tiers 2 & 3)",
+        descAr = "يحلل موارد التطبيق (تخطيطات XML وresources.arsc والصور وSVG) لبناء صفحات HTML متجاوبة (المستوى 2)، أو يولّد واجهة تقريبية من لقطات الشاشة عبر Gemini لتطبيقات Compose/Flutter/Unity (المستوى 3) — بدون تنفيذ كود.",
+        descEn = "Reconstructs multi-screen HTML/CSS from XML layouts & resources.arsc (Tier 2), or generates approximate HTML from screenshots for Compose/Flutter/Unity apps (Tier 3) — no code execution.",
     ),
     MODERN_REDESIGN(
         key = "modern_redesign",
         titleAr = "إعادة تصميم ويب حديثة مستوحاة من التطبيق",
         titleEn = "Inspired Modern Web Redesign",
-        descAr = "يحول هوية التطبيق وميزاته إلى واجهة ويب عصرية حديثة جاهزة للتعديل والنشر.",
-        descEn = "Transforms the app identity & metadata into a modern bento-grid responsive web showcase/app.",
+        descAr = "يحول هوية التطبيق وموارده المكتشفة إلى واجهة ويب عصرية حديثة جاهزة للتعديل والنشر.",
+        descEn = "Transforms the inspected app identity & resources into a modern bento-grid responsive web app.",
     ),
 }
 
@@ -90,6 +140,13 @@ data class ApkInspectionResult(
     val twaStartUrl: String? = null,
     val isWebForgeExport: Boolean = false,
     val externalDomains: List<String> = emptyList(),
+    val importTier: AppImportTier = AppImportTier.TIER_2_NATIVE_XML,
+    val screensCount: Int = 0,
+    val xmlLayoutsCount: Int = 0,
+    val extractedStringsCount: Int = 0,
+    val extractedImagesCount: Int = 0,
+    val extractedSvgCount: Int = 0,
+    val extractedFontsCount: Int = 0,
 )
 
 object ApkToHtmlEngine {
@@ -99,6 +156,16 @@ object ApkToHtmlEngine {
     private const val MAX_SINGLE_ASSET_BYTES = 3 * 1024 * 1024
     private const val MAX_EXTRACTED_ASSETS_TOTAL_BYTES = 18 * 1024 * 1024
     private const val MAX_EXTRACTED_ASSETS_COUNT = 180
+    private const val MAX_ARSC_BYTES = 14 * 1024 * 1024
+    private const val MAX_LAYOUT_FILES = 32
+    private const val MAX_VECTOR_FILES = 50
+    private const val MAX_DRAWABLE_MEDIA_FILES = 24
+    private const val MAX_FONT_FILES = 4
+
+    const val DISCLOSURE_NOTICE_AR =
+        "تُحوَّل واجهة التطبيق وبياناته الظاهرة فقط، ولا يُحوَّل منطق التطبيق ولا كوده، ولا يمكن تقليد الخلفية أو الخوادم."
+    const val DISCLOSURE_NOTICE_EN =
+        "Only visible UI and static resources are converted. App logic, compiled code, and backend servers are never converted or replicated."
 
     private val TEXT_EXTENSIONS = setOf(
         "html", "htm", "css", "js", "mjs", "json", "svg", "txt", "xml", "md", "webmanifest",
@@ -147,16 +214,18 @@ object ApkToHtmlEngine {
                         if (read <= 0) break
                         total += read
                         if (total > MAX_BUNDLE_STREAM_BYTES) {
-                            throw IllegalArgumentException(
-                                if (isRtl) "حجم الملف يتجاوز الحد الآمن للفحص (300 MB)."
-                                else "Archive exceeds safe inspection limit (300 MB).",
+                            throw ApkInspectException(
+                                ApkErrorKind.FILE_TOO_LARGE,
+                                if (isRtl) "حجم الملف كبير جداً ويتجاوز الحد الآمن للفحص (300 MB)."
+                                else "File is too large and exceeds safe inspection limit (300 MB).",
                             )
                         }
                         out.write(buf, 0, read)
                     }
                 }
-            } ?: throw IllegalStateException(
-                if (isRtl) "تعذر فتح ملف APK المحدد." else "Unable to read selected APK.",
+            } ?: throw ApkInspectException(
+                ApkErrorKind.CORRUPT_ARCHIVE,
+                if (isRtl) "تعذر فتح ملف APK المحدد أو أن الملف تالف." else "Unable to open selected APK file.",
             )
 
             inspectApkFile(
@@ -171,6 +240,52 @@ object ApkToHtmlEngine {
         }
     }
 
+    fun loadInstalledUserApps(context: Context): List<InstalledAppEntry> {
+        val pm = context.packageManager
+        val intent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+            addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        }
+        val resolveInfos = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, 0)
+            }
+        }.getOrDefault(emptyList())
+
+        val myPkg = context.packageName
+        return resolveInfos
+            .asSequence()
+            .mapNotNull { ri ->
+                val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == myPkg) return@mapNotNull null
+                val appInfo = ri.activityInfo?.applicationInfo
+                val label = runCatching { ri.loadLabel(pm)?.toString() }.getOrNull()
+                    ?.ifBlank { pkg } ?: pkg
+                val pkgInfo = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(pkg, 0)
+                    }
+                }.getOrNull()
+                val path = appInfo?.publicSourceDir ?: appInfo?.sourceDir
+                val bytes = path?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
+                InstalledAppEntry(
+                    appName = label,
+                    packageName = pkg,
+                    versionName = pkgInfo?.versionName ?: "1.0",
+                    sizeMb = (bytes / (1024f * 1024f)).coerceAtLeast(0.1f),
+                )
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.appName.lowercase(Locale.US) }
+            .take(120)
+            .toList()
+    }
+
     fun inspectInstalledApp(
         context: Context,
         packageName: String,
@@ -178,31 +293,42 @@ object ApkToHtmlEngine {
         isRtl: Boolean,
     ): Result<ApkInspectionResult> = runCatching {
         val pm = context.packageManager
-        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageInfo(
-                packageName,
-                PackageManager.PackageInfoFlags.of(
-                    (PackageManager.GET_ACTIVITIES or PackageManager.GET_PERMISSIONS or PackageManager.GET_META_DATA).toLong(),
-                ),
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(
-                packageName,
-                PackageManager.GET_ACTIVITIES or PackageManager.GET_PERMISSIONS or PackageManager.GET_META_DATA,
+        val pkgInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(
+                        (PackageManager.GET_ACTIVITIES or PackageManager.GET_PERMISSIONS or PackageManager.GET_META_DATA).toLong(),
+                    ),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_ACTIVITIES or PackageManager.GET_PERMISSIONS or PackageManager.GET_META_DATA,
+                )
+            }
+        }.getOrElse { err ->
+            throw ApkInspectException(
+                ApkErrorKind.PROTECTED_APP,
+                if (isRtl) "تعذر قراءة بيانات التطبيق المثبت أو أنه محمي."
+                else "Unable to read installed app metadata.",
+                err,
             )
         }
         val sourcePath = pkgInfo.applicationInfo?.publicSourceDir
             ?: pkgInfo.applicationInfo?.sourceDir
-            ?: throw IllegalStateException(
-                if (isRtl) "تعذر الوصول إلى مسار حزمة التطبيق المثبت."
-                else "Unable to access installed package source path.",
+            ?: throw ApkInspectException(
+                ApkErrorKind.PROTECTED_APP,
+                if (isRtl) "التطبيق محمي أو مقيد الوصول لمسار حزمته."
+                else "Installed package source path is restricted/protected.",
             )
         val sourceFile = File(sourcePath)
         if (!sourceFile.exists() || !sourceFile.canRead()) {
-            throw IllegalStateException(
-                if (isRtl) "النظام يمنع قراءة ملف APK لهذا التطبيق."
-                else "System restricts reading this app's base APK.",
+            throw ApkInspectException(
+                ApkErrorKind.PROTECTED_APP,
+                if (isRtl) "التطبيق محمي — يمنع النظام قراءة ملف الحزمة."
+                else "Protected app — system restricts reading base APK.",
             )
         }
         val label = pkgInfo.applicationInfo?.let {
@@ -238,59 +364,81 @@ object ApkToHtmlEngine {
         val outerWebCandidates = mutableListOf<Pair<String, ByteArray>>()
         var outerBytesBudget = 0
 
-        ZipFile(apkFile).use { outerZip ->
-            val enum = outerZip.entries()
-            while (enum.hasMoreElements() && outerEntriesCount < MAX_ZIP_ENTRIES) {
-                val entry = enum.nextElement()
-                outerEntriesCount++
-                val rawName = entry.name
-                if (!isSafeZipEntryPath(rawName)) {
-                    throw SecurityException("Unsafe Zip Slip path detected in archive: $rawName")
-                }
-                if (entry.isDirectory) continue
-                val clean = rawName.replace('\\', '/').trimStart('/')
-                val lower = clean.lowercase(Locale.US)
-                when {
-                    lower.endsWith(".apk") -> nestedApks += clean
-                    lower == "manifest.json" -> {
-                        readZipEntryBytes(outerZip, entry, 256 * 1024)?.let { jsonBytes ->
-                            runCatching {
-                                val obj = JSONObject(jsonBytes.toString(Charsets.UTF_8))
-                                xapkAppName = obj.optString("name", xapkAppName)
-                                xapkPkgName = obj.optString("package_name", xapkPkgName)
-                                xapkVersionName = obj.optString("version_name", xapkVersionName)
-                                xapkVersionCode = obj.optString("version_code", "1").toIntOrNull() ?: xapkVersionCode
+        runCatching {
+            ZipFile(apkFile).use { outerZip ->
+                val enum = outerZip.entries()
+                while (enum.hasMoreElements() && outerEntriesCount < MAX_ZIP_ENTRIES) {
+                    val entry = enum.nextElement()
+                    outerEntriesCount++
+                    val rawName = entry.name
+                    if (!isSafeZipEntryPath(rawName)) {
+                        throw SecurityException("Unsafe Zip Slip path detected in archive: $rawName")
+                    }
+                    if (entry.isDirectory) continue
+                    val clean = rawName.replace('\\', '/').trimStart('/')
+                    val lower = clean.lowercase(Locale.US)
+                    when {
+                        lower.endsWith(".apk") -> nestedApks += clean
+                        lower == "manifest.json" -> {
+                            readZipEntryBytes(outerZip, entry, 256 * 1024)?.let { jsonBytes ->
+                                runCatching {
+                                    val obj = JSONObject(jsonBytes.toString(Charsets.UTF_8))
+                                    xapkAppName = obj.optString("name", xapkAppName)
+                                    xapkPkgName = obj.optString("package_name", xapkPkgName)
+                                    xapkVersionName = obj.optString("version_name", xapkVersionName)
+                                    xapkVersionCode = obj.optString("version_code", "1").toIntOrNull() ?: xapkVersionCode
+                                }
                             }
                         }
-                    }
-                    lower == "icon.png" || lower == "icon.webp" -> {
-                        xapkIconBytes = readZipEntryBytes(outerZip, entry, MAX_SINGLE_ASSET_BYTES)
-                    }
-                    isExtractableWebAsset(lower) -> {
-                        if (outerWebCandidates.size < MAX_EXTRACTED_ASSETS_COUNT &&
-                            outerBytesBudget < MAX_EXTRACTED_ASSETS_TOTAL_BYTES
-                        ) {
-                            val data = readZipEntryBytes(outerZip, entry, MAX_SINGLE_ASSET_BYTES)
-                            if (data != null && outerBytesBudget + data.size <= MAX_EXTRACTED_ASSETS_TOTAL_BYTES) {
-                                outerBytesBudget += data.size
-                                outerWebCandidates += clean to data
+                        lower == "icon.png" || lower == "icon.webp" -> {
+                            xapkIconBytes = readZipEntryBytes(outerZip, entry, MAX_SINGLE_ASSET_BYTES)
+                        }
+                        isExtractableWebAsset(lower) -> {
+                            if (outerWebCandidates.size < MAX_EXTRACTED_ASSETS_COUNT &&
+                                outerBytesBudget < MAX_EXTRACTED_ASSETS_TOTAL_BYTES
+                            ) {
+                                val data = readZipEntryBytes(outerZip, entry, MAX_SINGLE_ASSET_BYTES)
+                                if (data != null && outerBytesBudget + data.size <= MAX_EXTRACTED_ASSETS_TOTAL_BYTES) {
+                                    outerBytesBudget += data.size
+                                    outerWebCandidates += clean to data
+                                }
                             }
                         }
                     }
                 }
             }
+        }.onFailure { err ->
+            if (err is ApkInspectException || err is SecurityException) throw err
+            throw ApkInspectException(
+                ApkErrorKind.CORRUPT_ARCHIVE,
+                if (isRtl) "الملف تالف أو تعذر فك ضغط أرشيف APK/XAPK." else "Corrupted or unreadable APK/XAPK archive.",
+                err,
+            )
         }
 
         // If it's a split bundle (.xapk / .apks / .apkm) containing nested APK(s), inspect base.apk
         if (nestedApks.isNotEmpty()) {
             val baseEntryName = nestedApks.firstOrNull {
-                it.substringAfterLast('/').equals("base.apk", ignoreCase = true)
-            } ?: nestedApks.first()
+                val leaf = it.substringAfterLast('/')
+                leaf.equals("base.apk", ignoreCase = true) ||
+                    (xapkPkgName.isNotBlank() && leaf.equals("$xapkPkgName.apk", ignoreCase = true))
+            } ?: nestedApks.firstOrNull { !it.substringAfterLast('/').startsWith("config.", ignoreCase = true) && !it.substringAfterLast('/').startsWith("split_config", ignoreCase = true) }
+
+            if (baseEntryName == null) {
+                throw ApkInspectException(
+                    ApkErrorKind.SPLIT_APK_UNSUPPORTED,
+                    if (isRtl) "ملف APK مقسّم (Split APK) ينقصه الملف الأساسي base.apk — اختر حزمة XAPK/APKS كاملة تحتوي على base.apk."
+                    else "Split APK bundle is missing base.apk — please select the complete package containing base.apk.",
+                )
+            }
             val nestedTemp = File.createTempFile("wf_base_", ".apk", apkFile.parentFile ?: context?.cacheDir)
             try {
                 ZipFile(apkFile).use { outerZip ->
                     val targetEntry = outerZip.getEntry(baseEntryName)
-                        ?: error("Missing nested base APK entry")
+                        ?: throw ApkInspectException(
+                            ApkErrorKind.SPLIT_APK_UNSUPPORTED,
+                            if (isRtl) "ملف APK مقسّم (Split APK) مفقود منه base.apk." else "Missing base APK entry in split bundle.",
+                        )
                     outerZip.getInputStream(targetEntry).use { input ->
                         nestedTemp.outputStream().use { out ->
                             val buf = ByteArray(16 * 1024)
@@ -352,79 +500,107 @@ object ApkToHtmlEngine {
 
         var entryCount = 0
         var manifestBytes: ByteArray? = null
+        var resourcesArscBytes: ByteArray? = null
         val certEntries = mutableListOf<String>()
         val allEntryNames = mutableListOf<String>()
         var bestIconPath = ""
         var bestIconScore = -1
         var bestIconBytes: ByteArray? = null
         val webAssetCandidates = mutableListOf<Pair<String, ByteArray>>()
+        val layoutXmlEntries = mutableListOf<Pair<String, ByteArray>>()
+        val vectorXmlEntries = mutableListOf<Pair<String, ByteArray>>()
+        val drawableMediaEntries = mutableListOf<Pair<String, ByteArray>>()
+        val fontEntries = mutableListOf<Pair<String, ByteArray>>()
         var extractedBytesBudget = 0
         var isWebForgeExport = false
 
-        ZipInputStream(apkBytes.inputStream()).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                entryCount++
-                if (entryCount > MAX_ZIP_ENTRIES) break
-                val rawName = entry.name
-                if (!isSafeZipEntryPath(rawName)) {
-                    throw SecurityException("Unsafe Zip Slip path detected in APK: $rawName")
-                }
-                val cleanName = rawName.replace('\\', '/').trimStart('/')
-                if (!entry.isDirectory && cleanName.isNotEmpty()) {
-                    allEntryNames += cleanName
-                    val lower = cleanName.lowercase(Locale.US)
-                    if (lower == "assets/app_config.json") {
-                        val cfg = readLimitedEntryBytes(zis, 256 * 1024)
-                        val txt = cfg?.toString(Charsets.UTF_8).orEmpty()
-                        if (txt.contains("pdfDefaultViewerMode", true) || txt.contains("webforge", true)) {
+        runCatching {
+            ZipInputStream(apkBytes.inputStream()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    entryCount++
+                    if (entryCount > MAX_ZIP_ENTRIES) break
+                    val rawName = entry.name
+                    if (!isSafeZipEntryPath(rawName)) {
+                        throw SecurityException("Unsafe Zip Slip path detected in APK: $rawName")
+                    }
+                    val cleanName = rawName.replace('\\', '/').trimStart('/')
+                    if (!entry.isDirectory && cleanName.isNotEmpty()) {
+                        allEntryNames += cleanName
+                        val lower = cleanName.lowercase(Locale.US)
+                        if (lower == "assets/app_config.json") {
+                            val cfg = readLimitedEntryBytes(zis, 256 * 1024)
+                            val txt = cfg?.toString(Charsets.UTF_8).orEmpty()
+                            if (txt.contains("pdfDefaultViewerMode", true) || txt.contains("webforge", true)) {
+                                isWebForgeExport = true
+                            }
+                        } else if (lower.contains("com/webforge/shell/")) {
                             isWebForgeExport = true
                         }
-                    } else if (lower.contains("com/webforge/shell/")) {
-                        isWebForgeExport = true
-                    }
-                    when {
-                        lower == "androidmanifest.xml" -> {
-                            manifestBytes = readLimitedEntryBytes(zis, 1024 * 1024)
-                        }
-                        lower.startsWith("meta-inf/") &&
-                            (lower.endsWith(".rsa") || lower.endsWith(".dsa") || lower.endsWith(".ec") || lower.endsWith(".sf")) -> {
-                            certEntries += cleanName.substringAfterLast('/')
-                        }
-                        isLauncherIconPath(lower) -> {
-                            val iconBytes = readLimitedEntryBytes(zis, MAX_SINGLE_ASSET_BYTES)
-                            val score = scoreIconPath(lower)
-                            if (iconBytes != null && score > bestIconScore) {
-                                bestIconScore = score
-                                bestIconPath = cleanName
-                                bestIconBytes = iconBytes
+                        when {
+                            lower == "androidmanifest.xml" -> manifestBytes = readLimitedEntryBytes(zis, 1024 * 1024)
+                            lower == "resources.arsc" -> resourcesArscBytes = readLimitedEntryBytes(zis, MAX_ARSC_BYTES)
+                            lower.startsWith("meta-inf/") &&
+                                (lower.endsWith(".rsa") || lower.endsWith(".dsa") || lower.endsWith(".ec") || lower.endsWith(".sf")) -> {
+                                certEntries += cleanName.substringAfterLast('/')
                             }
-                        }
-                        isExtractableWebAsset(lower) -> {
-                            if (webAssetCandidates.size < MAX_EXTRACTED_ASSETS_COUNT &&
-                                extractedBytesBudget < MAX_EXTRACTED_ASSETS_TOTAL_BYTES
-                            ) {
-                                val data = readLimitedEntryBytes(zis, MAX_SINGLE_ASSET_BYTES)
-                                if (data != null && extractedBytesBudget + data.size <= MAX_EXTRACTED_ASSETS_TOTAL_BYTES) {
-                                    extractedBytesBudget += data.size
-                                    webAssetCandidates += cleanName to data
+                            isLauncherIconPath(lower) -> {
+                                val iconBytes = readLimitedEntryBytes(zis, MAX_SINGLE_ASSET_BYTES)
+                                val score = scoreIconPath(lower)
+                                if (iconBytes != null && score > bestIconScore) {
+                                    bestIconScore = score
+                                    bestIconPath = cleanName
+                                    bestIconBytes = iconBytes
+                                }
+                            }
+                            isLayoutXmlPath(lower) && layoutXmlEntries.size < MAX_LAYOUT_FILES -> {
+                                readLimitedEntryBytes(zis, 256 * 1024)?.let { layoutXmlEntries += cleanName to it }
+                            }
+                            isDrawableXmlPath(lower) && vectorXmlEntries.size < MAX_VECTOR_FILES -> {
+                                readLimitedEntryBytes(zis, 128 * 1024)?.let { vectorXmlEntries += cleanName to it }
+                            }
+                            isDrawableMediaPath(lower) && drawableMediaEntries.size < MAX_DRAWABLE_MEDIA_FILES -> {
+                                readLimitedEntryBytes(zis, 512 * 1024)?.let { drawableMediaEntries += cleanName to it }
+                            }
+                            isFontFilePath(lower) && fontEntries.size < MAX_FONT_FILES -> {
+                                readLimitedEntryBytes(zis, 1024 * 1024)?.let { fontEntries += cleanName to it }
+                            }
+                            isExtractableWebAsset(lower) -> {
+                                if (webAssetCandidates.size < MAX_EXTRACTED_ASSETS_COUNT &&
+                                    extractedBytesBudget < MAX_EXTRACTED_ASSETS_TOTAL_BYTES
+                                ) {
+                                    val data = readLimitedEntryBytes(zis, MAX_SINGLE_ASSET_BYTES)
+                                    if (data != null && extractedBytesBudget + data.size <= MAX_EXTRACTED_ASSETS_TOTAL_BYTES) {
+                                        extractedBytesBudget += data.size
+                                        webAssetCandidates += cleanName to data
+                                    }
                                 }
                             }
                         }
                     }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
             }
+        }.onFailure { err ->
+            if (err is ApkInspectException || err is SecurityException) throw err
+            throw ApkInspectException(
+                ApkErrorKind.CORRUPT_ARCHIVE,
+                if (isRtl) "الملف تالف أو مشفّر ولا يمكن قراءة محتويات APK."
+                else "APK archive appears corrupted or encrypted.",
+                err,
+            )
         }
 
         if (allEntryNames.isEmpty()) {
-            throw IllegalArgumentException(
+            throw ApkInspectException(
+                ApkErrorKind.CORRUPT_ARCHIVE,
                 if (isRtl) "أرشيف APK فارغ أو تالف." else "APK archive appears empty or corrupted.",
             )
         }
 
-        val manifest = manifestBytes?.let(::parseManifest) ?: ParsedApkManifest()
+        val resTable = resourcesArscBytes?.let(AndroidBinaryResParser::parseResourcesArsc) ?: ParsedResourceTable()
+        val manifest = manifestBytes?.let { parseManifest(it, resTable) } ?: ParsedApkManifest()
         finalizeInspectionResult(
             fileName = fileName,
             manifest = manifest,
@@ -433,6 +609,11 @@ object ApkToHtmlEngine {
             bestIconPath = bestIconPath,
             bestIconBytes = bestIconBytes,
             webAssetCandidates = webAssetCandidates,
+            resTable = resTable,
+            layoutXmlEntries = layoutXmlEntries,
+            vectorXmlEntries = vectorXmlEntries,
+            drawableMediaEntries = drawableMediaEntries,
+            fontEntries = fontEntries,
             entryCount = entryCount,
             totalBytes = apkBytes.size,
             mode = mode,
@@ -458,81 +639,119 @@ object ApkToHtmlEngine {
     ): Result<ApkInspectionResult> = runCatching {
         var entryCount = 0
         var manifestBytes: ByteArray? = null
+        var resourcesArscBytes: ByteArray? = null
         val certEntries = mutableListOf<String>()
         val allEntryNames = mutableListOf<String>()
         var bestIconPath = ""
         var bestIconScore = -1
         var bestIconBytes: ByteArray? = fallbackIconBytes
         val webAssetCandidates = mutableListOf<Pair<String, ByteArray>>().apply { addAll(extraAssets) }
+        val layoutXmlEntries = mutableListOf<Pair<String, ByteArray>>()
+        val vectorXmlEntries = mutableListOf<Pair<String, ByteArray>>()
+        val drawableMediaEntries = mutableListOf<Pair<String, ByteArray>>()
+        val fontEntries = mutableListOf<Pair<String, ByteArray>>()
         var extractedBytesBudget = extraAssets.sumOf { it.second.size }
         var isWebForgeExport = false
 
-        ZipFile(apkFile).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                entryCount++
-                if (entryCount > MAX_ZIP_ENTRIES) break
-                val entry = entries.nextElement()
-                val rawName = entry.name
-                if (!isSafeZipEntryPath(rawName)) {
-                    throw SecurityException("Unsafe Zip Slip path detected in APK: $rawName")
-                }
-                val cleanName = rawName.replace('\\', '/').trimStart('/')
-                if (entry.isDirectory || cleanName.isEmpty()) continue
-                allEntryNames += cleanName
-                val lower = cleanName.lowercase(Locale.US)
-                if (lower == "assets/app_config.json") {
-                    readZipEntryBytes(zip, entry, 256 * 1024)?.let { cfgBytes ->
-                        val txt = cfgBytes.toString(Charsets.UTF_8)
-                        if (txt.contains("pdfDefaultViewerMode", true) ||
-                            txt.contains("webforge", true) ||
-                            txt.contains("biometricLockEnabled", true)
-                        ) {
-                            isWebForgeExport = true
+        runCatching {
+            ZipFile(apkFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    entryCount++
+                    if (entryCount > MAX_ZIP_ENTRIES) break
+                    val entry = entries.nextElement()
+                    val rawName = entry.name
+                    if (!isSafeZipEntryPath(rawName)) {
+                        throw SecurityException("Unsafe Zip Slip path detected in APK: $rawName")
+                    }
+                    val cleanName = rawName.replace('\\', '/').trimStart('/')
+                    if (entry.isDirectory || cleanName.isEmpty()) continue
+                    allEntryNames += cleanName
+                    val lower = cleanName.lowercase(Locale.US)
+                    if (lower == "assets/app_config.json") {
+                        readZipEntryBytes(zip, entry, 256 * 1024)?.let { cfgBytes ->
+                            val txt = cfgBytes.toString(Charsets.UTF_8)
+                            if (txt.contains("pdfDefaultViewerMode", true) ||
+                                txt.contains("webforge", true) ||
+                                txt.contains("biometricLockEnabled", true)
+                            ) {
+                                isWebForgeExport = true
+                            }
                         }
+                    } else if (lower.contains("com/webforge/shell/") || lower == "classes.dex" && allEntryNames.any { it.equals("assets/app_config.json", true) }) {
+                        if (lower.contains("com/webforge/shell/")) isWebForgeExport = true
                     }
-                } else if (lower.contains("com/webforge/shell/") || lower == "classes.dex" && allEntryNames.any { it.equals("assets/app_config.json", true) }) {
-                    if (lower.contains("com/webforge/shell/")) isWebForgeExport = true
-                }
-                when {
-                    lower == "androidmanifest.xml" -> {
-                        manifestBytes = readZipEntryBytes(zip, entry, 1024 * 1024)
-                    }
-                    lower.startsWith("meta-inf/") &&
-                        (lower.endsWith(".rsa") || lower.endsWith(".dsa") || lower.endsWith(".ec") || lower.endsWith(".sf")) -> {
-                        certEntries += cleanName.substringAfterLast('/')
-                    }
-                    isLauncherIconPath(lower) -> {
-                        val iconBytes = readZipEntryBytes(zip, entry, MAX_SINGLE_ASSET_BYTES)
-                        val score = scoreIconPath(lower)
-                        if (iconBytes != null && score > bestIconScore) {
-                            bestIconScore = score
-                            bestIconPath = cleanName
-                            bestIconBytes = iconBytes
+                    when {
+                        lower == "androidmanifest.xml" -> manifestBytes = readZipEntryBytes(zip, entry, 1024 * 1024)
+                        lower == "resources.arsc" -> resourcesArscBytes = readZipEntryBytes(zip, entry, MAX_ARSC_BYTES)
+                        lower.startsWith("meta-inf/") &&
+                            (lower.endsWith(".rsa") || lower.endsWith(".dsa") || lower.endsWith(".ec") || lower.endsWith(".sf")) -> {
+                            certEntries += cleanName.substringAfterLast('/')
                         }
-                    }
-                    isExtractableWebAsset(lower) -> {
-                        if (webAssetCandidates.size < MAX_EXTRACTED_ASSETS_COUNT &&
-                            extractedBytesBudget < MAX_EXTRACTED_ASSETS_TOTAL_BYTES
-                        ) {
-                            val data = readZipEntryBytes(zip, entry, MAX_SINGLE_ASSET_BYTES)
-                            if (data != null && extractedBytesBudget + data.size <= MAX_EXTRACTED_ASSETS_TOTAL_BYTES) {
-                                extractedBytesBudget += data.size
-                                webAssetCandidates += cleanName to data
+                        isLauncherIconPath(lower) -> {
+                            val iconBytes = readZipEntryBytes(zip, entry, MAX_SINGLE_ASSET_BYTES)
+                            val score = scoreIconPath(lower)
+                            if (iconBytes != null && score > bestIconScore) {
+                                bestIconScore = score
+                                bestIconPath = cleanName
+                                bestIconBytes = iconBytes
+                            }
+                        }
+                        isLayoutXmlPath(lower) && layoutXmlEntries.size < MAX_LAYOUT_FILES -> {
+                            readZipEntryBytes(zip, entry, 256 * 1024)?.let { layoutXmlEntries += cleanName to it }
+                        }
+                        isDrawableXmlPath(lower) && vectorXmlEntries.size < MAX_VECTOR_FILES -> {
+                            readZipEntryBytes(zip, entry, 128 * 1024)?.let { vectorXmlEntries += cleanName to it }
+                        }
+                        isDrawableMediaPath(lower) && drawableMediaEntries.size < MAX_DRAWABLE_MEDIA_FILES -> {
+                            readZipEntryBytes(zip, entry, 512 * 1024)?.let { drawableMediaEntries += cleanName to it }
+                        }
+                        isFontFilePath(lower) && fontEntries.size < MAX_FONT_FILES -> {
+                            readZipEntryBytes(zip, entry, 1024 * 1024)?.let { fontEntries += cleanName to it }
+                        }
+                        isExtractableWebAsset(lower) -> {
+                            if (webAssetCandidates.size < MAX_EXTRACTED_ASSETS_COUNT &&
+                                extractedBytesBudget < MAX_EXTRACTED_ASSETS_TOTAL_BYTES
+                            ) {
+                                val data = readZipEntryBytes(zip, entry, MAX_SINGLE_ASSET_BYTES)
+                                if (data != null && extractedBytesBudget + data.size <= MAX_EXTRACTED_ASSETS_TOTAL_BYTES) {
+                                    extractedBytesBudget += data.size
+                                    webAssetCandidates += cleanName to data
+                                }
                             }
                         }
                     }
                 }
             }
+        }.onFailure { err ->
+            if (err is ApkInspectException || err is SecurityException) throw err
+            throw ApkInspectException(
+                ApkErrorKind.CORRUPT_ARCHIVE,
+                if (isRtl) "الملف تالف أو مشفّر ولا يمكن قراءة أرشيف APK." else "Corrupted or encrypted APK archive.",
+                err,
+            )
         }
 
         if (allEntryNames.isEmpty()) {
-            throw IllegalArgumentException(
+            throw ApkInspectException(
+                ApkErrorKind.CORRUPT_ARCHIVE,
                 if (isRtl) "أرشيف APK فارغ أو تالف." else "APK archive appears empty or corrupted.",
             )
         }
 
-        val axmlManifest = manifestBytes?.let(::parseManifest) ?: ParsedApkManifest()
+        // Detect standalone split config APK (no base resources & split-only indicators)
+        val hasSplitManifestHint = displayFileName.contains("split_config", ignoreCase = true) ||
+            displayFileName.startsWith("config.", ignoreCase = true)
+        if (hasSplitManifestHint && resourcesArscBytes == null && layoutXmlEntries.isEmpty() && webAssetCandidates.isEmpty()) {
+            throw ApkInspectException(
+                ApkErrorKind.SPLIT_APK_UNSUPPORTED,
+                if (isRtl) "هذا ملف APK مقسّم (Split Config APK) لا يحتوي على الواجهة أو الموارد الأساسية — اختر base.apk أو حزمة XAPK كاملة."
+                else "This is a Split Config APK without base resources — choose base.apk or the full XAPK/APKS bundle.",
+            )
+        }
+
+        val resTable = resourcesArscBytes?.let(AndroidBinaryResParser::parseResourcesArsc) ?: ParsedResourceTable()
+        val axmlManifest = manifestBytes?.let { parseManifest(it, resTable) } ?: ParsedApkManifest()
         var mergedManifest = axmlManifest
         var pmIconBytes: ByteArray? = null
 
@@ -610,6 +829,11 @@ object ApkToHtmlEngine {
             bestIconPath = effectiveIconPath,
             bestIconBytes = effectiveIconBytes,
             webAssetCandidates = webAssetCandidates,
+            resTable = resTable,
+            layoutXmlEntries = layoutXmlEntries,
+            vectorXmlEntries = vectorXmlEntries,
+            drawableMediaEntries = drawableMediaEntries,
+            fontEntries = fontEntries,
             entryCount = entryCount,
             totalBytes = finalSize,
             mode = mode,
@@ -626,6 +850,11 @@ object ApkToHtmlEngine {
         bestIconPath: String,
         bestIconBytes: ByteArray?,
         webAssetCandidates: List<Pair<String, ByteArray>>,
+        resTable: ParsedResourceTable,
+        layoutXmlEntries: List<Pair<String, ByteArray>>,
+        vectorXmlEntries: List<Pair<String, ByteArray>>,
+        drawableMediaEntries: List<Pair<String, ByteArray>>,
+        fontEntries: List<Pair<String, ByteArray>>,
         entryCount: Int,
         totalBytes: Int,
         mode: ApkConversionMode,
@@ -636,7 +865,7 @@ object ApkToHtmlEngine {
             .takeIf { it.isNotBlank() && !it.startsWith("@") }
             ?: fileName.substringBeforeLast('.').ifBlank { "Converted App" }
         val resolvedPackage = manifest.packageName.ifBlank {
-            "com.converted.${HtmlToolkit.toSafePackageSegment(resolvedAppName)}"
+            resTable.packageName.ifBlank { "com.converted.${HtmlToolkit.toSafePackageSegment(resolvedAppName)}" }
         }
         val resolvedVersion = manifest.versionName.ifBlank { "1.0.0" }
         val normalizedAssets = normalizeExtractedAssets(webAssetCandidates)
@@ -653,6 +882,70 @@ object ApkToHtmlEngine {
             twaUrl = manifest.twaStartUrl,
             isWebForgeExport = webForgeMarker,
         )
+
+        val parsedLayouts = layoutXmlEntries.mapNotNull { (path, bytes) ->
+            val node = AndroidBinaryResParser.parseXmlDocument(bytes) ?: return@mapNotNull null
+            val cleanLayoutName = path.substringAfterLast('/').substringBeforeLast('.')
+            cleanLayoutName to node
+        }
+
+        // Convert VectorDrawables to .svg assets
+        val svgAssets = mutableListOf<ProjectAsset>()
+        vectorXmlEntries.forEach { (path, bytes) ->
+            val node = AndroidBinaryResParser.parseXmlDocument(bytes) ?: return@forEach
+            val svg = AndroidBinaryResParser.vectorDrawableToSvg(node, resTable) ?: return@forEach
+            val name = HtmlToolkit.slugify(path.substringAfterLast('/').substringBeforeLast('.')).ifBlank { "icon_${svgAssets.size}" }
+            val outPath = "images/svg/$name.svg"
+            if (svgAssets.none { it.path == outPath }) {
+                svgAssets += ProjectAsset(
+                    path = outPath,
+                    mimeType = "image/svg+xml",
+                    textContent = svg,
+                    sizeBytes = svg.toByteArray(Charsets.UTF_8).size,
+                )
+            }
+        }
+
+        // Extract drawable PNG/WebP/JPG assets
+        val mediaAssets = mutableListOf<ProjectAsset>()
+        drawableMediaEntries.forEach { (path, bytes) ->
+            val leaf = path.substringAfterLast('/')
+            val ext = leaf.substringAfterLast('.', "png").lowercase(Locale.US)
+            val base = HtmlToolkit.slugify(leaf.substringBeforeLast('.')).ifBlank { "img_${mediaAssets.size}" }
+            val outPath = "images/res/$base.$ext"
+            if (mediaAssets.none { it.path == outPath }) {
+                mediaAssets += ProjectAsset(
+                    path = outPath,
+                    mimeType = mimeForExtension(ext),
+                    base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                    sizeBytes = bytes.size,
+                )
+            }
+        }
+
+        // Extract custom TTF/OTF fonts
+        val fontAssets = fontEntries.mapNotNull { (path, bytes) ->
+            val leaf = path.substringAfterLast('/')
+            val ext = leaf.substringAfterLast('.', "ttf").lowercase(Locale.US)
+            val base = HtmlToolkit.slugify(leaf.substringBeforeLast('.')).ifBlank { "appfont" }
+            ProjectAsset(
+                path = "fonts/$base.$ext",
+                mimeType = mimeForExtension(ext),
+                base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                sizeBytes = bytes.size,
+            )
+        }.distinctBy { it.path }
+
+        // Determine strict 3-tier classification
+        val isTier3Framework = framework == "Flutter" || framework == "Unity Engine" ||
+            allEntryNames.any { it.contains("compose", ignoreCase = true) }
+        val importTier = when {
+            hasBundledWeb || !manifest.twaStartUrl.isNullOrBlank() || webForgeMarker -> AppImportTier.TIER_1_WEB
+            parsedLayouts.isNotEmpty() || resTable.totalStringsCount > 0 -> AppImportTier.TIER_2_NATIVE_XML
+            isTier3Framework || parsedLayouts.isEmpty() -> AppImportTier.TIER_3_AI_SCREENSHOTS
+            else -> AppImportTier.TIER_2_NATIVE_XML
+        }
+
         val iconB64 = bestIconBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
         val certSummary = if (certEntries.isEmpty()) {
             if (isRtl) "غير موقع بشهادة V1 (قد يستخدم V2/V3 فقط)" else "No META-INF V1 signature files (may use V2/V3 only)"
@@ -662,12 +955,47 @@ object ApkToHtmlEngine {
 
         val domains = collectExternalDomains(normalizedAssets, manifest.twaStartUrl)
 
-        val effectiveAssets = if (entryCandidate != null) {
+        val effectiveWebAssets = if (entryCandidate != null) {
             normalizedAssets.filterNot { it.path == entryCandidate.path }
         } else {
             normalizedAssets
         }
 
+        val effectiveMode = when (importTier) {
+            AppImportTier.TIER_1_WEB -> mode
+            AppImportTier.TIER_2_NATIVE_XML -> if (mode == ApkConversionMode.DIRECT_WEB_EXTRACTION) ApkConversionMode.UI_RECREATION else mode
+            AppImportTier.TIER_3_AI_SCREENSHOTS -> if (mode == ApkConversionMode.DIRECT_WEB_EXTRACTION) ApkConversionMode.UI_RECREATION else mode
+        }
+
+        val reconstructedTier2 = if (importTier == AppImportTier.TIER_2_NATIVE_XML || parsedLayouts.isNotEmpty()) {
+            AndroidBinaryResParser.reconstructMultiScreenUi(
+                appName = resolvedAppName,
+                packageName = resolvedPackage,
+                versionName = resolvedVersion,
+                versionCode = manifest.versionCode,
+                framework = framework,
+                permissions = manifest.permissions,
+                activities = manifest.activities,
+                iconBase64 = iconB64,
+                layouts = parsedLayouts,
+                resTable = resTable,
+                mediaAssetPaths = mediaAssets.map { it.path },
+                svgAssetPaths = svgAssets.map { it.path },
+                fontAssetPaths = fontAssets.map { it.path },
+                isRtl = isRtl,
+            )
+        } else null
+
+        val tierExtraAssets = buildList {
+            if (reconstructedTier2 != null) addAll(reconstructedTier2.assets)
+            addAll(svgAssets)
+            addAll(mediaAssets)
+            addAll(fontAssets)
+        }.distinctBy { it.path.lowercase(Locale.US) }
+
+        val mergedAllAssets = (effectiveWebAssets + tierExtraAssets).distinctBy { it.path.lowercase(Locale.US) }
+
+        val totalImages = mediaAssets.size + normalizedAssets.count { it.mimeType.startsWith("image/") }
         val reportMd = buildInspectionReportMarkdown(
             appName = resolvedAppName,
             packageName = resolvedPackage,
@@ -676,11 +1004,18 @@ object ApkToHtmlEngine {
             minSdk = manifest.minSdk,
             targetSdk = manifest.targetSdk,
             framework = framework,
+            importTier = importTier,
             permissions = manifest.permissions,
             activities = manifest.activities,
             certificateSummary = certSummary,
             hasBundledWeb = hasBundledWeb,
-            extractedCount = normalizedAssets.size,
+            extractedCount = mergedAllAssets.size,
+            screensCount = reconstructedTier2?.screensCount ?: manifest.activities.size,
+            xmlLayoutsCount = parsedLayouts.size,
+            stringsCount = resTable.totalStringsCount,
+            imagesCount = totalImages,
+            svgCount = svgAssets.size,
+            fontsCount = fontAssets.size,
             iconPath = bestIconPath,
             totalEntries = entryCount,
             totalBytes = totalBytes,
@@ -689,21 +1024,28 @@ object ApkToHtmlEngine {
             isRtl = isRtl,
         )
 
-        val generatedHtml = buildHtmlForMode(
-            mode = mode,
-            appName = resolvedAppName,
-            packageName = resolvedPackage,
-            versionName = resolvedVersion,
-            versionCode = manifest.versionCode,
-            framework = framework,
-            permissions = manifest.permissions,
-            activities = manifest.activities,
-            iconBase64 = iconB64,
-            bundledEntryHtml = entryCandidate?.textContent,
-            extractedAssets = normalizedAssets,
-            twaStartUrl = manifest.twaStartUrl,
-            isRtl = isRtl,
-        )
+        val generatedHtml = when {
+            effectiveMode == ApkConversionMode.DIRECT_WEB_EXTRACTION && !entryCandidate?.textContent.isNullOrBlank() ->
+                injectHybridBridgeShimIfNeeded(entryCandidate!!.textContent!!)
+            reconstructedTier2 != null && effectiveMode == ApkConversionMode.UI_RECREATION ->
+                reconstructedTier2.hubHtml
+            else -> buildHtmlForMode(
+                mode = effectiveMode,
+                appName = resolvedAppName,
+                packageName = resolvedPackage,
+                versionName = resolvedVersion,
+                versionCode = manifest.versionCode,
+                framework = framework,
+                permissions = manifest.permissions,
+                activities = manifest.activities,
+                iconBase64 = iconB64,
+                bundledEntryHtml = entryCandidate?.textContent,
+                extractedAssets = mergedAllAssets,
+                twaStartUrl = manifest.twaStartUrl,
+                importTier = importTier,
+                isRtl = isRtl,
+            )
+        }
 
         return ApkInspectionResult(
             fileName = fileName,
@@ -718,17 +1060,24 @@ object ApkToHtmlEngine {
             activities = manifest.activities,
             certificateSummary = certSummary,
             hasBundledWebAssets = hasBundledWeb,
-            extractedAssetCount = normalizedAssets.size,
+            extractedAssetCount = mergedAllAssets.size,
             iconBase64 = iconB64,
             totalEntriesCount = entryCount,
             totalApkBytes = totalBytes,
-            conversionMode = mode,
+            conversionMode = effectiveMode,
             reportMarkdown = reportMd,
             entryHtml = generatedHtml,
-            extractedAssets = if (mode == ApkConversionMode.DIRECT_WEB_EXTRACTION) effectiveAssets else normalizedAssets.take(60),
+            extractedAssets = mergedAllAssets.take(160),
             twaStartUrl = manifest.twaStartUrl,
             isWebForgeExport = webForgeMarker && hasBundledWeb,
             externalDomains = domains,
+            importTier = importTier,
+            screensCount = reconstructedTier2?.screensCount ?: manifest.activities.size.coerceAtLeast(1),
+            xmlLayoutsCount = parsedLayouts.size,
+            extractedStringsCount = resTable.totalStringsCount,
+            extractedImagesCount = totalImages,
+            extractedSvgCount = svgAssets.size,
+            extractedFontsCount = fontAssets.size,
         )
     }
 
@@ -755,6 +1104,7 @@ object ApkToHtmlEngine {
                 bundledEntryHtml = bundledEntry ?: current.entryHtml.takeIf { current.conversionMode == ApkConversionMode.DIRECT_WEB_EXTRACTION && current.hasBundledWebAssets },
                 extractedAssets = current.extractedAssets,
                 twaStartUrl = current.twaStartUrl,
+                importTier = current.importTier,
                 isRtl = isRtl,
             )
         }
@@ -807,12 +1157,12 @@ object ApkToHtmlEngine {
         }
     }
 
-    fun parseManifest(bytes: ByteArray): ParsedApkManifest {
+    fun parseManifest(bytes: ByteArray, resTable: ParsedResourceTable = ParsedResourceTable()): ParsedApkManifest {
         if (bytes.size < 8) return ParsedApkManifest()
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val firstChunkType = buf.getShort(0).toInt() and 0xFFFF
         if (firstChunkType == 0x0003) {
-            return parseBinaryAxml(bytes)
+            return parseBinaryAxml(bytes, resTable)
         }
         val text = runCatching { bytes.toString(Charsets.UTF_8) }.getOrDefault("")
         if (text.contains("<manifest", ignoreCase = true)) {
@@ -853,12 +1203,13 @@ object ApkToHtmlEngine {
         )
     }
 
-    private fun parseBinaryAxml(bytes: ByteArray): ParsedApkManifest {
+    private fun parseBinaryAxml(bytes: ByteArray, resTable: ParsedResourceTable): ParsedApkManifest {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         if (bytes.size < 16) return ParsedApkManifest()
         val totalSize = buf.getInt(4).coerceAtMost(bytes.size)
         var offset = 8
         var strings = emptyList<String>()
+        var resMapIds = IntArray(0)
         var pkg = ""
         var appName = ""
         var vName = ""
@@ -876,8 +1227,10 @@ object ApkToHtmlEngine {
             if (chunkSize < 8 || offset + chunkSize > totalSize) break
 
             when (chunkType) {
-                0x0001 -> {
-                    strings = parseStringPool(bytes, offset, chunkSize)
+                0x0001 -> strings = parseStringPool(bytes, offset, chunkSize)
+                0x0180 -> {
+                    val count = ((chunkSize - headerSize) / 4).coerceIn(0, 4096)
+                    resMapIds = IntArray(count) { idx -> buf.getInt(offset + headerSize + idx * 4) }
                 }
                 0x0102 -> {
                     if (offset + headerSize + 20 <= offset + chunkSize) {
@@ -898,10 +1251,23 @@ object ApkToHtmlEngine {
                             val rawValIdx = buf.getInt(aOff + 8)
                             val dataType = buf.get(aOff + 15).toInt() and 0xFF
                             val data = buf.getInt(aOff + 16)
-                            val attrName = strings.getOrNull(attrNameIdx).orEmpty()
+                            val attrResId = if (attrNameIdx in resMapIds.indices) resMapIds[attrNameIdx] else 0
+                            val attrName = strings.getOrNull(attrNameIdx).orEmpty().ifBlank {
+                                when (attrResId) {
+                                    0x01010001 -> "label"
+                                    0x01010003 -> "name"
+                                    0x0101021b -> "versionCode"
+                                    0x0101021c -> "versionName"
+                                    0x0101020c -> "minSdkVersion"
+                                    0x01010270 -> "targetSdkVersion"
+                                    0x01010024 -> "value"
+                                    else -> ""
+                                }
+                            }
                             val strVal = when {
                                 rawValIdx >= 0 && rawValIdx < strings.size -> strings[rawValIdx]
                                 dataType == 0x03 && data >= 0 && data < strings.size -> strings[data]
+                                dataType == 0x01 -> resTable.stringsById[data].orEmpty()
                                 else -> ""
                             }
                             when (tagName) {
@@ -1021,6 +1387,7 @@ object ApkToHtmlEngine {
         val hasCordova = entries.any { it.contains("cordova.js", true) || it.contains("cordova_plugins", true) }
         val hasIonic = entries.any { it.contains("ionic", true) }
         val hasFlutter = entries.any { it.contains("flutter_assets/", true) || it.endsWith("libflutter.so", true) }
+        val hasCompose = entries.any { it.contains("compose", true) && (it.contains("androidx", true) || it.contains("META-INF/", true)) }
         val hasReactNative = entries.any { it.equals("assets/index.android.bundle", true) || it.endsWith("libreactnativejni.so", true) }
         val hasUnity = entries.any { it.contains("assets/bin/Data/", true) || it.endsWith("libunity.so", true) }
         val hasXamarin = entries.any {
@@ -1028,20 +1395,39 @@ object ApkToHtmlEngine {
         }
         val hasWebAssets = entries.any {
             val l = it.lowercase(Locale.US)
-            l.startsWith("assets/www/") && (l.endsWith(".html") || l.endsWith(".htm"))
+            (l.startsWith("assets/www/") || l.startsWith("assets/public/")) && (l.endsWith(".html") || l.endsWith(".htm"))
         }
+        val hasXmlLayouts = entries.any { isLayoutXmlPath(it.lowercase(Locale.US)) }
         return when {
             hasIonic && hasCapacitor -> "Ionic + Capacitor"
             hasCapacitor -> "Capacitor Hybrid"
             hasCordova -> "Apache Cordova"
             hasFlutter -> "Flutter"
-            hasReactNative -> "React Native"
             hasUnity -> "Unity Engine"
+            hasCompose && !hasXmlLayouts -> "Jetpack Compose"
+            hasReactNative -> "React Native"
             hasXamarin -> "Xamarin / .NET MAUI"
             hasWebAssets -> "Android WebView / HTML5 Hybrid"
+            hasXmlLayouts -> "Native Android (XML Views)"
             else -> "Native Android (DEX)"
         }
     }
+
+    private fun isLayoutXmlPath(lower: String): Boolean =
+        lower.startsWith("res/layout") && lower.endsWith(".xml")
+
+    private fun isDrawableXmlPath(lower: String): Boolean =
+        lower.startsWith("res/drawable") && lower.endsWith(".xml")
+
+    private fun isDrawableMediaPath(lower: String): Boolean {
+        if (!lower.startsWith("res/drawable")) return false
+        if (lower.endsWith(".9.png")) return false
+        return lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+    }
+
+    private fun isFontFilePath(lower: String): Boolean =
+        (lower.startsWith("res/font/") || lower.startsWith("assets/fonts/")) &&
+            (lower.endsWith(".ttf") || lower.endsWith(".otf"))
 
     private fun collectExternalDomains(assets: List<ProjectAsset>, twaStartUrl: String?): List<String> {
         val found = linkedSetOf<String>()
@@ -1148,11 +1534,18 @@ object ApkToHtmlEngine {
         minSdk: Int,
         targetSdk: Int,
         framework: String,
+        importTier: AppImportTier,
         permissions: List<String>,
         activities: List<String>,
         certificateSummary: String,
         hasBundledWeb: Boolean,
         extractedCount: Int,
+        screensCount: Int,
+        xmlLayoutsCount: Int,
+        stringsCount: Int,
+        imagesCount: Int,
+        svgCount: Int,
+        fontsCount: Int,
         iconPath: String,
         totalEntries: Int,
         totalBytes: Int,
@@ -1164,6 +1557,7 @@ object ApkToHtmlEngine {
         return if (isRtl) {
             buildString {
                 appendLine("# تقرير فحص APK: $appName")
+                appendLine("- **المستوى النشط:** **${importTier.titleAr}**")
                 appendLine("- **اسم الحزمة (Package):** `$packageName`")
                 appendLine("- **الإصدار:** `$versionName` (Code: `$versionCode`)")
                 appendLine("- **مستوى SDK:** Min `$minSdk` / Target `$targetSdk`")
@@ -1172,7 +1566,8 @@ object ApkToHtmlEngine {
                     appendLine("- **رابط TWA المكتشف:** `$twaStartUrl`")
                 }
                 appendLine("- **ملفات الأرشيف:** `$totalEntries` ملف ($kb KB)")
-                appendLine("- **الأصول المدمجة المستخرجة:** `$extractedCount` (${if (hasBundledWeb) "يحتوي على واجهة ويب HTML" else "تطبيق أصلي / أصول موارد"})")
+                appendLine("- **إحصائيات الموارد:** الشاشات `$screensCount` • تخطيطات XML `$xmlLayoutsCount` • النصوص `$stringsCount` • الصور `$imagesCount` • SVG `$svgCount` • الخطوط `$fontsCount`")
+                appendLine("- **الأصول المستخرجة:** `$extractedCount` (${if (hasBundledWeb) "يحتوي على واجهة ويب HTML" else "موارد/واجهات مُعاد بناؤها"})")
                 appendLine("- **الأيقونة:** `${iconPath.ifBlank { "غير متوفرة بصيغة PNG/WebP مباشرة" }}`")
                 appendLine("- **الشهادة:** $certificateSummary")
                 if (activities.isNotEmpty()) {
@@ -1188,6 +1583,7 @@ object ApkToHtmlEngine {
         } else {
             buildString {
                 appendLine("# APK Inspection Report: $appName")
+                appendLine("- **Active Tier:** **${importTier.titleEn}**")
                 appendLine("- **Package:** `$packageName`")
                 appendLine("- **Version:** `$versionName` (Code: `$versionCode`)")
                 appendLine("- **SDK Levels:** Min `$minSdk` / Target `$targetSdk`")
@@ -1196,7 +1592,8 @@ object ApkToHtmlEngine {
                     appendLine("- **Detected TWA URL:** `$twaStartUrl`")
                 }
                 appendLine("- **Archive Size:** `$totalEntries` entries ($kb KB)")
-                appendLine("- **Extracted Assets:** `$extractedCount` (${if (hasBundledWeb) "Bundled HTML Web Assets Found" else "Native / Resource Assets Only"})")
+                appendLine("- **Resource Metrics:** Screens `$screensCount` • XML Layouts `$xmlLayoutsCount` • Strings `$stringsCount` • Images `$imagesCount` • SVGs `$svgCount` • Fonts `$fontsCount`")
+                appendLine("- **Extracted Assets:** `$extractedCount` (${if (hasBundledWeb) "Bundled HTML Web Assets Found" else "Native / Reconstructed Resources"})")
                 appendLine("- **Icon:** `${iconPath.ifBlank { "Not found as plain PNG/WebP" }}`")
                 appendLine("- **Certificate:** $certificateSummary")
                 if (activities.isNotEmpty()) {
@@ -1225,6 +1622,7 @@ object ApkToHtmlEngine {
         bundledEntryHtml: String?,
         extractedAssets: List<ProjectAsset>,
         twaStartUrl: String? = null,
+        importTier: AppImportTier = AppImportTier.TIER_2_NATIVE_XML,
         isRtl: Boolean,
     ): String {
         if (mode == ApkConversionMode.DIRECT_WEB_EXTRACTION && !bundledEntryHtml.isNullOrBlank()) {
@@ -1247,17 +1645,28 @@ object ApkToHtmlEngine {
                 """<span class="chip">${HtmlToolkit.escapeHtml(p)}</span>"""
             }
         }
-        val screenItems = if (activities.isEmpty()) {
-            listOf(if (isRtl) "الشاشة الرئيسية" else "Main Dashboard", if (isRtl) "المحتوى" else "Content View", if (isRtl) "الإعدادات" else "Preferences")
+        val screenAssets = extractedAssets.filter { it.path.startsWith("screens/") && it.path.endsWith(".html") }
+        val screenItems = if (screenAssets.isNotEmpty()) {
+            screenAssets.map { it.path.substringAfterLast('/').removeSuffix(".html") to it.path }
+        } else if (activities.isEmpty()) {
+            listOf(
+                (if (isRtl) "الشاشة الرئيسية" else "Main Dashboard") to "",
+                (if (isRtl) "المحتوى" else "Content View") to "",
+                (if (isRtl) "الإعدادات" else "Preferences") to "",
+            )
         } else {
-            activities.take(6)
+            activities.take(8).map { it to "" }
         }
-        val screensHtml = screenItems.mapIndexed { idx, screen ->
+        val screensHtml = screenItems.mapIndexed { idx, (screen, href) ->
+            val linkHtml = if (href.isNotBlank()) {
+                """<p style="margin-top:8px;"><a href="$href" style="color:var(--accent);font-weight:700;text-decoration:none;">${if (isRtl) "فتح الشاشة ←" else "Open Screen →"}</a></p>"""
+            } else ""
             """
             <article class="card">
               <div class="badge">0${idx + 1}</div>
               <h3>${HtmlToolkit.escapeHtml(screen)}</h3>
               <p>${if (isRtl) "واجهة مستخرجة/معاد بناؤها بتجاوب كامل للجوال والمتصفح." else "Clean responsive web view recreated from app structure."}</p>
+              $linkHtml
             </article>
             """.trimIndent()
         }.joinToString("\n")
@@ -1266,19 +1675,14 @@ object ApkToHtmlEngine {
             """<li><code>${HtmlToolkit.escapeHtml(a.path)}</code> <span>${(a.sizeBytes / 1024).coerceAtLeast(1)} KB</span></li>"""
         }
 
+        val disclosureLine = if (isRtl) DISCLOSURE_NOTICE_AR else DISCLOSURE_NOTICE_EN
         val noticeText = when {
             !twaStartUrl.isNullOrBlank() ->
-                if (isRtl) "تطبيق TWA مرتبط بالموقع: ${HtmlToolkit.escapeHtml(twaStartUrl)}"
-                else "Trusted Web Activity linked to: ${HtmlToolkit.escapeHtml(twaStartUrl)}"
-            mode == ApkConversionMode.DIRECT_WEB_EXTRACTION ->
-                if (isRtl) "لم يتم العثور على ملف index.html مدمج (التطبيق مبني بـ $framework) — يتم عرض مستكشف الأصول والبيانات المستخرجة."
-                else "No bundled index.html found ($framework app) — showing extracted assets & metadata explorer."
-            mode == ApkConversionMode.UI_RECREATION ->
-                if (isRtl) "إعادة بناء واجهة متجاوبة (UI Reconstruction) مبنية على بيانات APK المستخرجة — ليست استعادة لكود Kotlin/Java الأصلي."
-                else "Clean Responsive UI Reconstruction built from inspected APK metadata & UI structure (not raw native source recovery)."
+                if (isRtl) "${importTier.titleAr} • TWA: ${HtmlToolkit.escapeHtml(twaStartUrl)} — $disclosureLine"
+                else "${importTier.titleEn} • TWA: ${HtmlToolkit.escapeHtml(twaStartUrl)} — $disclosureLine"
             else ->
-                if (isRtl) "إعادة تصميم ويب عصرية مستوحاة من هوية التطبيق ($framework)."
-                else "Modern responsive web redesign inspired by the inspected $framework application."
+                if (isRtl) "${importTier.titleAr} ($framework) — $disclosureLine"
+                else "${importTier.titleEn} ($framework) — $disclosureLine"
         }
 
         val twaCtaHtml = if (!twaStartUrl.isNullOrBlank()) {
@@ -1304,7 +1708,7 @@ object ApkToHtmlEngine {
     :root{--bg:#0B0A1A;--surface:#161433;--border:rgba(165,180,252,.22);--text:#F8FAFC;--muted:#CBD5E1;--accent:#00C6FF;--primary:#5B3DF5;--ok:#34E0A1;}
     *{box-sizing:border-box}
     body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);padding-bottom:76px;line-height:1.6;}
-    .banner{background:rgba(91,61,245,.16);border-bottom:1px solid var(--border);padding:10px 16px;font-size:12.5px;color:#C7D2FE;text-align:center;}
+    .banner{background:rgba(245,158,11,.15);border-bottom:1px solid rgba(245,158,11,.42);padding:10px 16px;font-size:12.5px;color:#FDE68A;text-align:center;}
     .hero{max-width:960px;margin:18px auto 0;padding:24px;border-radius:24px;background:$gradientBg;display:flex;gap:18px;align-items:center;flex-wrap:wrap;}
     .app-icon{width:76px;height:76px;border-radius:18px;object-fit:cover;background:#fff;box-shadow:0 10px 26px rgba(0,0,0,.35);}
     .app-icon-fallback{width:76px;height:76px;border-radius:18px;background:rgba(255,255,255,.16);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;}
@@ -1376,9 +1780,10 @@ object ApkToHtmlEngine {
         val hdr = ByteArray(4)
         val n = FileInputStream(file).use { it.read(hdr) }
         if (n < 2 || hdr[0] != 0x50.toByte() || hdr[1] != 0x4B.toByte()) {
-            throw IllegalArgumentException(
-                if (isRtl) "الملف المحدد ليس أرشيف APK/XAPK/ZIP صالحاً."
-                else "Selected file is not a valid APK/XAPK/ZIP archive.",
+            throw ApkInspectException(
+                ApkErrorKind.CORRUPT_ARCHIVE,
+                if (isRtl) "الملف تالف أو ليس أرشيف APK/XAPK/ZIP صالحاً."
+                else "Selected file is corrupted or not a valid APK/XAPK/ZIP archive.",
             )
         }
     }

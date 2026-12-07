@@ -1,9 +1,16 @@
 package com.example.domain.converter
 
 import com.example.domain.HtmlToolkit
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -12,8 +19,15 @@ import okhttp3.Request
 enum class AppLinkKind(val labelAr: String, val labelEn: String) {
     GOOGLE_PLAY("رابط Google Play", "Google Play Store Link"),
     DIRECT_APK("رابط تحميل APK مباشر", "Direct APK Download Link"),
-    PUBLIC_WEB_APP("رابط تطبيق ويب عام", "Public Web App URL"),
+    PUBLIC_WEB_APP("رابط موقع / تطبيق ويب", "Public Web App URL"),
 }
+
+class LinkAnalysisException(
+    override val message: String,
+    val technicalDetails: String,
+    val httpStatusCode: Int? = null,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
 
 data class AppLinkMetadata(
     val originalUrl: String,
@@ -29,26 +43,50 @@ data class AppLinkMetadata(
     val screenshotUrls: List<String>,
     val requiresLocalApkForCodeInspection: Boolean,
     val noticeBanner: String,
+    val rawHtml: String = "",
 )
 
 object AppLinkConverter {
 
-    private val client by lazy {
+    private const val CHROME_MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
+    }
+
+    fun isValidHttpUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return false
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return false
+        }
+        return runCatching {
+            val uri = URI(trimmed)
+            val host = uri.host
+            !host.isNullOrBlank() && (host.contains('.') || host.equals("localhost", true))
+        }.getOrDefault(false)
     }
 
     fun normalizeUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
-        require(trimmed.isNotEmpty()) { "يرجى إدخال رابط التطبيق أولاً." }
-        return if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-            trimmed
-        } else {
-            "https://$trimmed"
+        require(trimmed.isNotEmpty()) { "يرجى إدخال رابط يبدأ بـ http:// أو https://" }
+        require(
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true),
+        ) {
+            "يجب أن يبدأ الرابط بـ http:// أو https://"
         }
+        return trimmed
     }
 
     fun classifyUrl(rawUrl: String): AppLinkKind {
@@ -64,13 +102,8 @@ object AppLinkConverter {
         rawUrl: String,
         isRtl: Boolean,
     ): Result<AppLinkMetadata> = withContext(Dispatchers.IO) {
-        runCatching {
-            val normalized = if (rawUrl.startsWith("market://", true)) {
-                val id = rawUrl.substringAfter("id=", "").substringBefore("&")
-                if (id.isNotBlank()) "https://play.google.com/store/apps/details?id=$id" else normalizeUrl(rawUrl)
-            } else {
-                normalizeUrl(rawUrl)
-            }
+        try {
+            val normalized = normalizeUrl(rawUrl)
             val kind = classifyUrl(normalized)
             val uri = URI(normalized)
             val packageId = extractQueryParam(uri.rawQuery, "id").orEmpty()
@@ -78,56 +111,147 @@ object AppLinkConverter {
             if (kind == AppLinkKind.DIRECT_APK) {
                 val fileName = normalized.substringBefore('?').substringAfterLast('/')
                     .removeSuffix(".apk").ifBlank { "Android App" }
-                return@runCatching AppLinkMetadata(
-                    originalUrl = rawUrl,
-                    normalizedUrl = normalized,
-                    kind = kind,
-                    appName = fileName.replace('-', ' ').replace('_', ' '),
-                    developer = uri.host ?: "Direct Publisher",
-                    packageId = "",
-                    category = "Android APK",
-                    ratingText = "",
-                    description = if (isRtl) {
-                        "تم التعرف على رابط APK مباشر. لعدم تحميل ملفات ثنائية ضخمة تلقائياً، يمكنك توليد صفحة العرض أو اختيار ملف APK المحلي للفحص العميق."
-                    } else {
-                        "Direct APK URL detected. Generate a web showcase from this link or pick the local .apk file for deep manifest & asset extraction."
-                    },
-                    iconUrl = "",
-                    screenshotUrls = emptyList(),
-                    requiresLocalApkForCodeInspection = true,
-                    noticeBanner = if (isRtl) {
-                        "لفحص الكود والأصول والـ Manifest لهذا الرابط، حمّل ملف .apk واختره من محوّل APK إلى HTML."
-                    } else {
-                        "For deep manifest & bundled asset inspection, download the .apk and open it in APK → HTML."
-                    },
+                return@withContext Result.success(
+                    AppLinkMetadata(
+                        originalUrl = rawUrl,
+                        normalizedUrl = normalized,
+                        kind = kind,
+                        appName = fileName.replace('-', ' ').replace('_', ' '),
+                        developer = uri.host ?: "Direct Publisher",
+                        packageId = "",
+                        category = "Android APK",
+                        ratingText = "",
+                        description = if (isRtl) {
+                            "تم التعرف على رابط APK مباشر. يمكنك توليد صفحة العرض أو فحص ملف .apk محلياً من تبويب APK → HTML."
+                        } else {
+                            "Direct APK URL detected. Generate a web showcase or inspect the local .apk file in APK → HTML."
+                        },
+                        iconUrl = "",
+                        screenshotUrls = emptyList(),
+                        requiresLocalApkForCodeInspection = true,
+                        noticeBanner = if (isRtl) {
+                            "تُحوَّل بيانات العرض العامة فقط — لفحص موارد أو تخطيطات التطبيق، افتح ملف .apk محلياً في تبويب APK → HTML."
+                        } else {
+                            "Public listing metadata only — for resources/XML UI reconstruction, pick a local .apk in APK → HTML."
+                        },
+                    ),
                 )
             }
 
             val req = Request.Builder()
                 .url(normalized)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36",
-                )
-                .header("Accept-Language", if (isRtl) "ar,en;q=0.9" else "en-US,en;q=0.9")
+                .header("User-Agent", CHROME_MOBILE_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", if (isRtl) "ar,en-US;q=0.9,en;q=0.8" else "en-US,en;q=0.9")
+                .get()
                 .build()
 
-            val html = client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}: تعذر جلب بيانات الرابط.")
-                val body = resp.body ?: error("Empty response")
+            val (finalUrl, html) = httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw buildHttpStatusException(resp.code, resp.message, normalized, isRtl)
+                }
+                val body = resp.body ?: throw LinkAnalysisException(
+                    message = if (isRtl) "استجاب الخادم بمحتوى فارغ." else "Server returned an empty response body.",
+                    technicalDetails = "HTTP ${resp.code} ${resp.message} (empty body) for $normalized",
+                    httpStatusCode = resp.code,
+                )
                 val raw = body.string()
-                if (raw.length > 450_000) raw.substring(0, 450_000) else raw
+                if (raw.isBlank()) {
+                    throw LinkAnalysisException(
+                        message = if (isRtl) "استجاب الخادم بصفحة فارغة." else "Server returned an empty document.",
+                        technicalDetails = "HTTP ${resp.code} blank HTML for $normalized",
+                        httpStatusCode = resp.code,
+                    )
+                }
+                val resolvedUrl = resp.request.url.toString()
+                val capped = if (raw.length > 600_000) raw.substring(0, 600_000) else raw
+                resolvedUrl to capped
             }
 
-            parseHtmlListingMetadata(
-                originalUrl = rawUrl,
-                normalizedUrl = normalized,
-                kind = kind,
-                packageId = packageId,
-                html = html,
-                isRtl = isRtl,
+            Result.success(
+                parseHtmlListingMetadata(
+                    originalUrl = rawUrl,
+                    normalizedUrl = finalUrl,
+                    kind = kind,
+                    packageId = packageId,
+                    html = html,
+                    isRtl = isRtl,
+                ).copy(rawHtml = html),
             )
+        } catch (err: LinkAnalysisException) {
+            Result.failure(err)
+        } catch (t: Throwable) {
+            Result.failure(classifyNetworkThrowable(t, rawUrl.trim(), isRtl))
         }
+    }
+
+    fun buildHttpStatusException(
+        code: Int,
+        reason: String,
+        url: String,
+        isRtl: Boolean,
+    ): LinkAnalysisException {
+        val msg = if (isRtl) {
+            when (code) {
+                403 -> "رفض الخادم الوصول (HTTP 403 Forbidden) — قد يحمي الموقع نفسه من الطلبات المباشرة، جرّب «تحليل متقدم (WebView)»."
+                404 -> "الصفحة غير موجودة على الخادم (HTTP 404 Not Found)."
+                429 -> "تم إرسال طلبات كثيرة جداً (HTTP 429 Too Many Requests) — انتظر قليلاً ثم أعد المحاولة."
+                in 500..599 -> "خطأ داخلي في خادم الموقع المستهدف (HTTP $code)."
+                else -> "فشل جلب الصفحة برمز استجابة HTTP $code."
+            }
+        } else {
+            when (code) {
+                403 -> "Access denied (HTTP 403 Forbidden) — site blocked direct HTTP request; try Advanced WebView Analysis."
+                404 -> "Page not found on server (HTTP 404 Not Found)."
+                429 -> "Rate limited by server (HTTP 429 Too Many Requests). Try again shortly."
+                in 500..599 -> "Remote server error (HTTP $code)."
+                else -> "Request failed with HTTP status $code."
+            }
+        }
+        return LinkAnalysisException(
+            message = msg,
+            technicalDetails = "HTTP $code ($reason) • URL: $url",
+            httpStatusCode = code,
+        )
+    }
+
+    fun classifyNetworkThrowable(
+        t: Throwable,
+        url: String,
+        isRtl: Boolean,
+    ): LinkAnalysisException {
+        if (t is LinkAnalysisException) return t
+        val root = generateSequence(t) { it.cause }.last()
+        val msg = when {
+            t is IllegalArgumentException -> t.localizedMessage ?: "رابط غير صالح"
+            root is UnknownHostException || t is UnknownHostException ->
+                if (isRtl) "فشل العثور على عنوان الخادم (DNS) — تحقق من صحة الرابط أو اتصالك بالإنترنت."
+                else "DNS resolution failed (UnknownHostException) — check URL host or network connection."
+            root is SSLHandshakeException || root is SSLException || root is CertPathValidatorException || t is SSLException ->
+                if (isRtl) "خطأ في شهادة الأمان (SSL/TLS) الخاصة بالموقع."
+                else "SSL/TLS certificate verification failed for this host."
+            root is SocketTimeoutException || root is InterruptedIOException || t is SocketTimeoutException ->
+                if (isRtl) "انتهت مهلة الاتصال بالخادم (Timeout بعد 20 ثانية)."
+                else "Connection timed out waiting for server response."
+            root is ConnectException || t is ConnectException ->
+                if (isRtl) "تعذر الاتصال بالخادم أو تم رفض الاتصال."
+                else "Could not connect to server (ConnectException)."
+            root is SecurityException || t is SecurityException || (t.message?.contains("CLEARTEXT", true) == true) ->
+                if (isRtl) "تم حظر الاتصال أمنياً (استخدم رابطاً آمناً يبدأ بـ https://)."
+                else "Connection blocked by security policy (use https:// URL)."
+            else ->
+                if (isRtl) "تعذر جلب الرابط: ${root.localizedMessage ?: t.javaClass.simpleName}"
+                else "Failed to fetch URL: ${root.localizedMessage ?: t.javaClass.simpleName}"
+        }
+        val details = buildString {
+            append(t.javaClass.simpleName)
+            if (!t.message.isNullOrBlank()) append(": ").append(t.message)
+            if (root !== t && !root.message.isNullOrBlank()) {
+                append(" | Cause: ").append(root.javaClass.simpleName).append(": ").append(root.message)
+            }
+            append(" | URL: ").append(url)
+        }
+        return LinkAnalysisException(message = msg, technicalDetails = details, cause = t)
     }
 
     fun parseHtmlListingMetadata(
@@ -138,10 +262,11 @@ object AppLinkConverter {
         html: String,
         isRtl: Boolean,
     ): AppLinkMetadata {
+        val hostFallback = runCatching { URI(normalizedUrl).host }.getOrNull() ?: "App Showcase"
         val rawTitle = extractMetaContent(html, "property", "og:title")
             ?: extractMetaContent(html, "name", "twitter:title")
             ?: Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
-            ?: packageId.ifBlank { URI(normalizedUrl).host ?: "App Showcase" }
+            ?: packageId.ifBlank { hostFallback }
         val cleanTitle = decodeBasicEntities(rawTitle)
             .replace(" - Apps on Google Play", "", ignoreCase = true)
             .replace(" - تطبيقات على Google Play", "", ignoreCase = true)
@@ -169,7 +294,7 @@ object AppLinkConverter {
 
         val developer = Regex("""/store/apps/dev(?:eloper)?\?id=([^"'&<]+)""")
             .find(html)?.groupValues?.get(1)?.let { java.net.URLDecoder.decode(it, "UTF-8") }
-            ?: URI(normalizedUrl).host.orEmpty()
+            ?: hostFallback
 
         val rating = Regex("""aria-label=["'][^"']*?(\d\.\d)[^"']*["']""").find(html)?.groupValues?.get(1).orEmpty()
         val isStore = kind == AppLinkKind.GOOGLE_PLAY
@@ -184,18 +309,18 @@ object AppLinkConverter {
             category = if (isStore) "Mobile App" else "Web App",
             ratingText = rating,
             description = desc.ifBlank {
-                if (isRtl) "صفحة عرض ويب متجاوبة أُنشئت تلقائياً من البيانات العامة للرابط."
-                else "Responsive web showcase generated from public app listing metadata."
+                if (isRtl) "صفحة عرض ويب متجاوبة أُنشئت من البيانات الظاهرة للرابط."
+                else "Responsive web showcase generated from public link metadata."
             },
             iconUrl = iconUrl,
             screenshotUrls = screenshots,
             requiresLocalApkForCodeInspection = isStore,
             noticeBanner = if (isStore) {
-                if (isRtl) "تم استيراد البيانات العامة لمتجر Google Play. لفحص الكود أو استخراج الأصول الخاصة، ارفع ملف .apk محلياً."
-                else "Public Google Play metadata imported. Store links do not expose private APK binaries; upload a local .apk file for code/asset inspection."
+                if (isRtl) "تُحوَّل بيانات العرض العامة لـ Google Play فقط ولا يُستخرج كود التطبيق — لفحص الموارد ارفع ملف .apk محلياً."
+                else "Public Google Play listing metadata only — upload a local .apk for UI/resource inspection."
             } else {
-                if (isRtl) "تم تحليل رابط التطبيق العام وتحويله إلى صفحة ويب قابلة للتعديل."
-                else "Public web app link analyzed and converted into an editable HTML project."
+                if (isRtl) "تم تحليل الرابط العام وتحويله إلى صفحة HTML قابلة للتعديل (أو استخدم التحليل المتقدم لمواقع React/Vue)."
+                else "Public web link analyzed into editable HTML (or run Advanced Analysis for JS/SPA sites)."
             },
         )
     }
