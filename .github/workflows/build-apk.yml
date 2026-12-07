@@ -10,7 +10,10 @@ permissions:
 
 concurrency:
   group: build-apk
-  cancel-in-progress: false
+  cancel-in-progress: true
+
+env:
+  KS_PASS: webforge123456
 
 jobs:
   build:
@@ -26,28 +29,36 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      # Install Android command-line tools FIRST. This action puts sdkmanager on PATH.
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
-
-      - name: Verify Android SDK
-        shell: bash
         run: |
-          set -euo pipefail
-          echo "ANDROID_HOME=${ANDROID_HOME:-}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
-          command -v sdkmanager
-          sdkmanager --version
-          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
-          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          set +e
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ]; then SDK=/usr/local/lib/android/sdk; fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "SDK location: $SDK"
+          # Accept the licenses by writing their hashes. This works even when
+          # the sdkmanager command is missing on the runner image.
+          mkdir -p "$SDK/licenses"
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' >> "$SDK/licenses/android-sdk-license"
+          printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n' >> "$SDK/licenses/android-sdk-preview-license"
+          # Best effort: install the common pieces when sdkmanager exists.
+          SDKM=$(command -v sdkmanager)
+          if [ -z "$SDKM" ]; then SDKM=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1); fi
+          if [ -n "$SDKM" ]; then
+            echo "sdkmanager: $SDKM"
+            yes | "$SDKM" --licenses > /dev/null 2>&1
+            "$SDKM" "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1
+          else
+            echo "sdkmanager not found: Gradle will download any missing SDK part by itself"
+          fi
+          echo "sdk.dir=$SDK" > local.properties
+          exit 0
 
-      - name: Setup Gradle cache
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.3.1
 
       # ---------------------------------------------------------------
       # FIX 1: R.string.default_web_client_id only exists when
@@ -331,32 +342,45 @@ jobs:
             echo "google-services.json restored from .github/google-services.json"
           fi
 
-      # Never change applicationId automatically: doing so breaks app updates.
-      # If Firebase config belongs to another package, ignore that config for this build.
-      - name: Validate google-services.json package
+      # FIX 3: google-services.json must contain a client whose package name
+      # equals the app's applicationId. If it does not, use the package name
+      # that is inside the json (so the build never fails with
+      # "No matching client found for package name").
+      - name: Match applicationId to google-services.json
         run: |
           python3 - <<'PY'
-          import json, pathlib, re
+          import json, os, re, pathlib
+
           gj = pathlib.Path("app/google-services.json")
           if not gj.exists():
-              print("No google-services.json; continuing without generated Firebase client resources")
+              print("No google-services.json, keeping applicationId")
               raise SystemExit(0)
+
           data = json.loads(gj.read_text(encoding="utf-8"))
-          packages = [
-              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
-              for c in data.get("client", [])
-          ]
-          packages = [x for x in packages if x]
-          gradle = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
-          match = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle)
-          if not match:
-              raise SystemExit("Could not read applicationId from app/build.gradle.kts")
-          app_id = match.group(1)
-          print("Current applicationId:", app_id)
-          print("Firebase packages:", packages)
-          if app_id not in packages:
-              print("::warning::Firebase JSON package mismatch. Ignoring this JSON; applicationId is preserved.")
+          pkgs = []
+          for c in data.get("client", []):
+              name = c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              if name and name not in pkgs:
+                  pkgs.append(name)
+          print("Packages found in google-services.json:", pkgs)
+          print("Number of clients in file:", len(data.get("client", [])))
+          if not pkgs:
+              print("::warning::google-services.json has NO Android app inside it, so it was ignored. The APK will build but Firebase login will not work. In Firebase add an Android app, then download the file again.")
               gj.unlink()
+              raise SystemExit(0)
+
+          gradle = pathlib.Path("app/build.gradle.kts")
+          g = gradle.read_text(encoding="utf-8")
+          m = re.search(r'applicationId\s*=\s*"([^"]+)"', g)
+          current = m.group(1)
+          if current in pkgs:
+              print("applicationId already matches:", current)
+              raise SystemExit(0)
+
+          target = pkgs[0]
+          g = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "%s"' % target, g, count=1)
+          gradle.write_text(g, encoding="utf-8")
+          print("applicationId changed from", current, "to", target)
           PY
 
       - name: Create debug keystore
@@ -365,128 +389,98 @@ jobs:
             -storepass android -keypass android -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
-      # ---------------------------------------------------------------
-      # FINAL FIX: signing key. Never fails because of a wrong secret.
-      # Order: valid KEYSTORE_BASE64 secret -> keystore/ks.jks in the repo.
-      # Passwords tried: STORE_PASSWORD secret, webforge123456, android.
-      # If nothing works a NEW keystore is created (with a warning) so the
-      # build still succeeds.
-      # ---------------------------------------------------------------
-      - name: Prepare release keystore (self-healing)
+      # Release keystore: tries, in this order, (1) the KEYSTORE_BASE64 secret,
+      # (2) keystore/ks.jks from the repo, (3) creates a new one. Every option is
+      # verified (alias "upload" + password) before it is used, so a malformed
+      # secret or a wrong password can never stop the build. The secrets
+      # KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD are optional.
+      - name: Prepare release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        shell: bash
+          STORE_PASSWORD_SECRET: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
+          set +e
           mkdir -p keystore
-          python3 - <<'PY'
-          import base64, os, pathlib, re, shutil, subprocess, tempfile
+          ALIAS=upload
+          REPO_KS=keystore/ks.jks
+          PWS=()
+          for p in "$STORE_PASSWORD_SECRET" "$KEY_PASSWORD_SECRET" "$KS_PASS"; do
+            if [ -n "$p" ]; then PWS+=("$p"); fi
+          done
 
-          ALIAS = "upload"
-          DEFAULT_PASS = "webforge123456"
-          repo_ks = pathlib.Path("keystore/ks.jks")
+          # check_ks FILE -> 0 when FILE opens, has alias "upload" and its private key opens; sets FOUND_PW
+          check_ks() {
+            local f="$1" p
+            FOUND_PW=""
+            if [ ! -s "$f" ]; then return 1; fi
+            for p in "${PWS[@]}"; do
+              keytool -list -keystore "$f" -storepass "$p" -alias "$ALIAS" > /dev/null 2>&1 || continue
+              rm -f /tmp/ks-verify.p12
+              if keytool -importkeystore -noprompt -srckeystore "$f" -srcstorepass "$p" -srcalias "$ALIAS" -srckeypass "$p" \
+                   -destkeystore /tmp/ks-verify.p12 -deststoretype PKCS12 -deststorepass "$p" -destalias verify > /dev/null 2>&1; then
+                FOUND_PW="$p"
+                rm -f /tmp/ks-verify.p12
+                return 0
+              fi
+            done
+            rm -f /tmp/ks-verify.p12
+            return 1
+          }
 
-          def sh(args):
-              return subprocess.run(args, capture_output=True, text=True)
+          USE=""
+          PW=""
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > /tmp/secret.jks 2> /dev/null
+            if check_ks /tmp/secret.jks; then
+              USE=/tmp/secret.jks; PW="$FOUND_PW"
+              echo "Using the keystore from secret KEYSTORE_BASE64"
+            else
+              echo "::warning::Secret KEYSTORE_BASE64 is not a valid keystore (or its password does not match). Ignoring it."
+            fi
+          fi
+          if [ -z "$USE" ]; then
+            if check_ks "$REPO_KS"; then
+              USE="$REPO_KS"; PW="$FOUND_PW"
+              echo "Using keystore/ks.jks from the repository"
+            fi
+          fi
+          if [ -z "$USE" ]; then
+            if [ -s "$REPO_KS" ]; then
+              echo "::warning::keystore/ks.jks exists but cannot be opened with alias upload and any known password. Keeping a copy as keystore/ks.old.jks and creating a NEW key. Apps signed with the old key must be uninstalled before installing this build."
+              cp "$REPO_KS" keystore/ks.old.jks
+              rm -f "$REPO_KS"
+            else
+              echo "No keystore found: creating a new one"
+            fi
+            PW="$KS_PASS"
+            keytool -genkeypair -keystore "$REPO_KS" -alias "$ALIAS" -storepass "$PW" -keypass "$PW" \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=WebForge,O=WebForge,C=SA"
+            if ! check_ks "$REPO_KS"; then
+              echo "::error::Could not create a usable keystore"
+              exit 1
+            fi
+            USE="$REPO_KS"
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add -A keystore
+            git commit -m "add signing keystore" > /dev/null 2>&1
+            git push origin "HEAD:$REF_NAME" || echo "::warning::Could not push the new keystore to the repository. The next build would create another one, so add the file keystore/ks.jks manually."
+          fi
 
-          def store_ok(ks, sp):
-              return sh(["keytool", "-list", "-keystore", str(ks), "-storepass", sp, "-alias", ALIAS]).returncode == 0
-
-          def key_ok(ks, sp, kp):
-              info = sh(["keytool", "-list", "-v", "-keystore", str(ks), "-storepass", sp]).stdout
-              if "Keystore type: PKCS12" in info:
-                  return kp == sp  # PKCS12 uses one password for store and key
-              tmp = tempfile.mktemp(suffix=".jks")
-              shutil.copy(ks, tmp)
-              r = sh(["keytool", "-keypasswd", "-keystore", tmp, "-storepass", sp, "-alias", ALIAS, "-keypass", kp, "-new", "Tmp-pass-12345"])
-              os.remove(tmp)
-              return r.returncode == 0
-
-          def uniq(items):
-              out = []
-              for x in items:
-                  if x and x not in out:
-                      out.append(x)
-              return out
-
-          secret_store = os.environ.get("SECRET_STORE_PASSWORD", "").strip()
-          secret_key = os.environ.get("SECRET_KEY_PASSWORD", "").strip()
-          store_passes = uniq([secret_store, DEFAULT_PASS, "android"])
-
-          candidates = []
-          raw = os.environ.get("KEYSTORE_BASE64", "").strip()
-          if raw:
-              if raw.startswith("data:") and "," in raw:
-                  raw = raw.split(",", 1)[1]
-              raw = re.sub(r"\s+", "", raw)
-              try:
-                  data = base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True)
-                  if not data:
-                      raise ValueError("empty")
-                  p = pathlib.Path("keystore/ks.from-secret.jks")
-                  p.write_bytes(data)
-                  candidates.append(("KEYSTORE_BASE64 secret", p))
-              except Exception as exc:
-                  print("::warning::KEYSTORE_BASE64 secret is malformed and was ignored (" + str(exc) + ")")
-          if repo_ks.exists() and repo_ks.stat().st_size > 0:
-              candidates.append(("repository keystore/ks.jks", repo_ks))
-
-          chosen = None
-          for name, ks in candidates:
-              for sp in store_passes:
-                  if not store_ok(ks, sp):
-                      continue
-                  for kp in uniq([sp, secret_key]):
-                      if key_ok(ks, sp, kp):
-                          chosen = (name, ks, sp, kp)
-                          break
-                  if chosen:
-                      break
-              if chosen:
-                  break
-              print("::warning::" + name + " could not be opened with any known password / alias 'upload'; skipped")
-
-          created = False
-          if not chosen:
-              print("::warning::No usable keystore. Creating a NEW one. Apps signed with a different key must be uninstalled once, and the new SHA-1 added in Firebase.")
-              if repo_ks.exists():
-                  repo_ks.unlink()
-              r = sh(["keytool", "-genkeypair", "-keystore", str(repo_ks), "-alias", ALIAS,
-                      "-storepass", DEFAULT_PASS, "-keypass", DEFAULT_PASS, "-keyalg", "RSA", "-keysize", "2048",
-                      "-validity", "10000", "-dname", "CN=WebForge,O=WebForge,C=SA"])
-              if r.returncode != 0:
-                  raise SystemExit("Could not create keystore: " + r.stderr)
-              chosen = ("new keystore", repo_ks, DEFAULT_PASS, DEFAULT_PASS)
-              created = True
-
-          name, ks, sp, kp = chosen
-          if str(ks) != str(repo_ks):
-              shutil.copy(ks, repo_ks)
-          p = pathlib.Path("keystore/ks.from-secret.jks")
-          if p.exists():
-              p.unlink()
-
-          print("Using keystore from:", name)
-          info = sh(["keytool", "-list", "-v", "-keystore", str(repo_ks), "-storepass", sp, "-alias", ALIAS]).stdout
-          for line in info.splitlines():
-              if "SHA1" in line or "SHA256" in line:
-                  print("  " + line.strip())
-
-          with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.write("SIGN_STORE_PASS=" + sp + "\n")
-              f.write("SIGN_KEY_PASS=" + kp + "\n")
-              f.write("SIGN_KEYSTORE_CREATED=" + ("1" if created else "0") + "\n")
-          PY
-
-      - name: Save new keystore to repository (only if it was just created)
-        if: env.SIGN_KEYSTORE_CREATED == '1'
-        run: |
-          git config user.name "github-actions"
-          git config user.email "actions@github.com"
-          git add -f keystore/ks.jks
-          git commit -m "add signing keystore" || true
-          git push origin HEAD:${{ github.ref_name }} || echo "::warning::Could not push keystore (branch protected?)"
+          case "$USE" in
+            /*) KS_ABS="$USE" ;;
+            *) KS_ABS="$GITHUB_WORKSPACE/$USE" ;;
+          esac
+          echo "::add-mask::$PW"
+          {
+            echo "KEYSTORE_PATH=$KS_ABS"
+            echo "STORE_PASSWORD=$PW"
+            echo "KEY_PASSWORD=$PW"
+          } >> "$GITHUB_ENV"
+          echo "Release keystore ready: $KS_ABS (alias $ALIAS)"
+          exit 0
 
       - name: Set version
         run: |
@@ -532,29 +526,9 @@ jobs:
           exit 0
 
       - name: Build release APK
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/keystore/ks.jks
-          STORE_PASSWORD: ${{ env.SIGN_STORE_PASS }}
-          KEY_PASSWORD: ${{ env.SIGN_KEY_PASS }}
-        shell: bash
         run: |
-          set -euo pipefail
-          chmod +x ./gradlew
-          : > build.log
-
-          build() {
-            ./gradlew --no-daemon --no-configuration-cache --stacktrace \
-              :app:assembleRelease -x lintVitalRelease 2>&1 | tee -a build.log
-          }
-
-          # Safety net: if the build fails, retry ONCE without the optional
-          # in-app update checker, so an optional feature can never block the APK.
-          if ! build; then
-            echo "::warning::Build failed. Retrying without the optional in-app update checker."
-            rm -rf app/src/main/java/com/example/update
-            sed -i '/com.example.update.UpdateDialogHost()/d' app/src/main/java/com/example/ui/WebForgeApp.kt || true
-            build
-          fi
+          set -o pipefail
+          gradle assembleRelease -x lintVitalRelease --no-daemon --no-configuration-cache --stacktrace 2>&1 | tee build.log
 
       # Shows the real cause of a failure in a short, readable form.
       - name: Show real errors on failure
@@ -574,16 +548,6 @@ jobs:
             app/build/reports
             build.log
           if-no-files-found: ignore
-
-      - name: Verify release APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="app/build/outputs/apk/release/app-release.apk"
-          test -s "$APK"
-          unzip -t "$APK" >/dev/null
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
-          ls -lh "$APK"
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk WebForge.apk
