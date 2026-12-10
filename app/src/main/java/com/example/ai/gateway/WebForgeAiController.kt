@@ -7,7 +7,10 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import com.example.ai.AdminConfigRepository
+import com.example.ai.GeminiChatTurn
 import com.example.ai.GeminiConfig
+import com.example.ai.GeminiRest
+import com.example.ai.GeminiStreamEvent
 import com.example.ai.GoogleAuthHelper
 import com.example.data.local.MultiModelAiDao
 import com.example.data.model.AiFilePatch
@@ -19,6 +22,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -210,23 +215,89 @@ class WebForgeAiController(
         }
     }
 
+    fun refreshAllProviderModels(providerId: AiProviderId? = null) {
+        scope.launch {
+            val workerUrl = _state.value.openRouterWorkerUrl
+            val geminiProxy = GeminiConfig.resolveProxyUrl(context)
+            coroutineScope {
+                val orDeferred = if (providerId == null || providerId == AiProviderId.OPENROUTER) {
+                    async(Dispatchers.IO) { gatewayClient.fetchOpenRouterFreeModels() }
+                } else null
+                val gemDeferred = if (providerId == null || providerId == AiProviderId.GEMINI) {
+                    async(Dispatchers.IO) { gatewayClient.checkAndDiscoverGemini(geminiProxy, probeLegacyFallback = true) }
+                } else null
+
+                val orModels = orDeferred?.await()
+                val gemDiscovery = gemDeferred?.await()
+                val nowTs = System.currentTimeMillis()
+
+                _state.update { cur ->
+                    var nextModels = cur.models
+                    if (orModels != null && orModels.isNotEmpty()) {
+                        nextModels = nextModels.filterNot { it.providerId == AiProviderId.OPENROUTER } + orModels
+                    }
+                    if (gemDiscovery != null && gemDiscovery.models.isNotEmpty()) {
+                        nextModels = nextModels.filterNot { it.providerId == AiProviderId.GEMINI } + gemDiscovery.models
+                    }
+                    val nextProviders = cur.providers.map { p ->
+                        when (p.id) {
+                            AiProviderId.OPENROUTER -> {
+                                val count = nextModels.count { it.providerId == AiProviderId.OPENROUTER && it.isEnabled }
+                                p.copy(discoveredCount = count)
+                            }
+                            AiProviderId.GEMINI -> if (gemDiscovery != null) {
+                                val count = gemDiscovery.models.count { !it.isAutoRouter }
+                                p.copy(
+                                    isEnabled = gemDiscovery.ok || p.isEnabled,
+                                    connectionStatus = gemDiscovery.status,
+                                    lastTestedAt = nowTs,
+                                    lastError = if (gemDiscovery.ok) "" else gemDiscovery.message,
+                                    discoveredCount = count,
+                                    isLegacyFixedProxy = gemDiscovery.isLegacyFixedProxy,
+                                    proxyDetectedModel = gemDiscovery.detectedProxyModel,
+                                )
+                            } else p
+                            else -> p
+                        }
+                    }
+                    val selectedStillValid = nextModels.any {
+                        it.providerId == cur.selectedProviderId && it.modelId == cur.selectedModelId && it.isEnabled
+                    }
+                    cur.copy(
+                        providers = nextProviders,
+                        models = nextModels,
+                        selectedModelId = if (selectedStillValid) {
+                            cur.selectedModelId
+                        } else {
+                            pickDefaultModelFor(cur.selectedProviderId, nextModels)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun refreshCatalogAndPreferences(uid: String = _state.value.userId, isAdmin: Boolean = _state.value.isAdmin) {
         val currentUrl = _state.value.gatewayUrl
         val workerUrl = _state.value.openRouterWorkerUrl
-        val workerHealth = withContext(Dispatchers.IO) {
-            gatewayClient.checkOpenRouterWorkerHealth(workerUrl)
+        val geminiProxy = GeminiConfig.resolveProxyUrl(context)
+
+        val (workerHealth, openRouterFreeModels, geminiDiscovery, catalog) = coroutineScope {
+            val workerJob = async(Dispatchers.IO) { gatewayClient.checkOpenRouterWorkerHealth(workerUrl) }
+            val orModelsJob = async(Dispatchers.IO) { gatewayClient.fetchOpenRouterFreeModels() }
+            val geminiJob = async(Dispatchers.IO) { gatewayClient.checkAndDiscoverGemini(geminiProxy, probeLegacyFallback = true) }
+            val catalogJob = async(Dispatchers.IO) {
+                val remote = gatewayClient.fetchPublicCatalog(currentUrl).getOrNull()
+                    ?: repository.loadSignedInMultiModelCatalogFromFirestore()
+                if (isAdmin && uid.isNotBlank()) {
+                    gatewayClient.fetchAdminConfig(currentUrl).getOrNull() ?: remote
+                } else {
+                    remote
+                }
+            }
+            Quad4(workerJob.await(), orModelsJob.await(), geminiJob.await(), catalogJob.await())
         }
         lastWorkerHealth = workerHealth
-
-        val catalog = withContext(Dispatchers.IO) {
-            val remote = gatewayClient.fetchPublicCatalog(currentUrl).getOrNull()
-                ?: repository.loadSignedInMultiModelCatalogFromFirestore()
-            if (isAdmin && uid.isNotBlank()) {
-                gatewayClient.fetchAdminConfig(currentUrl).getOrNull() ?: remote
-            } else {
-                remote
-            }
-        }
 
         val prefsTriple = if (uid.isNotBlank()) {
             withContext(Dispatchers.IO) { repository.loadUserPreferences(uid) }
@@ -234,27 +305,54 @@ class WebForgeAiController(
             null
         }
 
+        val nowTs = System.currentTimeMillis()
         _state.update { cur ->
             val nextSettings = catalog?.settings ?: cur.adminSettings
             val baseProviders = catalog?.providers?.takeIf { it.isNotEmpty() } ?: cur.providers
+            var nextModels = catalog?.models?.takeIf { it.isNotEmpty() } ?: cur.models
+
+            if (openRouterFreeModels.isNotEmpty()) {
+                nextModels = nextModels.filterNot { it.providerId == AiProviderId.OPENROUTER } + openRouterFreeModels
+            }
+            if (geminiDiscovery.ok && geminiDiscovery.models.isNotEmpty()) {
+                nextModels = nextModels.filterNot { it.providerId == AiProviderId.GEMINI } + geminiDiscovery.models
+            }
+
             val nextProviders = baseProviders.map { p ->
-                if (p.id == AiProviderId.OPENROUTER) {
-                    p.copy(
+                when (p.id) {
+                    AiProviderId.OPENROUTER -> p.copy(
                         isEnabled = true,
                         connectionStatus = workerHealth.status,
-                        lastTestedAt = System.currentTimeMillis(),
+                        lastTestedAt = nowTs,
                         lastError = if (workerHealth.ok) "" else workerHealth.message,
+                        discoveredCount = nextModels.count { it.providerId == AiProviderId.OPENROUTER && it.isEnabled },
                     )
-                } else {
-                    p
+                    AiProviderId.GEMINI -> p.copy(
+                        isEnabled = geminiDiscovery.ok || p.isEnabled,
+                        hasApiKey = geminiDiscovery.ok || p.hasApiKey,
+                        maskedApiKey = if (geminiDiscovery.ok) "worker-managed" else p.maskedApiKey,
+                        connectionStatus = if (geminiDiscovery.ok) ProviderConnectionStatus.CONNECTED else p.connectionStatus,
+                        lastTestedAt = nowTs,
+                        lastError = if (geminiDiscovery.ok) "" else geminiDiscovery.message,
+                        discoveredCount = geminiDiscovery.models.count { !it.isAutoRouter },
+                        isLegacyFixedProxy = geminiDiscovery.isLegacyFixedProxy,
+                        proxyDetectedModel = geminiDiscovery.detectedProxyModel,
+                    )
+                    else -> p.copy(
+                        discoveredCount = nextModels.count { it.providerId == p.id && it.isEnabled },
+                    )
                 }
             }
-            val nextModels = catalog?.models?.takeIf { it.isNotEmpty() } ?: cur.models
+
             val activeConv = cur.conversations.firstOrNull { it.id == cur.activeConversationId }
 
             fun isUsableProvider(pid: AiProviderId): Boolean {
                 val cfg = nextProviders.firstOrNull { it.id == pid } ?: return false
-                return cfg.isEnabled && (pid == AiProviderId.OPENROUTER || cfg.connectionStatus == ProviderConnectionStatus.CONNECTED)
+                return cfg.isEnabled && (
+                    pid == AiProviderId.OPENROUTER ||
+                        cfg.connectionStatus == ProviderConnectionStatus.CONNECTED ||
+                        (pid == AiProviderId.GEMINI && GeminiConfig.isAiEnabled(context))
+                    )
             }
 
             val candidateProvider = activeConv?.providerId
@@ -363,7 +461,8 @@ class WebForgeAiController(
 
     fun selectModel(modelId: String) {
         val cur = _state.value
-        val matchedModel = cur.models.firstOrNull { it.modelId == modelId }
+        val matchedModel = cur.models.firstOrNull { it.providerId == cur.selectedProviderId && it.modelId == modelId }
+            ?: cur.models.firstOrNull { it.modelId == modelId }
         val targetProvider = matchedModel?.providerId ?: cur.selectedProviderId
         _state.update {
             it.copy(
@@ -593,6 +692,7 @@ class WebForgeAiController(
         }
 
         if (cur.selectedProviderId != AiProviderId.OPENROUTER &&
+            cur.selectedProviderId != AiProviderId.GEMINI &&
             activeProviderCfg?.connectionStatus != ProviderConnectionStatus.CONNECTED
         ) {
             _state.update {
@@ -601,9 +701,9 @@ class WebForgeAiController(
                         providerId = cur.selectedProviderId,
                         modelId = cur.selectedModelId,
                         message = if (preferArabic) {
-                            "مزوّد ${cur.selectedProviderId.shortName} غير مهيأ أو غير متصل حالياً. استخدم OpenRouter Free أو فعّل المزوّد عبر بوابة الخادم."
+                            "مزوّد ${cur.selectedProviderId.shortName} غير مهيأ أو غير متصل حالياً. استخدم OpenRouter Free أو Google Gemini."
                         } else {
-                            "${cur.selectedProviderId.shortName} is not configured/connected yet. Use OpenRouter Free or connect it in the Admin Gateway."
+                            "${cur.selectedProviderId.shortName} is not configured/connected yet. Use OpenRouter Free or Google Gemini."
                         },
                         code = "PROVIDER_NOT_CONNECTED",
                     ),
@@ -880,6 +980,177 @@ class WebForgeAiController(
                                 modelId = chosenModelId,
                                 message = safeMsg,
                                 code = "EXCEPTION",
+                            ),
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            if (chosenProvider == AiProviderId.GEMINI) {
+                val resolvedGeminiModel = if (chosenModelId.equals(AUTO_MODEL_ID, ignoreCase = true) || chosenModelId.isBlank()) {
+                    pickAutoGeminiModel(snapshot.models, chosenMode)
+                } else {
+                    chosenModelId.removePrefix("models/")
+                }
+                val geminiTurns = turns.map { t ->
+                    GeminiChatTurn(
+                        role = if (t.role == "assistant") "model" else "user",
+                        text = t.content,
+                        imageBase64 = t.imageBase64,
+                        imageMimeType = t.imageMimeType,
+                    )
+                }
+                val accumulatedText = StringBuilder()
+                val accumulatedReasoning = StringBuilder()
+                var detectedModelVersion = ""
+                var inputTok = 0
+                var outputTok = 0
+                try {
+                    GeminiRest.streamConversationWithMeta(
+                        turns = geminiTurns,
+                        systemInstruction = systemPrompt,
+                        maxOutputTokens = modelDesc?.maxOutputTokens ?: 8_192,
+                        proxyOverride = GeminiConfig.resolveProxyUrl(context),
+                        modelOverride = resolvedGeminiModel,
+                    ).collect { ev ->
+                        when (ev) {
+                            is GeminiStreamEvent.ModelVersion -> {
+                                if (ev.modelVersion.isNotBlank()) detectedModelVersion = ev.modelVersion
+                            }
+                            is GeminiStreamEvent.Reasoning -> {
+                                accumulatedReasoning.append(ev.text)
+                                _state.update {
+                                    it.copy(
+                                        streamState = WfAiStreamState.Streaming(
+                                            providerId = AiProviderId.GEMINI,
+                                            modelId = detectedModelVersion.ifBlank { resolvedGeminiModel },
+                                            partialText = accumulatedText.toString(),
+                                            partialReasoning = accumulatedReasoning.toString(),
+                                        ),
+                                    )
+                                }
+                            }
+                            is GeminiStreamEvent.Text -> {
+                                accumulatedText.append(ev.delta)
+                                _state.update {
+                                    it.copy(
+                                        streamState = WfAiStreamState.Streaming(
+                                            providerId = AiProviderId.GEMINI,
+                                            modelId = detectedModelVersion.ifBlank { resolvedGeminiModel },
+                                            partialText = accumulatedText.toString(),
+                                            partialReasoning = accumulatedReasoning.toString(),
+                                        ),
+                                    )
+                                }
+                            }
+                            is GeminiStreamEvent.Usage -> {
+                                if (ev.promptTokens > 0) inputTok = ev.promptTokens
+                                if (ev.outputTokens > 0) outputTok = ev.outputTokens
+                            }
+                        }
+                    }
+
+                    val raw = accumulatedText.toString().trim()
+                    if (raw.isEmpty()) {
+                        throw IllegalStateException(
+                            if (preferArabic) "أعاد Gemini رداً فارغاً. حاول مرة أخرى." else "Gemini returned an empty response.",
+                        )
+                    }
+                    val actualRouted = detectedModelVersion.ifBlank { resolvedGeminiModel }
+                    val displayModel = if (!actualRouted.equals(chosenModelId, ignoreCase = true) && chosenModelId != AUTO_MODEL_ID) {
+                        "$chosenModelId → $actualRouted"
+                    } else if (chosenModelId == AUTO_MODEL_ID) {
+                        "Auto → $actualRouted"
+                    } else {
+                        actualRouted
+                    }
+                    if (inputTok == 0) inputTok = (turns.sumOf { it.content.length } / 4).coerceAtLeast(1)
+                    if (outputTok == 0) outputTok = (raw.length / 4).coerceAtLeast(1)
+
+                    val parsed = if (chosenMode == WebForgeAiMode.AI_PROGRAMMER) {
+                        AiContextBridge.parseAiProgrammerResponse(raw, preferArabic)
+                    } else {
+                        ParsedAiOutput(explanation = raw, filePatches = emptyList(), deletePaths = emptyList())
+                    }
+
+                    val assistantMsg = WfAiMessage(
+                        id = "msg_${UUID.randomUUID().toString().replace("-", "").take(18)}",
+                        conversationId = convId,
+                        userId = uid,
+                        isUser = false,
+                        content = raw,
+                        reasoningSummary = accumulatedReasoning.toString().trim(),
+                        providerId = AiProviderId.GEMINI,
+                        modelId = displayModel,
+                        routedModel = actualRouted,
+                        mode = chosenMode,
+                        tokenInput = inputTok,
+                        tokenOutput = outputTok,
+                        estimatedCostUsd = 0.0,
+                        filePatches = parsed.filePatches,
+                        deletePaths = parsed.deletePaths,
+                        status = "COMPLETED",
+                        createdAt = System.currentTimeMillis(),
+                    )
+                    withContext(Dispatchers.IO) {
+                        repository.appendMessage(assistantMsg)
+                        repository.recordUsageLog(
+                            userId = uid,
+                            conversationId = convId,
+                            providerId = AiProviderId.GEMINI,
+                            modelId = actualRouted,
+                            mode = chosenMode,
+                            tokenInput = inputTok,
+                            tokenOutput = outputTok,
+                            estimatedCostUsd = 0.0,
+                            latencyMs = System.currentTimeMillis() - startedMs,
+                            status = "OK",
+                        )
+                        refreshUsage(uid)
+                    }
+                    lastFailedPrompt = null
+                    _state.update { curState ->
+                        val updatedProviders = curState.providers.map { p ->
+                            if (p.id == AiProviderId.GEMINI) {
+                                p.copy(
+                                    isEnabled = true,
+                                    connectionStatus = ProviderConnectionStatus.CONNECTED,
+                                    lastTestedAt = System.currentTimeMillis(),
+                                    lastError = "",
+                                )
+                            } else p
+                        }
+                        curState.copy(providers = updatedProviders, streamState = WfAiStreamState.Idle)
+                    }
+                } catch (_: CancellationException) {
+                    _state.update { it.copy(streamState = WfAiStreamState.Idle) }
+                } catch (t: Throwable) {
+                    val safeMsg = AiFreeRouteGuard.sanitizeSecretText(t.localizedMessage ?: "Gemini request failed")
+                    withContext(Dispatchers.IO) {
+                        repository.recordUsageLog(
+                            userId = uid,
+                            conversationId = convId,
+                            providerId = AiProviderId.GEMINI,
+                            modelId = resolvedGeminiModel,
+                            mode = chosenMode,
+                            tokenInput = 0,
+                            tokenOutput = 0,
+                            estimatedCostUsd = 0.0,
+                            latencyMs = System.currentTimeMillis() - startedMs,
+                            status = "ERROR",
+                            errorCode = "GEMINI_ERROR",
+                            errorSummary = safeMsg.take(180),
+                        )
+                        refreshUsage(uid)
+                    }
+                    _state.update {
+                        it.copy(
+                            streamState = WfAiStreamState.Error(
+                                providerId = AiProviderId.GEMINI,
+                                modelId = resolvedGeminiModel,
+                                message = safeMsg,
+                                code = "GEMINI_ERROR",
                             ),
                         )
                     }
@@ -1215,6 +1486,42 @@ class WebForgeAiController(
             }
             return gRes
         }
+        if (providerId == AiProviderId.GEMINI && candidateApiKey.isNullOrBlank()) {
+            val proxyUrl = GeminiConfig.resolveProxyUrl(context)
+            val discovery = withContext(Dispatchers.IO) {
+                gatewayClient.checkAndDiscoverGemini(proxyUrl, probeLegacyFallback = true)
+            }
+            val nowTs = System.currentTimeMillis()
+            val gRes = GatewayTestResult(
+                ok = discovery.ok,
+                providerId = AiProviderId.GEMINI,
+                status = discovery.status,
+                latencyMs = discovery.latencyMs,
+                message = discovery.message,
+            )
+            _state.update { cur ->
+                val nextModels = if (discovery.ok && discovery.models.isNotEmpty()) {
+                    cur.models.filterNot { it.providerId == AiProviderId.GEMINI } + discovery.models
+                } else {
+                    cur.models
+                }
+                val updatedProviders = cur.providers.map { p ->
+                    if (p.id == AiProviderId.GEMINI) {
+                        p.copy(
+                            isEnabled = discovery.ok || p.isEnabled,
+                            connectionStatus = discovery.status,
+                            lastTestedAt = nowTs,
+                            lastError = if (discovery.ok) "" else discovery.message,
+                            discoveredCount = discovery.models.count { !it.isAutoRouter },
+                            isLegacyFixedProxy = discovery.isLegacyFixedProxy,
+                            proxyDetectedModel = discovery.detectedProxyModel,
+                        )
+                    } else p
+                }
+                cur.copy(providers = updatedProviders, models = nextModels)
+            }
+            return gRes
+        }
         val modelId = pickDefaultModelFor(providerId)
         val res = gatewayClient.testProviderConnection(
             gatewayUrl = _state.value.gatewayUrl,
@@ -1238,6 +1545,24 @@ class WebForgeAiController(
         }
         return res
     }
+
+    private fun pickAutoGeminiModel(models: List<AiModelDescriptor>, mode: WebForgeAiMode): String {
+        val candidates = models.filter {
+            it.providerId == AiProviderId.GEMINI && it.isEnabled && !it.isAutoRouter && it.modelId != AUTO_MODEL_ID
+        }
+        val preferredOrder = if (mode == WebForgeAiMode.AI_PROGRAMMER) {
+            listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+        } else {
+            listOf("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-pro")
+        }
+        for (target in preferredOrder) {
+            val found = candidates.firstOrNull { it.modelId.equals(target, ignoreCase = true) }
+            if (found != null) return found.modelId
+        }
+        return candidates.firstOrNull()?.modelId ?: "gemini-2.5-flash"
+    }
+
+    private data class Quad4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     suspend fun saveAdminGatewayConfig(
         gatewayUrlInput: String,

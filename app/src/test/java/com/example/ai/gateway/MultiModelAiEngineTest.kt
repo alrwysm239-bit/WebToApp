@@ -1,17 +1,31 @@
 package com.example.ai.gateway
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.WebForgeDatabase
 import com.example.data.model.AiFilePatch
 import com.example.data.model.ProjectAsset
+import com.example.ui.i18n.FallbackEnglishStrings
+import com.example.ui.i18n.LocalStrings
+import com.example.ui.screens.WebForgeAiScreen
+import com.example.ui.screens.WebForgeAiScreenActions
+import com.example.ui.theme.WebForgeTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -24,6 +38,9 @@ import kotlin.concurrent.thread
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class MultiModelAiEngineTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
 
     @Test
     fun `cross-provider conversion preserves history tags previous providers and blocks sensitive files`() {
@@ -499,5 +516,89 @@ class MultiModelAiEngineTest {
         for (tech in listOf("HTML", "CSS", "JavaScript", "TypeScript", "React", "Node.js", "Python", "Kotlin", "Java", "YAML", "GitHub Actions", "Firebase", "Supabase", "Capacitor")) {
             assertTrue("Missing $tech in AI Programmer prompt", prompt.contains(tech, ignoreCase = true))
         }
+    }
+
+    @Test
+    fun `webForgeAiScreen keeps bottom composer and toolbar visible inside compact viewport`() {
+        val sampleState = WebForgeAiWorkspaceState(
+            isSignedIn = true,
+            userId = "u_ui_test",
+            messages = listOf(
+                WfAiMessage(
+                    id = "m_u1",
+                    conversationId = "c_ui",
+                    userId = "u_ui_test",
+                    isUser = true,
+                    content = "هلا",
+                    providerId = AiProviderId.OPENROUTER,
+                    modelId = OPENROUTER_DEFAULT_MODEL,
+                ),
+                WfAiMessage(
+                    id = "m_a1",
+                    conversationId = "c_ui",
+                    userId = "u_ui_test",
+                    isUser = false,
+                    content = "كيف يمكنني مساعدتك اليوم؟ أنا WebForge، مساعد ذكي ومتعدد الاستخدامات. يمكنني الإجابة عن أسئلة عامة، كتابة النصوص، الترجمة، التحليل، أو أي موضوع آخر يناسبك.\n\nما الذي تحتاجه؟",
+                    providerId = AiProviderId.OPENROUTER,
+                    modelId = "nvidia/nemotron-3.5-super-vl:free",
+                ),
+            ),
+        )
+        val noopActions = WebForgeAiScreenActions(
+            onBack = {},
+            onSignInGoogle = {},
+            onSelectProvider = {},
+            onSelectModel = {},
+            onSelectMode = {},
+            onDismissSwitchNotice = {},
+            onNewConversation = {},
+            onSelectConversation = {},
+            onRenameConversation = { _, _ -> },
+            onDeleteConversation = {},
+            onAttachActiveProject = {},
+            onAttachSavedProject = { _, _ -> },
+            onDetachProject = {},
+            onSendMessage = {},
+            onStopGeneration = {},
+            onRetryLast = {},
+            onRegenerateLast = {},
+            onPickGalleryImage = {},
+            onTakeCameraPhoto = {},
+            onPickDocument = {},
+            onStartVoiceInput = {},
+            onClearAttachments = {},
+            onCopyText = {},
+            onSaveCodeSnippet = { _, _ -> },
+            onToggleReadAloud = { _, _ -> },
+            onComputeDiffs = { emptyMap() },
+            onApplyPatches = { _, _ -> },
+            onRollbackLastPatch = {},
+            onOpenAdminDashboard = {},
+        )
+
+        composeRule.setContent {
+            WebForgeTheme {
+                CompositionLocalProvider(LocalStrings provides FallbackEnglishStrings) {
+                    Box(modifier = Modifier.size(width = 360.dp, height = 420.dp)) {
+                        WebForgeAiScreen(
+                            state = sampleState,
+                            activeProjectName = "TestApp",
+                            activeProjectHtml = "<html></html>",
+                            savedProjects = emptyList(),
+                            hasPrePatchBackup = false,
+                            speakingMessageId = null,
+                            actions = noopActions,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("wf_attach_image_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("wf_attach_camera_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("wf_attach_file_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("wf_voice_input_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("wf_ai_prompt_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("wf_ai_send_stop_btn").assertIsDisplayed()
     }
 }

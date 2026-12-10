@@ -33,7 +33,8 @@ export class OpenRouterAdapter {
   }
 
   buildWorkerPayload(request) {
-    const model = String(request.model || OPENROUTER_FREE_MODEL).trim() || OPENROUTER_FREE_MODEL;
+    const rawModel = String(request.model || OPENROUTER_FREE_MODEL).trim();
+    const model = !rawModel || rawModel.toLowerCase() === "auto" ? OPENROUTER_FREE_MODEL : rawModel;
     if (!isAllowedFreeOpenRouterModel(model)) {
       throw new ProviderGatewayError(
         `Model "${model}" is not permitted on the OpenRouter Free route.`,
@@ -53,6 +54,83 @@ export class OpenRouterAdapter {
       }
     }
     return { model, messages };
+  }
+
+  async fetchFreeModels({ timeoutMs = 15000 } = {}) {
+    const autoRouter = {
+      id: "openrouter:openrouter/free",
+      providerId: "openrouter",
+      modelId: OPENROUTER_FREE_MODEL,
+      displayName: "OpenRouter Free (Auto Free Router)",
+      isEnabled: true,
+      isDefault: true,
+      isFreeTier: true,
+      tier: "FREE",
+      tierLabel: "Free",
+      isAutoRouter: true,
+      supportsStreaming: false,
+      supportsVision: false,
+      supportsCodeTools: true,
+      supportsReasoning: true,
+      useResponsesApi: false,
+      contextWindow: 128000,
+      maxOutputTokens: 8192,
+      inputCostPer1M: 0.0,
+      outputCostPer1M: 0.0,
+      isVerifiedLive: true,
+    };
+
+    try {
+      const res = await fetchWithTimeoutAndRetry(
+        this.fetchImpl,
+        `${this.baseUrl}/models`,
+        { method: "GET", headers: { Accept: "application/json" } },
+        { timeoutMs, maxRetries: 1 },
+      );
+      if (!res.ok) return [autoRouter];
+      const parsed = await res.json();
+      const rows = Array.isArray(parsed?.data) ? parsed.data : [];
+      const freeModels = rows
+        .filter((row) => {
+          const id = String(row?.id || "").trim();
+          return id === OPENROUTER_FREE_MODEL || id.endsWith(":free");
+        })
+        .filter((row) => String(row?.id || "").trim() !== OPENROUTER_FREE_MODEL)
+        .map((row) => {
+          const id = String(row.id).trim();
+          const modalities = Array.isArray(row?.architecture?.input_modalities)
+            ? row.architecture.input_modalities
+            : [];
+          const supportedParams = Array.isArray(row?.supported_parameters) ? row.supported_parameters : [];
+          return {
+            id: `openrouter:${id}`,
+            providerId: "openrouter",
+            modelId: id,
+            displayName: String(row.name || id).trim(),
+            description: String(row.description || "").trim().slice(0, 240),
+            isEnabled: true,
+            isDefault: false,
+            isFreeTier: true,
+            tier: "FREE",
+            tierLabel: "Free",
+            isAutoRouter: false,
+            supportsStreaming: false,
+            supportsVision: modalities.includes("image"),
+            supportsCodeTools: true,
+            supportsReasoning:
+              supportedParams.includes("reasoning") || /thinking|reasoner|r1/i.test(id),
+            useResponsesApi: false,
+            contextWindow: Number(row.context_length || 32768),
+            maxOutputTokens: Number(row?.top_provider?.max_completion_tokens || 8192),
+            inputCostPer1M: 0.0,
+            outputCostPer1M: 0.0,
+            isVerifiedLive: true,
+          };
+        });
+      return [autoRouter, ...freeModels];
+    } catch {
+      return [autoRouter];
+    }
   }
 
   async *streamChat(request, { apiKey = "", timeoutMs = 60000, signal = undefined } = {}) {

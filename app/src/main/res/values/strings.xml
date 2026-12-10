@@ -310,4 +310,7 @@
     <string name="onboarding_slide3_desc">Test in Phone, Tablet, and Desktop frames with real-time JS console inspection.</string>
     <string name="onboarding_slide4_title">Export APK, iOS, PWA &amp; Deploy</string>
     <string name="onboarding_slide4_desc">Build signed APKs on-device, export iOS/PWA packs, or deploy live sites with QR codes.</string>
+    <string name="select_ai_model_title">اختر نموذج الذكاء الاصطناعي</string>
+    <string name="ai_provider_settings_title">إعدادات مزودي الذكاء الاصطناعي</string>
+    <string name="refresh_models_btn">تحديث قائمة النماذج</string>
 </resources>

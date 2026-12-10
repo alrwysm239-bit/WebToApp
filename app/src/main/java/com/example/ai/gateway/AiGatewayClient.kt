@@ -58,6 +58,16 @@ data class OpenRouterChatReply(
     val outputTokens: Int,
 )
 
+data class GeminiDiscoveryPayload(
+    val ok: Boolean,
+    val status: ProviderConnectionStatus,
+    val models: List<AiModelDescriptor>,
+    val isLegacyFixedProxy: Boolean = false,
+    val detectedProxyModel: String = "",
+    val latencyMs: Long = 0L,
+    val message: String = "",
+)
+
 class OpenRouterHttpException(
     val httpStatus: Int,
     val code: String,
@@ -141,6 +151,154 @@ class AiGatewayClient(
                 latencyMs = System.currentTimeMillis() - started,
             )
         }
+    }
+
+    suspend fun fetchOpenRouterFreeModels(
+        modelsEndpointUrl: String = "https://openrouter.ai/api/v1/models",
+    ): List<AiModelDescriptor> = withContext(Dispatchers.IO) {
+        val autoRouter = AiCatalogSeed.defaultModels().first { it.providerId == AiProviderId.OPENROUTER }
+        val req = Request.Builder()
+            .url(modelsEndpointUrl)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use listOf(autoRouter)
+                val raw = res.body?.string().orEmpty()
+                val arr = JSONObject(raw).optJSONArray("data") ?: return@use listOf(autoRouter)
+                val discovered = mutableListOf<AiModelDescriptor>()
+                val seen = hashSetOf(OPENROUTER_DEFAULT_MODEL)
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val id = m.optString("id").trim()
+                    if (id.isBlank() || !id.endsWith(":free", ignoreCase = true) || !seen.add(id)) continue
+                    val arch = m.optJSONObject("architecture")
+                    val modalities = arch?.optJSONArray("input_modalities")
+                    var supportsVision = false
+                    if (modalities != null) {
+                        for (k in 0 until modalities.length()) {
+                            if (modalities.optString(k).equals("image", ignoreCase = true)) {
+                                supportsVision = true
+                            }
+                        }
+                    }
+                    val paramsArr = m.optJSONArray("supported_parameters")
+                    var supportsReasoning = id.contains("thinking", ignoreCase = true) ||
+                        id.contains("reason", ignoreCase = true) ||
+                        id.contains("r1", ignoreCase = true)
+                    if (paramsArr != null) {
+                        for (k in 0 until paramsArr.length()) {
+                            if (paramsArr.optString(k).equals("reasoning", ignoreCase = true)) {
+                                supportsReasoning = true
+                            }
+                        }
+                    }
+                    val topProv = m.optJSONObject("top_provider")
+                    discovered.add(
+                        AiModelDescriptor(
+                            id = "openrouter:$id",
+                            providerId = AiProviderId.OPENROUTER,
+                            modelId = id,
+                            displayName = m.optString("name").trim().ifBlank { id },
+                            isEnabled = true,
+                            isDefault = false,
+                            isFreeTier = true,
+                            supportsStreaming = false,
+                            supportsVision = supportsVision,
+                            supportsCodeTools = true,
+                            supportsReasoning = supportsReasoning,
+                            contextWindow = m.optInt("context_length", 32_768).takeIf { it > 0 } ?: 32_768,
+                            maxOutputTokens = topProv?.optInt("max_completion_tokens", 8_192)?.takeIf { it > 0 } ?: 8_192,
+                            inputCostPer1M = 0.0,
+                            outputCostPer1M = 0.0,
+                            tier = AiModelTier.FREE,
+                            isAutoRouter = false,
+                            isVerifiedLive = true,
+                        ),
+                    )
+                }
+                listOf(autoRouter) + discovered
+            }
+        }.getOrElse { listOf(autoRouter) }
+    }
+
+    suspend fun checkAndDiscoverGemini(
+        proxyUrl: String = com.example.ai.GeminiConfig.resolveProxyUrl(),
+        probeLegacyFallback: Boolean = true,
+    ): GeminiDiscoveryPayload {
+        val res = com.example.ai.GeminiRest.fetchAvailableModels(
+            proxyUrlInput = proxyUrl,
+            probeLegacyFallback = probeLegacyFallback,
+        )
+        if (!res.ok || res.models.isEmpty()) {
+            return GeminiDiscoveryPayload(
+                ok = false,
+                status = ProviderConnectionStatus.ERROR,
+                models = emptyList(),
+                isLegacyFixedProxy = res.isLegacyFixedProxy,
+                detectedProxyModel = res.detectedProxyModel,
+                latencyMs = res.latencyMs,
+                message = AiFreeRouteGuard.sanitizeSecretText(res.message),
+            )
+        }
+        val autoDescriptor = AiModelDescriptor(
+            id = "gemini:$AUTO_MODEL_ID",
+            providerId = AiProviderId.GEMINI,
+            modelId = AUTO_MODEL_ID,
+            displayName = "Auto (Best Available Gemini)",
+            isEnabled = true,
+            isDefault = true,
+            isFreeTier = false,
+            supportsStreaming = true,
+            supportsVision = true,
+            supportsCodeTools = true,
+            supportsReasoning = true,
+            contextWindow = res.models.maxOfOrNull { it.inputTokenLimit } ?: 1_048_576,
+            maxOutputTokens = res.models.maxOfOrNull { it.outputTokenLimit } ?: 8_192,
+            tier = AiModelTier.GEMINI_API_PLAN,
+            isAutoRouter = true,
+            isVerifiedLive = true,
+            availabilityNote = if (res.isLegacyFixedProxy && res.detectedProxyModel.isNotBlank()) {
+                "Proxy v4 → ${res.detectedProxyModel}"
+            } else {
+                ""
+            },
+        )
+        val descriptors = res.models.map { gm ->
+            AiModelDescriptor(
+                id = "gemini:${gm.modelId}",
+                providerId = AiProviderId.GEMINI,
+                modelId = gm.modelId,
+                displayName = gm.displayName,
+                isEnabled = true,
+                isDefault = gm.isDefault,
+                isFreeTier = false,
+                supportsStreaming = true,
+                supportsVision = gm.supportsVision,
+                supportsCodeTools = true,
+                supportsReasoning = gm.supportsReasoning,
+                contextWindow = gm.inputTokenLimit,
+                maxOutputTokens = gm.outputTokenLimit,
+                tier = AiModelTier.GEMINI_API_PLAN,
+                isAutoRouter = false,
+                isVerifiedLive = gm.isVerifiedLive,
+                availabilityNote = if (res.isLegacyFixedProxy && res.detectedProxyModel.isNotBlank() && gm.modelId != res.detectedProxyModel) {
+                    "Proxy v4 routes via ${res.detectedProxyModel}"
+                } else {
+                    ""
+                },
+            )
+        }
+        return GeminiDiscoveryPayload(
+            ok = true,
+            status = ProviderConnectionStatus.CONNECTED,
+            models = listOf(autoDescriptor) + descriptors,
+            isLegacyFixedProxy = res.isLegacyFixedProxy,
+            detectedProxyModel = res.detectedProxyModel,
+            latencyMs = res.latencyMs,
+            message = AiFreeRouteGuard.sanitizeSecretText(res.message),
+        )
     }
 
     suspend fun sendOpenRouterChat(
@@ -684,6 +842,8 @@ class AiGatewayClient(
                         lastTestedAt = p.optLong("lastTestedAt").takeIf { it > 0L },
                         lastError = p.optString("lastError"),
                         priorityOrder = p.optInt("priorityOrder", i),
+                        isFreeRoute = p.optBoolean("isFreeRoute", false),
+                        discoveredCount = p.optInt("discoveredCount", 0),
                     ),
                 )
             }
@@ -693,14 +853,23 @@ class AiGatewayClient(
         val models = buildList {
             for (i in 0 until modelsArr.length()) {
                 val m = modelsArr.optJSONObject(i) ?: continue
+                val pid = AiProviderId.fromId(m.optString("providerId"))
+                val isFree = m.optBoolean("isFreeTier", pid == AiProviderId.OPENROUTER)
+                val tierRaw = m.optString("tier")
+                val tier = when {
+                    tierRaw.equals("FREE", ignoreCase = true) || isFree -> AiModelTier.FREE
+                    tierRaw.equals("GEMINI_API_PLAN", ignoreCase = true) || pid == AiProviderId.GEMINI -> AiModelTier.GEMINI_API_PLAN
+                    else -> AiModelTier.PAID
+                }
                 add(
                     AiModelDescriptor(
                         id = m.optString("id"),
-                        providerId = AiProviderId.fromId(m.optString("providerId")),
+                        providerId = pid,
                         modelId = m.optString("modelId"),
                         displayName = m.optString("displayName"),
                         isEnabled = m.optBoolean("isEnabled", true),
                         isDefault = m.optBoolean("isDefault", false),
+                        isFreeTier = isFree,
                         supportsStreaming = m.optBoolean("supportsStreaming", true),
                         supportsVision = m.optBoolean("supportsVision", false),
                         supportsCodeTools = m.optBoolean("supportsCodeTools", true),
@@ -710,6 +879,9 @@ class AiGatewayClient(
                         maxOutputTokens = m.optInt("maxOutputTokens", 8_192),
                         inputCostPer1M = m.optDouble("inputCostPer1M", 0.0),
                         outputCostPer1M = m.optDouble("outputCostPer1M", 0.0),
+                        tier = tier,
+                        isAutoRouter = m.optBoolean("isAutoRouter", false),
+                        isVerifiedLive = m.optBoolean("isVerifiedLive", true),
                     ),
                 )
             }

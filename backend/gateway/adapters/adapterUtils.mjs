@@ -7,6 +7,8 @@ export function sanitizeSecretError(text = "", secrets = []) {
   }
   return out
     .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [REDACTED]")
+    .replace(/x-goog-api-key[:=]\s*[A-Za-z0-9._\-]+/gi, "x-goog-api-key: [REDACTED]")
+    .replace(/AIza[A-Za-z0-9_\-]{12,}/g, "AIza[REDACTED]")
     .replace(/sk-[A-Za-z0-9_\-]{8,}/g, "sk-[REDACTED]")
     .replace(/xai-[A-Za-z0-9_\-]{8,}/g, "xai-[REDACTED]");
 }

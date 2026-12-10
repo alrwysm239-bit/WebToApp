@@ -37,8 +37,8 @@ import org.json.JSONObject
  * and without storing any API key on the client device.
  */
 object GeminiConfig {
-    const val DEFAULT_PROXY_URL = "https://late-feather-3c04webforge-ai.alrwysm239.workers.dev"
-    const val DEFAULT_MODEL = "gemini-3.7-flash"
+    const val DEFAULT_PROXY_URL = "https://webforge-ai.alrwysm239.workers.dev"
+    const val DEFAULT_MODEL = "gemini-3.5-flash"
     const val MODEL = DEFAULT_MODEL
 
     private const val PREFS_NAME = "webforge_gemini_prefs"
@@ -803,4 +803,338 @@ object GeminiRest {
         }
         deferred.awaitAll().filterNotNull()
     }
+
+    private val NON_CHAT_MODEL_REGEX = Regex(
+        """(embedding|aqa|imagen|veo|lyria|native-audio|tts|robotics|computer-use|image-generation|-image$)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    internal fun parseDiscoveredModelsJson(rawJson: String): List<DiscoveredGeminiModel> {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val arr = obj.optJSONArray("models") ?: return emptyList()
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<DiscoveredGeminiModel>()
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val methodsArr = m.optJSONArray("supportedGenerationMethods")
+            val methods = buildList {
+                if (methodsArr != null) {
+                    for (j in 0 until methodsArr.length()) {
+                        val v = methodsArr.optString(j).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            }
+            if (methods.isNotEmpty() && methods.none { it == "generateContent" }) continue
+            val modelId = m.optString("name").ifBlank { m.optString("modelId") }
+                .trim()
+                .removePrefix("models/")
+            if (modelId.isBlank() || NON_CHAT_MODEL_REGEX.containsMatchIn(modelId)) continue
+            if (!modelId.startsWith("gemini", ignoreCase = true) && !modelId.startsWith("gemma", ignoreCase = true)) {
+                continue
+            }
+            if (!seen.add(modelId)) continue
+
+            val displayName = m.optString("displayName").trim().ifBlank { modelId }
+            val inputLimit = m.optInt("inputTokenLimit", 1_048_576).takeIf { it > 0 } ?: 1_048_576
+            val outputLimit = m.optInt("outputTokenLimit", 8_192).takeIf { it > 0 } ?: 8_192
+            val isPro = modelId.contains("pro", ignoreCase = true) || modelId.contains("ultra", ignoreCase = true)
+            val isReasoning = modelId.contains("2.5", ignoreCase = true) ||
+                modelId.contains("3.", ignoreCase = true) ||
+                modelId.contains("thinking", ignoreCase = true) ||
+                isPro
+            result.add(
+                DiscoveredGeminiModel(
+                    modelId = modelId,
+                    displayName = displayName,
+                    description = m.optString("description").trim(),
+                    inputTokenLimit = inputLimit,
+                    outputTokenLimit = outputLimit,
+                    supportsVision = !modelId.startsWith("gemma-", ignoreCase = true),
+                    supportsReasoning = isReasoning,
+                    isDefault = modelId == "gemini-2.5-flash" || modelId == "gemini-flash-latest",
+                    isVerifiedLive = true,
+                ),
+            )
+        }
+        return result
+    }
+
+    suspend fun fetchAvailableModels(
+        proxyUrlInput: String = GeminiConfig.resolveProxyUrl(),
+        probeLegacyFallback: Boolean = true,
+    ): GeminiModelsDiscoveryResult = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
+        if (!GeminiConfig.isAiEnabled()) {
+            return@withContext GeminiModelsDiscoveryResult(
+                ok = false,
+                latencyMs = 0L,
+                message = "خدمة Gemini متوقفة من الإعدادات.",
+            )
+        }
+        val validated = GeminiConfig.validateProxyUrl(proxyUrlInput)
+        val cleanBase = validated.getOrElse { err ->
+            return@withContext GeminiModelsDiscoveryResult(
+                ok = false,
+                latencyMs = 0L,
+                message = err.localizedMessage ?: "رابط الخادم الوسيط غير صالح.",
+            )
+        }.ifBlank { GeminiConfig.DEFAULT_PROXY_URL }.removeSuffix("/v1beta").trimEnd('/')
+
+        val modelsUrl = "$cleanBase/v1beta/models?pageSize=200"
+        return@withContext try {
+            val req = Request.Builder()
+                .url(modelsUrl)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            val resp = testClient.newCall(req).execute()
+            val raw = resp.use { it.body?.string().orEmpty() }
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+
+            if (resp.isSuccessful) {
+                val parsed = parseDiscoveredModelsJson(raw)
+                if (parsed.isNotEmpty()) {
+                    return@withContext GeminiModelsDiscoveryResult(
+                        ok = true,
+                        isLegacyFixedProxy = false,
+                        models = parsed,
+                        latencyMs = elapsed,
+                        message = "تم اكتشاف ${parsed.size} نموذج من Gemini (${elapsed}ms)",
+                    )
+                }
+
+                // Fallback 1: check upgraded /api/models?provider=gemini on Worker if available
+                val apiModelsUrl = "$cleanBase/api/models?provider=gemini&refresh=1"
+                val apiReq = Request.Builder().url(apiModelsUrl).header("Accept", "application/json").get().build()
+                val apiRaw = runCatching {
+                    testClient.newCall(apiReq).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+                }.getOrDefault("")
+                val apiParsed = parseDiscoveredModelsJson(apiRaw)
+                if (apiParsed.isNotEmpty()) {
+                    return@withContext GeminiModelsDiscoveryResult(
+                        ok = true,
+                        isLegacyFixedProxy = false,
+                        models = apiParsed,
+                        latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
+                        message = "تم اكتشاف ${apiParsed.size} نموذج عبر بوابة Gemini",
+                    )
+                }
+
+                // Fallback 2: Legacy Worker plain-text banner ("WebForge AI proxy OK v4")
+                if (raw.contains("WebForge AI proxy", ignoreCase = true) || apiRaw.contains("WebForge AI proxy", ignoreCase = true)) {
+                    val probeResult = if (probeLegacyFallback) {
+                        testConnection(cleanBase, modelOverride = "gemini-2.5-flash")
+                    } else {
+                        null
+                    }
+                    val detected = probeResult?.model?.trim()?.removePrefix("models/")?.takeIf {
+                        it.isNotBlank() && !it.equals("gemini-2.5-flash", ignoreCase = true)
+                    } ?: probeResult?.model?.trim().orEmpty()
+
+                    val knownIds = linkedSetOf(
+                        detected.ifBlank { "gemini-2.5-flash" },
+                        "gemini-2.5-flash",
+                        "gemini-2.5-pro",
+                        "gemini-2.5-flash-lite",
+                        "gemini-2.0-flash",
+                        "gemini-flash-latest",
+                        "gemini-pro-latest",
+                    )
+                    val fallbackModels = knownIds.filter { it.isNotBlank() }.mapIndexed { idx, id ->
+                        DiscoveredGeminiModel(
+                            modelId = id,
+                            displayName = id.replace("-", " ").replaceFirstChar { c -> c.uppercase() },
+                            description = if (id == detected) {
+                                "Detected active modelVersion from Worker proxy"
+                            } else {
+                                "Requires upgraded Worker /v1beta/models passthrough for independent routing"
+                            },
+                            inputTokenLimit = 1_048_576,
+                            outputTokenLimit = 8_192,
+                            supportsVision = true,
+                            supportsReasoning = id.contains("2.5") || id.contains("3.") || id.contains("pro"),
+                            isDefault = idx == 0,
+                            isVerifiedLive = id == detected || probeResult?.success == true,
+                        )
+                    }
+                    return@withContext GeminiModelsDiscoveryResult(
+                        ok = probeResult?.success ?: true,
+                        isLegacyFixedProxy = true,
+                        detectedProxyModel = detected,
+                        models = fallbackModels,
+                        latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
+                        message = if (detected.isNotBlank()) {
+                            "الوسيط الحالي (v4) متصل ويرد بنموذج $detected — حدّث Worker لتفعيل models.list الكاملة."
+                        } else {
+                            "الوسيط الحالي متصل (v4)."
+                        },
+                    )
+                }
+            }
+
+            GeminiModelsDiscoveryResult(
+                ok = false,
+                latencyMs = elapsed,
+                message = arabicErrorMessage(resp.code, raw),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            GeminiModelsDiscoveryResult(
+                ok = false,
+                latencyMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L),
+                message = e.localizedMessage ?: "تعذر جلب قائمة نماذج Gemini.",
+            )
+        }
+    }
+
+    fun streamConversationWithMeta(
+        turns: List<GeminiChatTurn>,
+        systemInstruction: String? = null,
+        maxOutputTokens: Int? = null,
+        proxyOverride: String? = null,
+        modelOverride: String? = null,
+        temperature: Float? = null,
+    ): Flow<GeminiStreamEvent> = flow {
+        val activeModel = modelOverride?.trim()?.removePrefix("models/")?.ifBlank { null }
+            ?: GeminiConfig.resolveModel()
+        val url = resolveTargetUrl(activeModel, stream = true, proxyOverride = proxyOverride)
+        val bodyJson = buildConversationBody(
+            turns = turns,
+            systemInstruction = systemInstruction,
+            responseSchema = null,
+            maxOutputTokens = maxOutputTokens,
+            temperature = temperature,
+        )
+
+        var lastError: Throwable? = null
+        val totalAttempts = 1 + MAX_RETRYABLE_RETRIES
+        for (attempt in 0 until totalAttempts) {
+            var emittedAny = false
+            var emittedModelVersion = false
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .post(bodyJson.toRequestBody(JSON_TYPE))
+                    .build()
+                val call = streamClient.newCall(request)
+                val jobHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+                try {
+                    val resp = withTimeout(STREAM_IDLE_TIMEOUT_MS) { call.awaitResponse() }
+                    resp.use {
+                        if (!it.isSuccessful) {
+                            val raw = it.body?.string().orEmpty()
+                            val msg = arabicErrorMessage(it.code, raw)
+                            if (isRetryableHttpCode(it.code)) throw RetryableProxyException(msg)
+                            throw IllegalStateException(msg)
+                        }
+                        val source = it.body?.source()
+                            ?: throw RetryableProxyException("استجابة فارغة من خادم الذكاء الاصطناعي.")
+                        while (true) {
+                            val line = withTimeout(STREAM_IDLE_TIMEOUT_MS) {
+                                withContext(Dispatchers.IO) { source.readUtf8Line() }
+                            } ?: break
+
+                            if (!line.startsWith("data:")) continue
+                            val data = line.substring(5).trim()
+                            if (data.isEmpty() || data == "[DONE]") continue
+
+                            val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                            if (obj.has("error")) {
+                                val errObj = obj.optJSONObject("error")
+                                val errCode = errObj?.optInt("code", 503) ?: 503
+                                val errMsg = arabicErrorMessage(errCode, data)
+                                if (!emittedAny && isRetryableHttpCode(errCode)) throw RetryableProxyException(errMsg)
+                                throw IllegalStateException(errMsg)
+                            }
+                            if (!emittedModelVersion) {
+                                val mv = obj.optString("modelVersion").trim().removePrefix("models/")
+                                if (mv.isNotEmpty()) {
+                                    emittedModelVersion = true
+                                    emit(GeminiStreamEvent.ModelVersion(mv))
+                                }
+                            }
+                            val cands = obj.optJSONArray("candidates")
+                            val parts = cands?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                            if (parts != null) {
+                                for (i in 0 until parts.length()) {
+                                    val part = parts.optJSONObject(i) ?: continue
+                                    val txt = part.optString("text", "")
+                                    if (txt.isNotEmpty()) {
+                                        emittedAny = true
+                                        if (part.optBoolean("thought", false)) {
+                                            emit(GeminiStreamEvent.Reasoning(txt))
+                                        } else {
+                                            emit(GeminiStreamEvent.Text(txt))
+                                        }
+                                    }
+                                }
+                            }
+                            val usage = obj.optJSONObject("usageMetadata")
+                            if (usage != null) {
+                                emit(
+                                    GeminiStreamEvent.Usage(
+                                        promptTokens = usage.optInt("promptTokenCount", 0),
+                                        outputTokens = usage.optInt("candidatesTokenCount", 0),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    if (!emittedAny) {
+                        throw RetryableProxyException("لم يصل محتوى من خادم الذكاء الاصطناعي. يرجى إعادة المحاولة.")
+                    }
+                    return@flow
+                } finally {
+                    jobHandle?.dispose()
+                }
+            } catch (e: TimeoutCancellationException) {
+                val err = IllegalStateException("انتهت مهلة الانتظار من الخادم. يرجى إعادة المحاولة.", e)
+                if (emittedAny) throw err
+                lastError = err
+                if (attempt < MAX_RETRYABLE_RETRIES) delay(800L * (attempt + 1))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RetryableProxyException) {
+                if (emittedAny) throw e
+                lastError = e
+                if (attempt < MAX_RETRYABLE_RETRIES) delay(800L * (attempt + 1))
+            } catch (e: IOException) {
+                if (emittedAny) throw IllegalStateException("انقطع الاتصال أثناء البث. يرجى إعادة المحاولة.", e)
+                lastError = IllegalStateException("تعذر الاتصال بخادم Gemini. تحقق من الإنترنت ثم أعد المحاولة.", e)
+                if (attempt < MAX_RETRYABLE_RETRIES) delay(800L * (attempt + 1))
+            }
+        }
+        throw IllegalStateException(lastError?.message ?: "فشل الاتصال بخادم Gemini.", lastError)
+    }.flowOn(Dispatchers.IO)
 }
+
+data class DiscoveredGeminiModel(
+    val modelId: String,
+    val displayName: String,
+    val description: String = "",
+    val inputTokenLimit: Int = 1_048_576,
+    val outputTokenLimit: Int = 8_192,
+    val supportsVision: Boolean = true,
+    val supportsReasoning: Boolean = false,
+    val isDefault: Boolean = false,
+    val isVerifiedLive: Boolean = true,
+)
+
+data class GeminiModelsDiscoveryResult(
+    val ok: Boolean,
+    val isLegacyFixedProxy: Boolean = false,
+    val detectedProxyModel: String = "",
+    val models: List<DiscoveredGeminiModel> = emptyList(),
+    val latencyMs: Long = 0L,
+    val message: String = "",
+)
+
+sealed interface GeminiStreamEvent {
+    data class ModelVersion(val modelVersion: String) : GeminiStreamEvent
+    data class Reasoning(val text: String) : GeminiStreamEvent
+    data class Text(val delta: String) : GeminiStreamEvent
+    data class Usage(val promptTokens: Int, val outputTokens: Int) : GeminiStreamEvent
+}
+

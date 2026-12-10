@@ -3,6 +3,13 @@ import { ClaudeAdapter } from "./adapters/ClaudeAdapter.mjs";
 import { DeepSeekAdapter } from "./adapters/DeepSeekAdapter.mjs";
 import { GrokAdapter } from "./adapters/GrokAdapter.mjs";
 import {
+  DEFAULT_GEMINI_BASE_URL,
+  DEFAULT_GEMINI_MODEL,
+  GeminiAdapter,
+  normalizeGeminiModelId,
+  pickAutoGeminiModel,
+} from "./adapters/GeminiAdapter.mjs";
+import {
   DEFAULT_OPENROUTER_WORKER_URL,
   OPENROUTER_FREE_MODEL,
   OpenRouterAdapter,
@@ -50,11 +57,11 @@ export function createDefaultCatalog() {
         displayName: "Google Gemini",
         vendorName: "Google",
         baseUrl: "https://generativelanguage.googleapis.com",
-        isEnabled: false,
+        isEnabled: true,
         useResponsesApi: false,
-        connectionStatus: "NOT_CONFIGURED",
+        connectionStatus: "CONNECTED",
         isFreeRoute: false,
-        lastTestedAt: null,
+        lastTestedAt: now,
         lastError: "",
         priorityOrder: 2,
         updatedAt: now,
@@ -187,6 +194,132 @@ export function createDefaultCatalog() {
         supportsReasoning: true,
         useResponsesApi: false,
         contextWindow: 128000,
+        maxOutputTokens: 8192,
+        inputCostPer1M: 0.0,
+        outputCostPer1M: 0.0,
+      },
+      {
+        id: "gemini:gemini-3.8-flash",
+        providerId: "gemini",
+        modelId: "gemini-3.8-flash",
+        displayName: "Gemini 3.8 Flash",
+        isEnabled: true,
+        isDefault: false,
+        isFreeTier: false,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsCodeTools: true,
+        supportsReasoning: true,
+        useResponsesApi: false,
+        contextWindow: 2097152,
+        maxOutputTokens: 8192,
+        inputCostPer1M: 0.0,
+        outputCostPer1M: 0.0,
+      },
+      {
+        id: "gemini:gemini-3.5-flash",
+        providerId: "gemini",
+        modelId: "gemini-3.5-flash",
+        displayName: "Gemini 3.5 Flash",
+        isEnabled: true,
+        isDefault: true,
+        isFreeTier: false,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsCodeTools: true,
+        supportsReasoning: true,
+        useResponsesApi: false,
+        contextWindow: 1048576,
+        maxOutputTokens: 8192,
+        inputCostPer1M: 0.0,
+        outputCostPer1M: 0.0,
+      },
+      {
+        id: "gemini:gemini-3.5-flash-lite",
+        providerId: "gemini",
+        modelId: "gemini-3.5-flash-lite",
+        displayName: "Gemini 3.5 Flash-Lite",
+        isEnabled: true,
+        isDefault: false,
+        isFreeTier: false,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsCodeTools: true,
+        supportsReasoning: false,
+        useResponsesApi: false,
+        contextWindow: 1048576,
+        maxOutputTokens: 8192,
+        inputCostPer1M: 0.0,
+        outputCostPer1M: 0.0,
+      },
+      {
+        id: "gemini:gemini-3.1-flash-lite",
+        providerId: "gemini",
+        modelId: "gemini-3.1-flash-lite",
+        displayName: "Gemini 3.1 Flash-Lite",
+        isEnabled: true,
+        isDefault: false,
+        isFreeTier: false,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsCodeTools: true,
+        supportsReasoning: false,
+        useResponsesApi: false,
+        contextWindow: 1048576,
+        maxOutputTokens: 8192,
+        inputCostPer1M: 0.0,
+        outputCostPer1M: 0.0,
+      },
+      {
+        id: "gemini:gemini-3.1-pro-preview",
+        providerId: "gemini",
+        modelId: "gemini-3.1-pro-preview",
+        displayName: "Gemini 3.1 Pro Preview",
+        isEnabled: true,
+        isDefault: false,
+        isFreeTier: false,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsCodeTools: true,
+        supportsReasoning: true,
+        useResponsesApi: false,
+        contextWindow: 2097152,
+        maxOutputTokens: 8192,
+        inputCostPer1M: 0.0,
+        outputCostPer1M: 0.0,
+      },
+      {
+        id: "gemini:gemini-2.5-flash",
+        providerId: "gemini",
+        modelId: "gemini-2.5-flash",
+        displayName: "Gemini 2.5 Flash",
+        isEnabled: true,
+        isDefault: false,
+        isFreeTier: false,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsCodeTools: true,
+        supportsReasoning: true,
+        useResponsesApi: false,
+        contextWindow: 1048576,
+        maxOutputTokens: 8192,
+        inputCostPer1M: 0.0,
+        outputCostPer1M: 0.0,
+      },
+      {
+        id: "gemini:gemini-2.5-pro",
+        providerId: "gemini",
+        modelId: "gemini-2.5-pro",
+        displayName: "Gemini 2.5 Pro",
+        isEnabled: true,
+        isDefault: false,
+        isFreeTier: false,
+        supportsStreaming: true,
+        supportsVision: true,
+        supportsCodeTools: true,
+        supportsReasoning: true,
+        useResponsesApi: false,
+        contextWindow: 2097152,
         maxOutputTokens: 8192,
         inputCostPer1M: 0.0,
         outputCostPer1M: 0.0,
@@ -373,8 +506,11 @@ export class AIProviderGateway {
     this.timeoutMs = Number(options.timeoutMs || this.env.AI_REQUEST_TIMEOUT_MS || 60000);
     this.openRouterWorkerUrl = String(options.openRouterWorkerUrl || this.env.OPENROUTER_WORKER_URL || DEFAULT_OPENROUTER_WORKER_URL).trim();
 
+    this.geminiBaseUrl = String(options.geminiBaseUrl || this.env.GEMINI_BASE_URL || DEFAULT_GEMINI_BASE_URL).trim();
+
     this.adapters = options.adapters || {
       openrouter: new OpenRouterAdapter({ workerUrl: this.openRouterWorkerUrl, fetchImpl: this.fetchImpl }),
+      gemini: new GeminiAdapter({ baseUrl: this.geminiBaseUrl, fetchImpl: this.fetchImpl }),
       chatgpt: new OpenAIAdapter({ baseUrl: this.env.OPENAI_BASE_URL || "https://api.openai.com", fetchImpl: this.fetchImpl }),
       claude: new ClaudeAdapter({ baseUrl: this.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com", fetchImpl: this.fetchImpl }),
       deepseek: new DeepSeekAdapter({ baseUrl: this.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com", fetchImpl: this.fetchImpl }),
@@ -412,10 +548,11 @@ export class AIProviderGateway {
     };
     this.syncProviderKeyStates();
 
-    // Runtime rate limit & usage tracking stores (scoped strictly by verified uid)
+    // Runtime rate limit, model discovery cache & usage tracking stores (scoped strictly by verified uid)
     this.rateWindows = new Map();
     this.lastRequestTimestamps = new Map();
     this.usageLogs = [];
+    this.lastDiscoveryAt = { openrouter: 0, gemini: 0 };
   }
 
   syncProviderKeyStates() {
@@ -428,7 +565,9 @@ export class AIProviderGateway {
         }
         continue;
       }
-      const hasKey = Boolean(this.apiKeys[id]);
+      const isGeminiCustomProxy =
+        id === "gemini" && this.geminiBaseUrl && !this.geminiBaseUrl.includes("generativelanguage.googleapis.com");
+      const hasKey = Boolean(this.apiKeys[id]) || isGeminiCustomProxy;
       if (!hasKey) {
         p.connectionStatus = "NOT_CONFIGURED";
         p.isEnabled = false;
@@ -610,19 +749,24 @@ export class AIProviderGateway {
   publicCatalogView() {
     this.syncProviderKeyStates();
     const providers = Array.from(this.providers.values())
-      .filter((p) => p.isEnabled && (p.id === "openrouter" || Boolean(this.apiKeys[p.id])))
+      .filter((p) => p.isEnabled && (p.id === "openrouter" || Boolean(this.apiKeys[p.id]) || (p.id === "gemini" && !this.geminiBaseUrl.includes("generativelanguage.googleapis.com"))))
       .sort((a, b) => a.priorityOrder - b.priorityOrder)
-      .map((p) => ({
-        id: p.id,
-        displayName: p.displayName,
-        vendorName: p.vendorName,
-        isEnabled: p.isEnabled,
-        isFreeRoute: Boolean(p.isFreeRoute),
-        useResponsesApi: p.useResponsesApi,
-        hasApiKey: p.id === "openrouter" ? true : Boolean(this.apiKeys[p.id]),
-        connectionStatus: p.connectionStatus,
-        lastTestedAt: p.lastTestedAt,
-      }));
+      .map((p) => {
+        const providerModels = this.models.filter((m) => m.providerId === p.id && m.isEnabled);
+        return {
+          id: p.id,
+          displayName: p.displayName,
+          vendorName: p.vendorName,
+          isEnabled: p.isEnabled,
+          isFreeRoute: Boolean(p.isFreeRoute),
+          useResponsesApi: p.useResponsesApi,
+          hasApiKey: p.id === "openrouter" ? true : Boolean(this.apiKeys[p.id]),
+          connectionStatus: p.connectionStatus,
+          lastTestedAt: p.lastTestedAt,
+          lastError: p.lastError || "",
+          discoveredCount: providerModels.length,
+        };
+      });
     const activeIds = new Set(providers.map((p) => p.id));
     const models = this.models
       .filter((m) => m.isEnabled && activeIds.has(m.providerId))
@@ -642,6 +786,62 @@ export class AIProviderGateway {
         quotaWarningPercent: this.settings.quotaWarningPercent,
       },
     };
+  }
+
+  async refreshDiscoveredModels({ providerId = "all", force = false } = {}) {
+    this.syncProviderKeyStates();
+    const target = String(providerId || "all").trim().toLowerCase();
+    const now = Date.now();
+    const ttlMs = 60_000;
+
+    if (
+      (target === "all" || target === "gemini") &&
+      this.providers.get("gemini")?.isEnabled &&
+      this.adapters.gemini &&
+      (force || now - (this.lastDiscoveryAt.gemini || 0) > ttlMs || !this.models.some((m) => m.providerId === "gemini"))
+    ) {
+      const geminiProvider = this.providers.get("gemini");
+      try {
+        const discovered = await this.adapters.gemini.listModels({
+          apiKey: this.apiKeys.gemini,
+          timeoutMs: 12000,
+        });
+        if (Array.isArray(discovered) && discovered.length > 0) {
+          this.models = this.models.filter((m) => m.providerId !== "gemini").concat(discovered);
+        }
+        geminiProvider.connectionStatus = "CONNECTED";
+        geminiProvider.lastTestedAt = Date.now();
+        geminiProvider.lastError = "";
+        this.lastDiscoveryAt.gemini = Date.now();
+      } catch (err) {
+        geminiProvider.connectionStatus = err?.code === "PROVIDER_KEY_MISSING" ? "NOT_CONFIGURED" : "ERROR";
+        geminiProvider.lastTestedAt = Date.now();
+        geminiProvider.lastError = sanitizeSecretError(err?.message || "Gemini discovery failed.", this.allKnownSecrets());
+      }
+    }
+
+    if (
+      (target === "all" || target === "openrouter") &&
+      this.providers.get("openrouter")?.isEnabled &&
+      this.adapters.openrouter &&
+      (force || now - (this.lastDiscoveryAt.openrouter || 0) > ttlMs)
+    ) {
+      const orProvider = this.providers.get("openrouter");
+      try {
+        const freeModels = await this.adapters.openrouter.fetchFreeModels({ timeoutMs: 12000 });
+        if (Array.isArray(freeModels) && freeModels.length > 0) {
+          this.models = this.models.filter((m) => m.providerId !== "openrouter").concat(freeModels);
+        }
+        if (orProvider.connectionStatus === "UNTESTED") {
+          orProvider.connectionStatus = "CONNECTED";
+          orProvider.lastTestedAt = Date.now();
+        }
+        this.lastDiscoveryAt.openrouter = Date.now();
+      } catch {
+        // Keep existing OpenRouter Free auto-router entry intact
+      }
+    }
+    return this.publicCatalogView();
   }
 
   adminConfigView() {
@@ -705,7 +905,7 @@ export class AIProviderGateway {
     if (!body || typeof body !== "object") {
       throw new ProviderGatewayError("Invalid JSON request body.", { status: 400, code: "INVALID_JSON" });
     }
-    const providerId = String(body.providerId || "").trim().toLowerCase();
+    const providerId = String(body.providerId || body.provider || "").trim().toLowerCase();
     const provider = this.providers.get(providerId);
     if (!provider) {
       throw new ProviderGatewayError(`Unknown AI provider: ${providerId}`, { status: 400, code: "UNKNOWN_PROVIDER" });
@@ -720,7 +920,23 @@ export class AIProviderGateway {
         providerId,
       });
     }
-    const modelId = String(body.modelId || "").trim();
+    const mode = body.mode === "AI_PROGRAMMER" ? "AI_PROGRAMMER" : "GENERAL_CHAT";
+    let modelId = String(body.modelId || body.model || "").trim();
+    if (providerId === "gemini") {
+      modelId = normalizeGeminiModelId(modelId);
+    }
+    if (!modelId || modelId.toLowerCase() === "auto") {
+      if (providerId === "gemini") {
+        modelId = pickAutoGeminiModel(this.models, mode);
+      } else if (providerId === "openrouter") {
+        modelId = OPENROUTER_FREE_MODEL;
+      } else {
+        const defaultCandidate =
+          this.models.find((m) => m.providerId === providerId && m.isEnabled && m.isDefault) ||
+          this.models.find((m) => m.providerId === providerId && m.isEnabled);
+        modelId = defaultCandidate?.modelId || "";
+      }
+    }
     if (providerId === "openrouter" && !this.apiKeys.openrouter && !isAllowedFreeOpenRouterModel(modelId)) {
       throw new ProviderGatewayError(`Paid model "${modelId}" cannot be routed over OpenRouter Free.`, {
         status: 403,
@@ -728,7 +944,50 @@ export class AIProviderGateway {
         providerId,
       });
     }
-    const modelDef = this.models.find((m) => m.providerId === providerId && m.modelId === modelId);
+    let modelDef = this.models.find((m) => m.providerId === providerId && m.modelId === modelId);
+    if (!modelDef) {
+      if (providerId === "gemini" && modelId) {
+        modelDef = {
+          id: `gemini:${modelId}`,
+          providerId: "gemini",
+          modelId,
+          displayName: modelId,
+          isEnabled: true,
+          isDefault: modelId === DEFAULT_GEMINI_MODEL,
+          isFreeTier: false,
+          tier: "GEMINI_API_PLAN",
+          supportsStreaming: true,
+          supportsVision: !/^gemma-/i.test(modelId),
+          supportsCodeTools: true,
+          supportsReasoning: /(2\.5|3\.|thinking|pro)/i.test(modelId),
+          useResponsesApi: false,
+          contextWindow: 1048576,
+          maxOutputTokens: 8192,
+          inputCostPer1M: 0,
+          outputCostPer1M: 0,
+        };
+      } else if (providerId === "openrouter" && isAllowedFreeOpenRouterModel(modelId)) {
+        modelDef = {
+          id: `openrouter:${modelId}`,
+          providerId: "openrouter",
+          modelId,
+          displayName: modelId,
+          isEnabled: true,
+          isDefault: modelId === OPENROUTER_FREE_MODEL,
+          isFreeTier: true,
+          tier: "FREE",
+          supportsStreaming: false,
+          supportsVision: false,
+          supportsCodeTools: true,
+          supportsReasoning: true,
+          useResponsesApi: false,
+          contextWindow: 128000,
+          maxOutputTokens: 8192,
+          inputCostPer1M: 0,
+          outputCostPer1M: 0,
+        };
+      }
+    }
     if (!modelDef || !modelDef.isEnabled) {
       throw new ProviderGatewayError(`Model "${modelId}" is not available under ${provider.displayName}.`, {
         status: 400,
@@ -737,7 +996,6 @@ export class AIProviderGateway {
       });
     }
 
-    const mode = body.mode === "AI_PROGRAMMER" ? "AI_PROGRAMMER" : "GENERAL_CHAT";
     const messages = Array.isArray(body.messages) ? body.messages : [];
     if (messages.length === 0) {
       throw new ProviderGatewayError("At least one message is required.", { status: 400, code: "EMPTY_MESSAGES" });
@@ -783,12 +1041,78 @@ export class AIProviderGateway {
       return new Response(null, { status: 204, headers: this.corsHeaders() });
     }
 
-    if (method === "GET" && path === "/api/ai/health") {
-      return this.json({ ok: true, service: "WebForge AI Gateway", ts: Date.now() });
+    if (method === "GET" && (path === "/api/ai/health" || path === "/api/health")) {
+      this.syncProviderKeyStates();
+      return this.json({
+        ok: true,
+        status: "online",
+        service: "WebForge AI Gateway",
+        providers: this.publicCatalogView().providers,
+        ts: Date.now(),
+      });
     }
 
     if (method === "GET" && path === "/api/ai/catalog") {
       return this.json(this.publicCatalogView());
+    }
+
+    if (method === "GET" && path === "/api/models") {
+      const providerFilter = String(url.searchParams.get("provider") || "all").trim().toLowerCase();
+      const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+      const catalog = await this.refreshDiscoveredModels({ providerId: providerFilter, force: refresh });
+      const filteredModels =
+        providerFilter && providerFilter !== "all"
+          ? catalog.models.filter((m) => m.providerId === providerFilter)
+          : catalog.models;
+      return this.json({
+        ok: true,
+        provider: providerFilter,
+        providers: catalog.providers,
+        models: filteredModels,
+        lastRefreshedAt: Date.now(),
+      });
+    }
+
+    if (method === "GET" && path === "/api/providers/status") {
+      this.syncProviderKeyStates();
+      const statuses = Array.from(this.providers.values())
+        .sort((a, b) => a.priorityOrder - b.priorityOrder)
+        .map((p) => ({
+          id: p.id,
+          displayName: p.displayName,
+          vendorName: p.vendorName,
+          isEnabled: p.isEnabled,
+          isFreeRoute: Boolean(p.isFreeRoute),
+          hasServerKey: p.id === "openrouter" ? true : Boolean(this.apiKeys[p.id]),
+          connectionStatus: p.connectionStatus,
+          lastTestedAt: p.lastTestedAt,
+          lastError: p.lastError || "",
+          discoveredCount: this.models.filter((m) => m.providerId === p.id && m.isEnabled).length,
+        }));
+      return this.json({ ok: true, providers: statuses, ts: Date.now() });
+    }
+
+    if (method === "POST" && path === "/api/chat") {
+      let chatUser = null;
+      const authHeader = request.headers.get("authorization") || request.headers.get("Authorization") || "";
+      if (authHeader.startsWith("Bearer ")) {
+        try {
+          chatUser = await this.authenticate(request);
+        } catch (err) {
+          return this.errorResponse(err);
+        }
+      } else if (this.env.REQUIRE_AUTH_FOR_API_CHAT === "true") {
+        return this.errorResponse(
+          new ProviderGatewayError("Authentication required.", { status: 401, code: "AUTH_REQUIRED" }),
+        );
+      } else {
+        const clientIp =
+          request.headers.get("cf-connecting-ip") ||
+          request.headers.get("x-forwarded-for") ||
+          "public_worker_client";
+        chatUser = { uid: `public:${String(clientIp).split(",")[0].trim()}`, email: "", emailVerified: false };
+      }
+      return this.handlePublicChat(request, chatUser);
     }
 
     // All operational endpoints below strictly verify Firebase Auth ID tokens
@@ -832,6 +1156,144 @@ export class AIProviderGateway {
     }
 
     return this.errorResponse(new ProviderGatewayError("Route not found.", { status: 404, code: "NOT_FOUND" }));
+  }
+
+  async handlePublicChat(request, user) {
+    const startedAt = Date.now();
+    const rawText = await request.text();
+    if (rawText.length > this.settings.maxPayloadBytes) {
+      return this.errorResponse(
+        new ProviderGatewayError("Request payload too large.", { status: 413, code: "PAYLOAD_TOO_LARGE" }),
+      );
+    }
+    let body;
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      return this.errorResponse(
+        new ProviderGatewayError("Malformed JSON payload.", { status: 400, code: "INVALID_JSON" }),
+      );
+    }
+
+    if (body?.stream === true) {
+      const cloned = new Request(request.url, {
+        method: "POST",
+        headers: request.headers,
+        body: rawText,
+      });
+      return this.handleChatStream(cloned, user);
+    }
+
+    let validated;
+    try {
+      validated = this.validateChatPayload(body);
+      this.enforceRateLimit(user.uid);
+      this.enforceQuota(user.uid);
+    } catch (err) {
+      return this.errorResponse(err);
+    }
+
+    const { provider, modelDef, mode, messages } = validated;
+    const apiKey = this.apiKeys[provider.id] || "";
+    const adapter = this.adapters[provider.id];
+    if (!adapter) {
+      return this.errorResponse(
+        new ProviderGatewayError(`${provider.displayName} is not connected on this gateway yet.`, {
+          status: 503,
+          code: "PROVIDER_NOT_CONNECTED",
+          providerId: provider.id,
+        }),
+      );
+    }
+    const isGeminiCustomProxy =
+      provider.id === "gemini" &&
+      this.geminiBaseUrl &&
+      !this.geminiBaseUrl.includes("generativelanguage.googleapis.com");
+    if (provider.id !== "openrouter" && !isGeminiCustomProxy && !apiKey) {
+      return this.errorResponse(
+        new ProviderGatewayError(
+          `${provider.displayName} API key is not configured on backend. Configure it in Worker Secrets.`,
+          { status: 503, code: "PROVIDER_KEY_MISSING", providerId: provider.id },
+        ),
+      );
+    }
+
+    try {
+      let reply = "";
+      let reasoning = "";
+      let routedModel = modelDef.modelId;
+      let inputTokens = 0;
+      let outputTokens = 0;
+
+      for await (const chunk of adapter.streamChat(
+        {
+          model: modelDef.modelId,
+          systemPrompt: body.systemPrompt || "",
+          messages,
+          temperature: body.temperature,
+          maxTokens: Math.min(Number(body.maxTokens || modelDef.maxOutputTokens), modelDef.maxOutputTokens),
+        },
+        { apiKey, useResponsesApi: Boolean(provider.useResponsesApi || modelDef.useResponsesApi), timeoutMs: this.timeoutMs },
+      )) {
+        if (chunk.type === "meta_routed" && chunk.routedModel) routedModel = chunk.routedModel;
+        else if (chunk.type === "reasoning" && chunk.text) reasoning += chunk.text;
+        else if (chunk.type === "delta" && chunk.text) reply += chunk.text;
+        else if (chunk.type === "usage") {
+          inputTokens = Number(chunk.inputTokens || 0);
+          outputTokens = Number(chunk.outputTokens || 0);
+        }
+      }
+
+      if (!reply.trim()) {
+        throw new ProviderGatewayError("Empty reply returned by provider.", {
+          status: 502,
+          code: "EMPTY_REPLY",
+          providerId: provider.id,
+        });
+      }
+
+      provider.connectionStatus = "CONNECTED";
+      provider.lastTestedAt = Date.now();
+      provider.lastError = "";
+      this.recordLog({
+        userId: user.uid,
+        conversationId: body?.conversationId || null,
+        providerId: provider.id,
+        modelId: routedModel,
+        mode,
+        tokenInput: inputTokens,
+        tokenOutput: outputTokens,
+        latencyMs: Date.now() - startedAt,
+        status: "OK",
+      });
+
+      return this.json({
+        success: true,
+        ok: true,
+        providerId: provider.id,
+        providerName: provider.displayName,
+        modelId: modelDef.modelId,
+        routedModel,
+        mode,
+        reply,
+        reasoning,
+        usage: { inputTokens, outputTokens },
+      });
+    } catch (err) {
+      const safeMsg = sanitizeSecretError(err?.message || "Chat error", this.allKnownSecrets());
+      this.recordLog({
+        userId: user.uid,
+        conversationId: body?.conversationId || null,
+        providerId: provider.id,
+        modelId: modelDef.modelId,
+        mode,
+        latencyMs: Date.now() - startedAt,
+        status: "ERROR",
+        errorCode: err?.code || "CHAT_ERROR",
+        errorSummary: safeMsg,
+      });
+      return this.errorResponse(err);
+    }
   }
 
   async handleAdminUpdateConfig(body, user) {

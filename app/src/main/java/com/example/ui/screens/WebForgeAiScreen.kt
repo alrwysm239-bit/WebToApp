@@ -14,11 +14,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -76,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -171,11 +175,20 @@ fun WebForgeAiScreen(
     }
     val isBusy = state.streamState is WfAiStreamState.Connecting || state.streamState is WfAiStreamState.Streaming
 
-    LaunchedEffect(state.messages.size, state.streamState) {
-        if (state.messages.isNotEmpty() || isBusy) {
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isKeyboardOpen = imeBottomPx > 0
+
+    LaunchedEffect(state.messages.size, state.streamState, imeBottomPx) {
+        val totalItems = listState.layoutInfo.totalItemsCount
+        if (totalItems > 0 && (state.messages.isNotEmpty() || isBusy)) {
             runCatching {
-                val targetIdx = (state.messages.size - 1).coerceAtLeast(0)
-                listState.animateScrollToItem(targetIdx)
+                val targetIdx = (totalItems - 1).coerceAtLeast(0)
+                if (state.streamState is WfAiStreamState.Streaming || isKeyboardOpen) {
+                    listState.scrollToItem(targetIdx)
+                } else {
+                    listState.animateScrollToItem(targetIdx)
+                }
             }
         }
     }
@@ -195,7 +208,8 @@ fun WebForgeAiScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         val showDesktopSidebar = maxWidth >= 720.dp && state.isSignedIn
 
@@ -317,38 +331,40 @@ fun WebForgeAiScreen(
                 }
 
                 // Live Connected Provider Chips ONLY (offline/unconfigured providers are hidden)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    availableProviders.forEach { cfg ->
-                        val pid = cfg.id
-                        val selected = state.selectedProviderId == pid
-                        val pColor = ProviderColorAccent(pid)
-                        val (_, statusColor) = ProviderStatusLabel(cfg.connectionStatus, strings)
-                        FilterChip(
-                            selected = selected,
-                            onClick = { actions.onSelectProvider(pid) },
-                            leadingIcon = {
-                                Surface(
-                                    color = statusColor,
-                                    shape = CircleShape,
-                                    modifier = Modifier.size(8.dp),
-                                ) {}
-                            },
-                            label = {
-                                Text(
-                                    text = if (cfg.isFreeRoute) "${pid.shortName} (${strings.aiFreeRouteBadge})" else pid.shortName,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = pColor.copy(alpha = 0.2f),
-                                selectedLabelColor = pColor,
-                            ),
-                            modifier = Modifier.testTag("wf_provider_chip_${pid.id}"),
-                        )
+                AnimatedVisibility(visible = !isKeyboardOpen || availableProviders.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        availableProviders.forEach { cfg ->
+                            val pid = cfg.id
+                            val selected = state.selectedProviderId == pid
+                            val pColor = ProviderColorAccent(pid)
+                            val (_, statusColor) = ProviderStatusLabel(cfg.connectionStatus, strings)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { actions.onSelectProvider(pid) },
+                                leadingIcon = {
+                                    Surface(
+                                        color = statusColor,
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(8.dp),
+                                    ) {}
+                                },
+                                label = {
+                                    Text(
+                                        text = if (cfg.isFreeRoute) "${pid.shortName} (${strings.aiFreeRouteBadge})" else pid.shortName,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = pColor.copy(alpha = 0.2f),
+                                    selectedLabelColor = pColor,
+                                ),
+                                modifier = Modifier.testTag("wf_provider_chip_${pid.id}"),
+                            )
+                        }
                     }
                 }
 
@@ -368,7 +384,7 @@ fun WebForgeAiScreen(
                             modifier = Modifier.heightIn(min = 40.dp).testTag("wf_model_selector_btn"),
                         ) {
                             Text(
-                                text = activeModelObj?.displayName ?: state.selectedModelId,
+                                text = "اختر نموذج الذكاء الاصطناعي: ${activeModelObj?.displayName ?: state.selectedModelId}",
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -515,11 +531,13 @@ fun WebForgeAiScreen(
                         }
                     }
                 } else {
-                    WfAiQuotaBanner(
-                        usage = state.usageSummary,
-                        onOpenUsageDetails = { showUsageDetailsDialog = true },
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
+                    AnimatedVisibility(visible = !isKeyboardOpen) {
+                        WfAiQuotaBanner(
+                            usage = state.usageSummary,
+                            onOpenUsageDetails = { showUsageDetailsDialog = true },
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                    }
 
                     LazyColumn(
                         state = listState,
@@ -620,126 +638,143 @@ fun WebForgeAiScreen(
                             }
                             WfAiStreamState.Idle -> Unit
                         }
+
+                        item(key = "wf_chat_bottom_anchor") {
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
                     }
 
-                    // Pending attachment preview
-                    AnimatedVisibility(visible = !state.pendingImageBase64.isNullOrBlank() || !state.pendingFileName.isNullOrBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    // Bottom Docked Input Panel (always pinned cleanly above keyboard)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            // Pending attachment preview
+                            AnimatedVisibility(visible = !state.pendingImageBase64.isNullOrBlank() || !state.pendingFileName.isNullOrBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        state.pendingImageBase64?.let { b64 ->
+                                            val thumb = remember(b64) {
+                                                runCatching {
+                                                    val raw = Base64.decode(b64, Base64.DEFAULT)
+                                                    BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                                                }.getOrNull()
+                                            }
+                                            thumb?.let {
+                                                Image(
+                                                    bitmap = it.asImageBitmap(),
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = state.pendingFileName ?: "Image",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        IconButton(onClick = actions.onClearAttachments, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Attachment + Rollback toolbar
                             Row(
-                                modifier = Modifier.padding(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    IconButton(onClick = actions.onPickGalleryImage, modifier = Modifier.size(48.dp).testTag("wf_attach_image_btn")) {
+                                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Gallery", tint = ext.accent)
+                                    }
+                                    IconButton(onClick = actions.onTakeCameraPhoto, modifier = Modifier.size(48.dp).testTag("wf_attach_camera_btn")) {
+                                        Icon(Icons.Rounded.PhotoCamera, contentDescription = "Camera", tint = ext.accent)
+                                    }
+                                    IconButton(onClick = actions.onPickDocument, modifier = Modifier.size(48.dp).testTag("wf_attach_file_btn")) {
+                                        Icon(Icons.Rounded.AttachFile, contentDescription = "File", tint = ext.softViolet)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            actions.onStartVoiceInput { spoken ->
+                                                inputDraft = if (inputDraft.isBlank()) spoken else "$inputDraft $spoken"
+                                            }
+                                        },
+                                        modifier = Modifier.size(48.dp).testTag("wf_voice_input_btn"),
+                                    ) {
+                                        Icon(Icons.Rounded.Mic, contentDescription = "Voice", tint = ext.success)
+                                    }
+                                }
+
+                                if (hasPrePatchBackup) {
+                                    TextButton(
+                                        onClick = actions.onRollbackLastPatch,
+                                        modifier = Modifier.testTag("wf_quick_rollback_btn"),
+                                    ) {
+                                        Icon(Icons.Rounded.Undo, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(strings.aiRollbackBackupBtn, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+
+                            // Composer Row
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                state.pendingImageBase64?.let { b64 ->
-                                    val thumb = remember(b64) {
-                                        runCatching {
-                                            val raw = Base64.decode(b64, Base64.DEFAULT)
-                                            BitmapFactory.decodeByteArray(raw, 0, raw.size)
-                                        }.getOrNull()
-                                    }
-                                    thumb?.let {
-                                        Image(
-                                            bitmap = it.asImageBitmap(),
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+                                OutlinedTextField(
+                                    value = inputDraft,
+                                    onValueChange = { inputDraft = it },
+                                    placeholder = { Text(strings.aiPromptPlaceholder) },
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f).testTag("wf_ai_prompt_input"),
+                                )
+
+                                Surface(
+                                    onClick = {
+                                        if (isBusy) {
+                                            actions.onStopGeneration()
+                                        } else if (inputDraft.isNotBlank()) {
+                                            val toSend = inputDraft
+                                            inputDraft = ""
+                                            actions.onSendMessage(toSend)
+                                        }
+                                    },
+                                    enabled = isBusy || inputDraft.isNotBlank(),
+                                    color = if (isBusy) MaterialTheme.colorScheme.error else ext.accent,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.size(52.dp).testTag("wf_ai_send_stop_btn"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isBusy) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
+                                            contentDescription = if (isBusy) strings.aiStopGeneratingBtn else strings.aiGenerateHint,
+                                            tint = if (isBusy) Color.White else Color(0xFF0C0A20),
                                         )
                                     }
                                 }
-                                Text(
-                                    text = state.pendingFileName ?: "Image",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                IconButton(onClick = actions.onClearAttachments, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    // Attachment + Rollback toolbar
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            IconButton(onClick = actions.onPickGalleryImage, modifier = Modifier.testTag("wf_attach_image_btn")) {
-                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Gallery")
-                            }
-                            IconButton(onClick = actions.onTakeCameraPhoto, modifier = Modifier.testTag("wf_attach_camera_btn")) {
-                                Icon(Icons.Rounded.PhotoCamera, contentDescription = "Camera")
-                            }
-                            IconButton(onClick = actions.onPickDocument, modifier = Modifier.testTag("wf_attach_file_btn")) {
-                                Icon(Icons.Rounded.AttachFile, contentDescription = "File")
-                            }
-                            IconButton(
-                                onClick = {
-                                    actions.onStartVoiceInput { spoken ->
-                                        inputDraft = if (inputDraft.isBlank()) spoken else "$inputDraft $spoken"
-                                    }
-                                },
-                                modifier = Modifier.testTag("wf_voice_input_btn"),
-                            ) {
-                                Icon(Icons.Rounded.Mic, contentDescription = "Voice")
-                            }
-                        }
-
-                        if (hasPrePatchBackup) {
-                            TextButton(
-                                onClick = actions.onRollbackLastPatch,
-                                modifier = Modifier.testTag("wf_quick_rollback_btn"),
-                            ) {
-                                Icon(Icons.Rounded.Undo, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(strings.aiRollbackBackupBtn, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-
-                    // Composer Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = inputDraft,
-                            onValueChange = { inputDraft = it },
-                            placeholder = { Text(strings.aiPromptPlaceholder) },
-                            maxLines = 5,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f).testTag("wf_ai_prompt_input"),
-                        )
-
-                        Surface(
-                            onClick = {
-                                if (isBusy) {
-                                    actions.onStopGeneration()
-                                } else if (inputDraft.isNotBlank()) {
-                                    val toSend = inputDraft
-                                    inputDraft = ""
-                                    actions.onSendMessage(toSend)
-                                }
-                            },
-                            enabled = isBusy || inputDraft.isNotBlank(),
-                            color = if (isBusy) MaterialTheme.colorScheme.error else ext.accent,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.size(52.dp).testTag("wf_ai_send_stop_btn"),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isBusy) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = if (isBusy) strings.aiStopGeneratingBtn else strings.aiGenerateHint,
-                                    tint = if (isBusy) Color.White else Color(0xFF0C0A20),
-                                )
                             }
                         }
                     }

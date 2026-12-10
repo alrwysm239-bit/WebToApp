@@ -6,6 +6,9 @@ import { ClaudeAdapter } from "../gateway/adapters/ClaudeAdapter.mjs";
 import { DeepSeekAdapter } from "../gateway/adapters/DeepSeekAdapter.mjs";
 import { GrokAdapter } from "../gateway/adapters/GrokAdapter.mjs";
 import { OpenRouterAdapter } from "../gateway/adapters/OpenRouterAdapter.mjs";
+import { GeminiAdapter } from "../gateway/adapters/GeminiAdapter.mjs";
+import { handleWorkerRequest } from "../worker.mjs";
+
 
 function sseResponse(lines, status = 200) {
   const encoder = new TextEncoder();
@@ -410,4 +413,189 @@ test("OpenRouterAdapter routes openrouter/free via Worker, parses routed model, 
   const cooldownErr = await cooldownRes.json();
   assert.equal(cooldownErr.error.code, "RATE_COOLDOWN");
 });
+
+test("GeminiAdapter discovers chat-capable models via models.list, excludes embedding/imagen/tts, streams SSE, and redacts AIza keys", async () => {
+  const calls = [];
+  const mockFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || "GET", headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
+    if (url.includes("/v1beta/models?")) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: "models/gemini-2.5-flash",
+              displayName: "Gemini 2.5 Flash",
+              inputTokenLimit: 1048576,
+              outputTokenLimit: 65536,
+              supportedGenerationMethods: ["generateContent", "countTokens"],
+            },
+            {
+              name: "models/gemini-2.5-pro",
+              displayName: "Gemini 2.5 Pro",
+              inputTokenLimit: 1048576,
+              outputTokenLimit: 65536,
+              supportedGenerationMethods: ["generateContent"],
+            },
+            {
+              name: "models/text-embedding-004",
+              displayName: "Embedding 004",
+              supportedGenerationMethods: ["embedContent"],
+            },
+            {
+              name: "models/imagen-3.0-generate-002",
+              displayName: "Imagen 3",
+              supportedGenerationMethods: ["predict"],
+            },
+            {
+              name: "models/gemini-2.5-flash-preview-tts",
+              displayName: "Gemini TTS",
+              supportedGenerationMethods: ["generateContent"],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return sseResponse([
+      'data: {"candidates":[{"content":{"parts":[{"text":"Thinking step","thought":true}]}}],"modelVersion":"gemini-2.5-pro"}\n\n',
+      'data: {"candidates":[{"content":{"parts":[{"text":"مرحبا! تم التحقق من النموذج."}]}}],"usageMetadata":{"promptTokenCount":14,"candidatesTokenCount":9},"modelVersion":"gemini-2.5-pro"}\n\n',
+    ]);
+  };
+
+  const adapter = new GeminiAdapter({ fetchImpl: mockFetch });
+  const models = await adapter.listModels({ apiKey: "AIzaSyFakeKeyForTesting1234567" });
+  assert.equal(models.length, 2);
+  assert.deepEqual(
+    models.map((m) => m.modelId),
+    ["gemini-2.5-flash", "gemini-2.5-pro"],
+  );
+  assert.equal(models[0].tier, "GEMINI_API_PLAN");
+  assert.equal(models[0].isFreeTier, false);
+  assert.equal(calls[0].headers["x-goog-api-key"], "AIzaSyFakeKeyForTesting1234567");
+
+  const chunks = [];
+  for await (const c of adapter.streamChat(
+    {
+      model: "gemini-2.5-pro",
+      systemPrompt: "Answer clearly",
+      messages: [
+        { role: "user", content: "Hi" },
+        { role: "assistant", content: "Hello" },
+        { role: "user", content: "كيف الحال؟" },
+      ],
+    },
+    { apiKey: "AIzaSyFakeKeyForTesting1234567" },
+  )) {
+    chunks.push(c);
+  }
+  assert.equal(chunks.find((c) => c.type === "meta_routed")?.routedModel, "gemini-2.5-pro");
+  assert.equal(chunks.find((c) => c.type === "reasoning")?.text, "Thinking step");
+  assert.equal(chunks.find((c) => c.type === "delta")?.text, "مرحبا! تم التحقق من النموذج.");
+  assert.deepEqual(chunks.at(-1), { type: "usage", inputTokens: 14, outputTokens: 9 });
+
+  // Verify AIza key redaction on 401 failure
+  const failingAdapter = new GeminiAdapter({
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ error: { message: "API key invalid: AIzaSyVerySecretLeak999999" } }), { status: 401 }),
+  });
+  await assert.rejects(
+    async () => failingAdapter.listModels({ apiKey: "AIzaSyVerySecretLeak999999" }),
+    (err) => err.status === 401 && !err.message.includes("AIzaSyVerySecretLeak999999"),
+  );
+});
+
+test("AIProviderGateway /api/models, /api/providers/status, /api/chat, and Worker /v1beta passthrough + CORS work end-to-end", async () => {
+  const upstreamUrls = [];
+  const mockFetch = async (url, init = {}) => {
+    upstreamUrls.push(String(url));
+    if (String(url).includes("generativelanguage.googleapis.com/v1beta/models?")) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash", inputTokenLimit: 1048576, outputTokenLimit: 65536, supportedGenerationMethods: ["generateContent"] },
+            { name: "models/gemini-2.0-flash", displayName: "Gemini 2.0 Flash", inputTokenLimit: 1048576, outputTokenLimit: 8192, supportedGenerationMethods: ["generateContent"] },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (String(url).includes("openrouter.ai/api/v1/models")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: "google/gemma-4-31b-it:free", name: "Gemma 4 31B Free", context_length: 131072 },
+            { id: "openai/gpt-4o", name: "GPT-4o Paid", context_length: 128000 },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (String(url).includes(":streamGenerateContent")) {
+      return sseResponse([
+        'data: {"candidates":[{"content":{"parts":[{"text":"Auto selected Gemini reply"}]}}],"modelVersion":"gemini-2.5-flash"}\n\n',
+      ]);
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  const gateway = new AIProviderGateway({
+    env: {
+      GEMINI_API_KEY: "AIzaSyGatewayTestSecretKey123456",
+      MIN_REQUEST_COOLDOWN_MS: "0",
+    },
+    fetchImpl: mockFetch,
+  });
+
+  const modelsRes = await gateway.handle(new Request("http://localhost/api/models?refresh=1"));
+  assert.equal(modelsRes.status, 200);
+  const modelsJson = await modelsRes.json();
+  assert.ok(modelsJson.models.some((m) => m.providerId === "gemini" && m.modelId === "gemini-2.5-flash"));
+  assert.ok(modelsJson.models.some((m) => m.providerId === "openrouter" && m.modelId === "google/gemma-4-31b-it:free"));
+  assert.ok(!modelsJson.models.some((m) => m.modelId === "openai/gpt-4o"));
+
+  const statusRes = await gateway.handle(new Request("http://localhost/api/providers/status"));
+  const statusJson = await statusRes.json();
+  const gemStatus = statusJson.providers.find((p) => p.id === "gemini");
+  assert.equal(gemStatus.connectionStatus, "CONNECTED");
+  assert.equal(gemStatus.hasServerKey, true);
+  assert.ok(!JSON.stringify(statusJson).includes("AIzaSyGatewayTestSecretKey123456"));
+
+  const autoChatRes = await gateway.handle(
+    new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerId: "gemini",
+        modelId: "auto",
+        mode: "GENERAL_CHAT",
+        messages: [{ role: "user", content: "اشرح فكرة الكون باختصار" }],
+      }),
+    }),
+  );
+  assert.equal(autoChatRes.status, 200);
+  const autoChatJson = await autoChatRes.json();
+  assert.equal(autoChatJson.success, true);
+  assert.equal(autoChatJson.routedModel, "gemini-2.5-flash");
+  assert.equal(autoChatJson.reply, "Auto selected Gemini reply");
+
+  // Worker passthrough & CORS check
+  const corsPreflight = await handleWorkerRequest(
+    new Request("https://worker.example/v1beta/models", { method: "OPTIONS" }),
+    { GEMINI_API_KEY: "AIzaSyWorkerTestSecret12345" },
+    mockFetch,
+  );
+  assert.equal(corsPreflight.status, 204);
+  assert.equal(corsPreflight.headers.get("Access-Control-Allow-Origin"), "*");
+
+  const passthroughRes = await handleWorkerRequest(
+    new Request("https://worker.example/v1beta/models?pageSize=100", { method: "GET" }),
+    { GEMINI_API_KEY: "AIzaSyWorkerTestSecret12345" },
+    mockFetch,
+  );
+  assert.equal(passthroughRes.status, 200);
+  assert.equal(passthroughRes.headers.get("Access-Control-Allow-Origin"), "*");
+  const passthroughBody = await passthroughRes.json();
+  assert.equal(passthroughBody.models.length, 2);
+});
+
 

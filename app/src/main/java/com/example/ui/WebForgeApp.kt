@@ -17,8 +17,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -796,10 +800,10 @@ fun WebForgeApp(
                 Scaffold(
                     containerColor = Color.Transparent,
                     contentColor = MaterialTheme.colorScheme.onBackground,
-                    contentWindowInsets = WindowInsets.safeDrawing,
+                    contentWindowInsets = WindowInsets.safeDrawing.exclude(WindowInsets.ime),
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     bottomBar = {
-                        if (!useRail) {
+                        if (!useRail && currentRoute != ROUTE_WEBFORGE_AI) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 AdBannerSlot(
                                     config = state.settings.monetization,
@@ -848,7 +852,9 @@ fun WebForgeApp(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding),
+                            .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding)
+                            .imePadding(),
                     ) {
                         if (useRail) {
                             NavigationRail(
@@ -897,13 +903,15 @@ fun WebForgeApp(
                         }
 
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            WebForgeTopBar(
-                                projectName = state.projectName,
-                                isOffline = state.isEffectiveOffline,
-                                onLogoClick = { navigateToTab(ROUTE_HOME) },
-                                onOpenWebForgeAi = { navigateToTab(ROUTE_WEBFORGE_AI) },
-                                isWebForgeAiActive = currentRoute == ROUTE_WEBFORGE_AI,
-                            )
+                            if (currentRoute != ROUTE_WEBFORGE_AI) {
+                                WebForgeTopBar(
+                                    projectName = state.projectName,
+                                    isOffline = state.isEffectiveOffline,
+                                    onLogoClick = { navigateToTab(ROUTE_HOME) },
+                                    onOpenWebForgeAi = { navigateToTab(ROUTE_WEBFORGE_AI) },
+                                    isWebForgeAiActive = currentRoute == ROUTE_WEBFORGE_AI,
+                                )
+                            }
 
                             AnimatedVisibility(visible = state.isEffectiveOffline) {
                                 OfflineModeBanner(
