@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material3.Icon
@@ -75,6 +76,8 @@ fun WebForgeTopBar(
     projectName: String,
     isOffline: Boolean,
     onLogoClick: () -> Unit,
+    onOpenWebForgeAi: () -> Unit = {},
+    isWebForgeAiActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -130,28 +133,61 @@ fun WebForgeTopBar(
         )
         val statusColor = if (isOffline) ext.warning else ext.success
 
-        Surface(
-            color = statusBg,
-            shape = RoundedCornerShape(50.dp),
-            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            Surface(
+                onClick = onOpenWebForgeAi,
+                color = if (isWebForgeAiActive) ext.accent.copy(alpha = 0.24f) else WebForgePrimary.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(50.dp),
+                border = BorderStroke(1.dp, if (isWebForgeAiActive) ext.accent else WebForgePrimary.copy(alpha = 0.55f)),
+                modifier = Modifier.testTag("topbar_webforge_ai_btn"),
             ) {
-                Icon(
-                    imageVector = if (isOffline) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
-                    contentDescription = if (isOffline) strings.statusOffline else strings.statusOnline,
-                    tint = statusColor,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = if (isOffline) strings.statusOffline else strings.statusOnline,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = strings.webforgeAiTitle,
+                        tint = if (isWebForgeAiActive) ext.accent else WebForgePrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = strings.webforgeAiTitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isWebForgeAiActive) ext.accent else MaterialTheme.colorScheme.onBackground,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Surface(
+                color = statusBg,
+                shape = RoundedCornerShape(50.dp),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isOffline) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
+                        contentDescription = if (isOffline) strings.statusOffline else strings.statusOnline,
+                        tint = statusColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (isOffline) strings.statusOffline else strings.statusOnline,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
     }

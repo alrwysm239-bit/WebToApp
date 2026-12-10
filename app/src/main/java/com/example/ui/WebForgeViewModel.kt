@@ -14,6 +14,10 @@ import com.example.ai.AiIconRenderer
 import com.example.ai.AiQuickAction
 import com.example.ai.GeminiConfig
 import com.example.ai.GeminiStudioAssistant
+import com.example.ai.gateway.ActiveProjectSnapshotProvider
+import com.example.ai.gateway.PrePatchBackup
+import com.example.ai.gateway.WebForgeAiController
+import com.example.ai.gateway.WebForgeAiWorkspaceState
 import com.example.data.local.AiChatRepository
 import com.example.data.local.AiOfflineActionType
 import com.example.data.local.CachedAiResponseEntity
@@ -330,6 +334,45 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(WebForgeUiState())
     val uiState: StateFlow<WebForgeUiState> = _uiState.asStateFlow()
 
+    val webForgeAi: WebForgeAiController by lazy {
+        WebForgeAiController(
+            context = context,
+            scope = viewModelScope,
+            dao = database.multiModelAiDao(),
+            projectRepo = projectRepo,
+            workspaceBridge = ActiveProjectSnapshotProvider(
+                getProjectId = { _uiState.value.activeProjectId },
+                getProjectName = { _uiState.value.projectName },
+                getHtmlContent = { _uiState.value.htmlContent },
+                getAssets = { _uiState.value.assets },
+                applyWorkspaceChanges = { nextHtml, nextAssets, statusMsg ->
+                    clearAllUndoRedoStacks()
+                    websiteCustomizeUndoHtml = null
+                    _uiState.update { st ->
+                        st.copy(
+                            htmlContent = nextHtml,
+                            assets = nextAssets,
+                            selectedAssetPath = null,
+                            canUndo = false,
+                            canRedo = false,
+                            previewRevision = st.previewRevision + 1,
+                        )
+                    }
+                    scheduleLintDetection(nextHtml)
+                    scheduleAutoSave()
+                    emitMessage(statusMsg)
+                },
+                notifyMessage = ::emitMessage,
+            ),
+        )
+    }
+
+    val webForgeAiState: StateFlow<WebForgeAiWorkspaceState>
+        get() = webForgeAi.state
+
+    val webForgeAiPrePatchBackup: StateFlow<PrePatchBackup?>
+        get() = webForgeAi.lastPrePatchBackup
+
     private val _events = MutableSharedFlow<UiEvent>()
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
@@ -407,6 +450,7 @@ class WebForgeViewModel(application: Application) : AndroidViewModel(application
         runCatching { GeminiConfig.init(context) }
         observeConnectivity()
         refreshKeystoreInfo()
+        runCatching { webForgeAi.start() }
 
         viewModelScope.launch(backgroundErrorHandler) {
             settingsRepo.settingsFlow

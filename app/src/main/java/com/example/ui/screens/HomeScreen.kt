@@ -66,6 +66,7 @@ import com.example.ui.WebForgeUiState
 import com.example.ui.components.GlowingFrameCard
 import com.example.ui.components.GradientButton
 import com.example.ui.components.MintCtaBrush
+import com.example.ui.components.OutlinedGlowButton
 import com.example.ui.components.PrimaryCtaBrush
 import com.example.ui.components.ProjectThumbnailImage
 import com.example.ui.i18n.LocalStrings
@@ -95,6 +96,7 @@ fun HomeScreen(
     onOpenConversionCenter: (initialTab: Int) -> Unit = {},
     onOpenDevToolbox: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
+    onOpenWebForgeAi: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -229,6 +231,16 @@ fun HomeScreen(
                             testTag = "home_new_project_button",
                         )
                     }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    OutlinedGlowButton(
+                        text = "${strings.webforgeAiTitle} • ChatGPT • Claude • DeepSeek • Grok",
+                        icon = Icons.Rounded.AutoAwesome,
+                        onClick = onOpenWebForgeAi,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "home_open_webforge_ai_button",
+                    )
                 }
             }
 

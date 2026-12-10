@@ -5,28 +5,11 @@
       "description": "Authorized admin identity record keyed by Firebase Auth UID.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "description": "Firebase Auth UID of the admin."
-        },
-        "email": {
-          "type": "string",
-          "description": "Verified Google account email."
-        },
-        "displayName": {
-          "type": "string",
-          "description": "Display name from Google profile."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Last update server timestamp (FieldValue.serverTimestamp())."
-        }
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "createdAt", "updatedAt"]
     },
@@ -35,84 +18,179 @@
       "description": "Private admin-only AI configuration and salted admin password hash.",
       "type": "object",
       "properties": {
-        "ownerUid": {
-          "type": "string",
-          "description": "UID of the admin who initialized the configuration."
-        },
-        "ownerEmail": {
-          "type": "string",
-          "description": "Verified email of the admin owner."
-        },
-        "aiEnabled": {
-          "type": "boolean",
-          "description": "Global AI feature toggle."
-        },
-        "proxyUrl": {
-          "type": "string",
-          "description": "Optional backend proxy URL for Gemini requests."
-        },
-        "geminiApiKey": {
-          "type": "string",
-          "description": "Admin-managed Gemini API key (readable only by verified admins)."
-        },
-        "defaultModel": {
-          "type": "string",
-          "description": "Default Gemini model ID."
-        },
-        "passwordSalt": {
-          "type": "string",
-          "description": "Hex-encoded random salt for the admin control panel password."
-        },
-        "passwordHash": {
-          "type": "string",
-          "description": "SHA-256 salted hash of the admin control panel password."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Last update server timestamp (FieldValue.serverTimestamp())."
-        }
+        "ownerUid": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "aiEnabled": { "type": "boolean" },
+        "proxyUrl": { "type": "string" },
+        "geminiApiKey": { "type": "string" },
+        "defaultModel": { "type": "string" },
+        "passwordSalt": { "type": "string" },
+        "passwordHash": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "ownerEmail", "aiEnabled", "defaultModel", "createdAt", "updatedAt"]
     },
     "PublicAiRuntimeConfig": {
       "title": "PublicAiRuntimeConfig",
-      "description": "Non-secret runtime AI configuration readable by signed-in users (contains no API keys or PII).",
+      "description": "Non-secret runtime AI configuration readable by signed-in users.",
       "type": "object",
       "properties": {
-        "aiEnabled": {
-          "type": "boolean",
-          "description": "Whether Gemini AI features are enabled."
-        },
-        "proxyUrl": {
-          "type": "string",
-          "description": "Optional public backend proxy URL (no embedded secrets)."
-        },
-        "defaultModel": {
-          "type": "string",
-          "description": "Default Gemini model ID."
-        },
-        "updatedBy": {
-          "type": "string",
-          "description": "UID of the admin who last updated this runtime config."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Creation server timestamp (FieldValue.serverTimestamp())."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Last update server timestamp (FieldValue.serverTimestamp())."
-        }
+        "aiEnabled": { "type": "boolean" },
+        "proxyUrl": { "type": "string" },
+        "defaultModel": { "type": "string" },
+        "gatewayUrl": { "type": "string" },
+        "multiModelEnabled": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["aiEnabled", "defaultModel", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "AiProviderRecord": {
+      "title": "AiProviderRecord",
+      "description": "Non-secret AI provider metadata, enabled state, and masked connection status (keys stored on backend only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "displayName": { "type": "string" },
+        "vendorName": { "type": "string" },
+        "isEnabled": { "type": "boolean" },
+        "useResponsesApi": { "type": "boolean" },
+        "hasApiKey": { "type": "boolean" },
+        "maskedApiKey": { "type": "string" },
+        "connectionStatus": { "type": "string" },
+        "lastError": { "type": "string" },
+        "priorityOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "displayName", "isEnabled", "connectionStatus", "createdAt", "updatedAt"]
+    },
+    "AiModelRecord": {
+      "title": "AiModelRecord",
+      "description": "Dynamically managed model definition belonging to a provider.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "providerId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "isEnabled": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "supportsStreaming": { "type": "boolean" },
+        "supportsVision": { "type": "boolean" },
+        "supportsCodeTools": { "type": "boolean" },
+        "supportsReasoning": { "type": "boolean" },
+        "useResponsesApi": { "type": "boolean" },
+        "contextWindow": { "type": "integer" },
+        "maxOutputTokens": { "type": "integer" },
+        "inputCostPer1M": { "type": "number" },
+        "outputCostPer1M": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "providerId", "modelId", "displayName", "isEnabled", "createdAt", "updatedAt"]
+    },
+    "AiConversationRecord": {
+      "title": "AiConversationRecord",
+      "description": "User-isolated WebForge AI conversation header.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "mode": { "type": "string" },
+        "providerId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "attachedProjectId": { "type": "integer" },
+        "attachedProjectName": { "type": "string" },
+        "isArchived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "mode", "providerId", "modelId", "createdAt", "updatedAt"]
+    },
+    "AiMessageRecord": {
+      "title": "AiMessageRecord",
+      "description": "User-isolated message within an AI conversation, including provider and model attribution.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "userId": { "type": "string" },
+        "role": { "type": "string" },
+        "content": { "type": "string" },
+        "providerId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "mode": { "type": "string" },
+        "tokenInput": { "type": "integer" },
+        "tokenOutput": { "type": "integer" },
+        "estimatedCostUsd": { "type": "number" },
+        "hasImageAttachment": { "type": "boolean" },
+        "attachedFileName": { "type": "string" },
+        "filePatchesJson": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "userId", "role", "content", "mode", "status", "createdAt"]
+    },
+    "AiUserPreferences": {
+      "title": "AiUserPreferences",
+      "description": "Per-user saved provider, model, and WebForge AI workspace preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "preferredProviderId": { "type": "string" },
+        "preferredModelId": { "type": "string" },
+        "preferredMode": { "type": "string" },
+        "temperature": { "type": "number" },
+        "replyLanguage": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "preferredProviderId", "preferredModelId", "updatedAt"]
+    },
+    "AiUsageLog": {
+      "title": "AiUsageLog",
+      "description": "Append-only per-user and per-model AI token and cost usage audit entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "providerId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "mode": { "type": "string" },
+        "tokenInput": { "type": "integer" },
+        "tokenOutput": { "type": "integer" },
+        "estimatedCostUsd": { "type": "number" },
+        "status": { "type": "string" },
+        "errorCode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "providerId", "modelId", "status", "createdAt"]
+    },
+    "AiMultiModelAdminSettings": {
+      "title": "AiMultiModelAdminSettings",
+      "description": "Admin-managed global quotas, rate limits, gateway URL, and emergency AI kill switch.",
+      "type": "object",
+      "properties": {
+        "multiModelEnabled": { "type": "boolean" },
+        "emergencyStop": { "type": "boolean" },
+        "gatewayUrl": { "type": "string" },
+        "defaultProviderId": { "type": "string" },
+        "defaultModelId": { "type": "string" },
+        "dailyUserMessageLimit": { "type": "integer" },
+        "dailyUserTokenLimit": { "type": "integer" },
+        "monthlyUserTokenLimit": { "type": "integer" },
+        "globalDailyTokenLimit": { "type": "integer" },
+        "quotaWarningPercent": { "type": "integer" },
+        "rateLimitPerMinute": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["multiModelEnabled", "emergencyStop", "dailyUserMessageLimit", "dailyUserTokenLimit", "updatedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -126,7 +204,35 @@
     },
     "/public_ai_config/{docId}": {
       "schema": { "$ref": "#/entities/PublicAiRuntimeConfig" },
-      "description": "Non-secret runtime AI flags (aiEnabled, proxyUrl, defaultModel) for signed-in users."
+      "description": "Non-secret runtime AI flags and gateway URL for signed-in users."
+    },
+    "/ai_providers/{providerId}": {
+      "schema": { "$ref": "#/entities/AiProviderRecord" },
+      "description": "Catalog of AI providers (no secret keys)."
+    },
+    "/ai_models/{modelDocId}": {
+      "schema": { "$ref": "#/entities/AiModelRecord" },
+      "description": "Dynamic per-provider model catalog."
+    },
+    "/ai_conversations/{convId}": {
+      "schema": { "$ref": "#/entities/AiConversationRecord" },
+      "description": "Per-user isolated AI conversations."
+    },
+    "/ai_conversations/{convId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/AiMessageRecord" },
+      "description": "Messages belonging to a user-owned conversation."
+    },
+    "/ai_user_preferences/{userId}": {
+      "schema": { "$ref": "#/entities/AiUserPreferences" },
+      "description": "Per-user AI provider/model preferences."
+    },
+    "/ai_usage_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AiUsageLog" },
+      "description": "Per-user token/cost usage logs."
+    },
+    "/ai_admin_settings/{docId}": {
+      "schema": { "$ref": "#/entities/AiMultiModelAdminSettings" },
+      "description": "Admin-only multi-model quotas, gateway URL, and emergency controls."
     }
   }
 }

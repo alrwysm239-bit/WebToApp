@@ -127,6 +127,7 @@ fun EditorScreen(
     onReplaceAllAcrossProject: (find: String, replace: String, ignoreCase: Boolean) -> Unit = { _, _, _ -> },
     onOpenProToolkit: () -> Unit = {},
     onOpenDevToolbox: () -> Unit = {},
+    onOpenWebForgeAi: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -210,6 +211,12 @@ fun EditorScreen(
                         modifier = Modifier.size(40.dp).testTag("editor_open_ai_button"),
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, strings.aiStudioTitle, tint = ext.softViolet)
+                    }
+                    IconButton(
+                        onClick = onOpenWebForgeAi,
+                        modifier = Modifier.size(40.dp).testTag("editor_open_webforge_ai_button"),
+                    ) {
+                        Icon(Icons.Rounded.Code, strings.webforgeAiTitle, tint = ext.accent)
                     }
                     IconButton(
                         onClick = onLoadStarter,

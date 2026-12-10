@@ -6,7 +6,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-:.]+$');
     }
 
     function incoming() {
@@ -66,11 +66,130 @@ service cloud.firestore {
 
     function isValidPublicAiConfig(data) {
       return data.keys().hasAll(['aiEnabled', 'defaultModel', 'updatedBy', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['aiEnabled', 'proxyUrl', 'defaultModel', 'updatedBy', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['aiEnabled', 'proxyUrl', 'defaultModel', 'gatewayUrl', 'multiModelEnabled', 'updatedBy', 'createdAt', 'updatedAt']) &&
              data.aiEnabled is bool &&
              data.defaultModel is string && data.defaultModel.size() >= 1 && data.defaultModel.size() <= 80 &&
              data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
-             (!('proxyUrl' in data) || (data.proxyUrl is string && data.proxyUrl.size() <= 500));
+             (!('proxyUrl' in data) || (data.proxyUrl is string && data.proxyUrl.size() <= 500)) &&
+             (!('gatewayUrl' in data) || (data.gatewayUrl is string && data.gatewayUrl.size() <= 500)) &&
+             (!('multiModelEnabled' in data) || data.multiModelEnabled is bool);
+    }
+
+    function isAllowedProviderId(pid) {
+      return pid in ['openrouter', 'gemini', 'chatgpt', 'claude', 'deepseek', 'grok', 'groq', 'llama', 'qwen', 'mistral'];
+    }
+
+    function isValidProviderRecord(data) {
+      return data.keys().hasAll(['id', 'displayName', 'isEnabled', 'connectionStatus', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'id', 'displayName', 'vendorName', 'isEnabled', 'useResponsesApi',
+               'hasApiKey', 'maskedApiKey', 'connectionStatus', 'lastError',
+               'priorityOrder', 'isFreeRoute', 'createdAt', 'updatedAt'
+             ]) &&
+             !('apiKey' in data) &&
+             isAllowedProviderId(data.id) &&
+             data.displayName is string && data.displayName.size() <= 100 &&
+             data.isEnabled is bool &&
+             data.connectionStatus in ['NOT_CONFIGURED', 'UNTESTED', 'CONNECTED', 'ERROR'];
+    }
+
+    function isValidModelRecord(data) {
+      return data.keys().hasAll(['id', 'providerId', 'modelId', 'displayName', 'isEnabled', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'id', 'providerId', 'modelId', 'displayName', 'isEnabled', 'isDefault',
+               'isFreeTier', 'supportsStreaming', 'supportsVision', 'supportsCodeTools', 'supportsReasoning',
+               'useResponsesApi', 'contextWindow', 'maxOutputTokens',
+               'inputCostPer1M', 'outputCostPer1M', 'createdAt', 'updatedAt'
+             ]) &&
+             isAllowedProviderId(data.providerId) &&
+             data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 120 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             data.isEnabled is bool;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'mode', 'providerId', 'modelId', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'id', 'userId', 'title', 'mode', 'providerId', 'modelId',
+               'attachedProjectId', 'attachedProjectName', 'isArchived', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.mode in ['GENERAL_CHAT', 'AI_PROGRAMMER'] &&
+             isAllowedProviderId(data.providerId) &&
+             data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 120;
+    }
+
+    function isValidAiMessage(data) {
+      return data.keys().hasAll(['id', 'conversationId', 'userId', 'role', 'content', 'mode', 'status', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'conversationId', 'userId', 'role', 'content', 'providerId', 'modelId',
+               'mode', 'tokenInput', 'tokenOutput', 'estimatedCostUsd',
+               'hasImageAttachment', 'attachedFileName', 'filePatchesJson', 'status', 'createdAt'
+             ]) &&
+             data.userId == request.auth.uid &&
+             data.role in ['user', 'assistant'] &&
+             data.mode in ['GENERAL_CHAT', 'AI_PROGRAMMER'] &&
+             data.content is string && data.content.size() <= 200000;
+    }
+
+    function isValidUserPrefs(data) {
+      return data.keys().hasAll(['userId', 'preferredProviderId', 'preferredModelId', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'preferredProviderId', 'preferredModelId', 'preferredMode',
+               'temperature', 'replyLanguage', 'updatedAt'
+             ]) &&
+             data.userId == request.auth.uid &&
+             isAllowedProviderId(data.preferredProviderId) &&
+             data.preferredModelId is string && data.preferredModelId.size() >= 1 && data.preferredModelId.size() <= 120;
+    }
+
+    function isValidUsageLog(data) {
+      return data.keys().hasAll(['id', 'userId', 'providerId', 'modelId', 'status', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'userId', 'conversationId', 'providerId', 'modelId', 'mode',
+               'tokenInput', 'tokenOutput', 'estimatedCostUsd', 'status', 'errorCode', 'createdAt'
+             ]) &&
+             data.userId == request.auth.uid &&
+             isAllowedProviderId(data.providerId);
+    }
+
+    function isValidUserQuota(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'dayKey', 'monthKey',
+               'dailyRequestsUsed', 'dailyRequestsLimit',
+               'monthlyRequestsUsed', 'monthlyRequestsLimit',
+               'lastRequestAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'dayKey', 'monthKey',
+               'dailyRequestsUsed', 'dailyRequestsLimit',
+               'monthlyRequestsUsed', 'monthlyRequestsLimit',
+               'lastPromptLength', 'lastRequestAt', 'updatedAt'
+             ]) &&
+             data.userId == userId &&
+             data.dayKey is string && data.dayKey.size() == 10 &&
+             data.monthKey is string && data.monthKey.size() == 7 &&
+             data.dailyRequestsLimit is int && data.dailyRequestsLimit > 0 && data.dailyRequestsLimit <= 500 &&
+             data.monthlyRequestsLimit is int && data.monthlyRequestsLimit > 0 && data.monthlyRequestsLimit <= 5000 &&
+             data.dailyRequestsUsed is int && data.dailyRequestsUsed >= 1 && data.dailyRequestsUsed <= data.dailyRequestsLimit &&
+             data.monthlyRequestsUsed is int && data.monthlyRequestsUsed >= 1 && data.monthlyRequestsUsed <= data.monthlyRequestsLimit &&
+             (!('lastPromptLength' in data) || (data.lastPromptLength is int && data.lastPromptLength >= 0 && data.lastPromptLength <= 200000));
+    }
+
+    function isValidMultiModelAdminSettings(data) {
+      return data.keys().hasAll(['multiModelEnabled', 'emergencyStop', 'dailyUserMessageLimit', 'dailyUserTokenLimit', 'updatedBy', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'multiModelEnabled', 'emergencyStop', 'gatewayUrl', 'openRouterWorkerUrl', 'defaultProviderId', 'defaultModelId',
+               'dailyUserMessageLimit', 'monthlyUserMessageLimit', 'dailyUserTokenLimit', 'monthlyUserTokenLimit',
+               'globalDailyTokenLimit', 'quotaWarningPercent', 'rateLimitPerMinute',
+               'updatedBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.multiModelEnabled is bool &&
+             data.emergencyStop is bool &&
+             data.dailyUserMessageLimit is int && data.dailyUserMessageLimit > 0 &&
+             data.dailyUserTokenLimit is int && data.dailyUserTokenLimit > 0 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1;
     }
 
     match /admins/{adminUid} {
@@ -123,18 +242,18 @@ service cloud.firestore {
     }
 
     match /public_ai_config/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && docId == 'runtime';
+      allow get: if isSignedIn() && isValidId(docId) && docId in ['runtime', 'multimodel'];
       allow list: if false;
       allow create: if isAdmin() &&
                        isValidId(docId) &&
-                       docId == 'runtime' &&
+                       docId in ['runtime', 'multimodel'] &&
                        isValidPublicAiConfig(incoming()) &&
                        incoming().updatedBy == request.auth.uid &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow update: if isAdmin() &&
                        isValidId(docId) &&
-                       docId == 'runtime' &&
+                       docId in ['runtime', 'multimodel'] &&
                        isValidPublicAiConfig(incoming()) &&
                        incoming().updatedBy == request.auth.uid &&
                        incoming().createdAt == existing().createdAt &&
@@ -143,10 +262,87 @@ service cloud.firestore {
                          'aiEnabled',
                          'proxyUrl',
                          'defaultModel',
+                         'gatewayUrl',
+                         'multiModelEnabled',
                          'updatedBy',
                          'updatedAt'
                        ]);
       allow delete: if false;
+    }
+
+    match /ai_providers/{providerId} {
+      allow get, list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(providerId) && isValidProviderRecord(incoming()) && incoming().id == providerId;
+      allow update: if isAdmin() && isValidId(providerId) && isValidProviderRecord(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    match /ai_models/{modelDocId} {
+      allow get, list: if isSignedIn();
+      allow create: if isAdmin() && isValidId(modelDocId) && isValidModelRecord(incoming());
+      allow update: if isAdmin() && isValidId(modelDocId) && isValidModelRecord(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(modelDocId);
+    }
+
+    match /ai_admin_settings/{docId} {
+      allow get: if isAdmin() && isValidId(docId) && docId == 'global';
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(docId) && docId == 'global' && isValidMultiModelAdminSettings(incoming());
+      allow update: if isAdmin() && isValidId(docId) && docId == 'global' && isValidMultiModelAdminSettings(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    match /ai_user_preferences/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create, update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isValidUserPrefs(incoming());
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /ai_user_quotas/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserQuota(incoming(), userId) &&
+                       incoming().dailyRequestsUsed == 1 &&
+                       incoming().monthlyRequestsUsed == 1 &&
+                       incoming().lastRequestAt == request.time &&
+                       incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserQuota(incoming(), userId) &&
+                       incoming().lastRequestAt == request.time &&
+                       incoming().updatedAt == request.time &&
+                       incoming().lastRequestAt >= existing().lastRequestAt + duration.value(2, 's') &&
+                       ((incoming().dayKey == existing().dayKey && incoming().dailyRequestsUsed == existing().dailyRequestsUsed + 1) ||
+                        (incoming().dayKey != existing().dayKey && incoming().dailyRequestsUsed == 1)) &&
+                       ((incoming().monthKey == existing().monthKey && incoming().monthlyRequestsUsed == existing().monthlyRequestsUsed + 1) ||
+                        (incoming().monthKey != existing().monthKey && incoming().monthlyRequestsUsed == 1));
+      allow delete: if false;
+    }
+
+    match /ai_conversations/{convId} {
+      allow get: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(convId) && isValidConversation(incoming()) && incoming().id == convId;
+      allow update: if isSignedIn() && isValidId(convId) && existing().userId == request.auth.uid && isValidConversation(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isSignedIn() && existing().userId == request.auth.uid;
+
+      match /messages/{msgId} {
+        allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
+        allow create: if isSignedIn() && isValidId(msgId) && isValidAiMessage(incoming()) && incoming().conversationId == convId;
+        allow update: if isSignedIn() && isValidId(msgId) && existing().userId == request.auth.uid && isValidAiMessage(incoming()) && incoming().userId == existing().userId;
+        allow delete: if isSignedIn() && existing().userId == request.auth.uid;
+      }
+    }
+
+    match /ai_usage_logs/{logId} {
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(logId) && isValidUsageLog(incoming());
+      allow update, delete: if false;
     }
   }
 }

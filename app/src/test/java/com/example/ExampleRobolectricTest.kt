@@ -297,11 +297,11 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `webForgeDatabase verifyOrResetOnBackground opens cleanly and handles v7 schema`() {
+    fun `webForgeDatabase verifyOrResetOnBackground opens cleanly and handles v8 schema`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = com.example.data.local.WebForgeDatabase.verifyOrResetOnBackground(context)
         assertTrue(db.openHelper.writableDatabase.isOpen)
-        assertEquals(7, db.openHelper.writableDatabase.version)
+        assertEquals(8, db.openHelper.writableDatabase.version)
     }
 
     @Test

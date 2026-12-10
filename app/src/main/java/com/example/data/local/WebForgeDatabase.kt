@@ -15,14 +15,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingAiRequestEntity::class,
         AiConversationEntity::class,
         AiChatMessageEntity::class,
+        WfAiConversationEntity::class,
+        WfAiMessageEntity::class,
+        WfAiUsageLogEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class WebForgeDatabase : RoomDatabase() {
     abstract fun projectDao(): ProjectDao
     abstract fun aiOfflineDao(): AiOfflineDao
     abstract fun aiChatDao(): AiChatDao
+    abstract fun multiModelAiDao(): MultiModelAiDao
 
     companion object {
         private const val DB_NAME = "webforge_local.db"
@@ -134,6 +138,78 @@ abstract class WebForgeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `wf_ai_conversations` (
+                        `id` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `attachedProjectId` INTEGER,
+                        `attachedProjectName` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_wf_ai_conversations_userId_updatedAt` ON `wf_ai_conversations` (`userId`, `updatedAt`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `wf_ai_messages` (
+                        `id` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `tokenInput` INTEGER NOT NULL,
+                        `tokenOutput` INTEGER NOT NULL,
+                        `estimatedCostUsd` REAL NOT NULL,
+                        `filePatchesJson` TEXT NOT NULL,
+                        `attachedImageBase64` TEXT,
+                        `attachedFileName` TEXT,
+                        `status` TEXT NOT NULL,
+                        `errorMessage` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`conversationId`) REFERENCES `wf_ai_conversations`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_wf_ai_messages_conversationId` ON `wf_ai_messages` (`conversationId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_wf_ai_messages_userId` ON `wf_ai_messages` (`userId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `wf_ai_usage_logs` (
+                        `id` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `conversationId` TEXT,
+                        `providerId` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `tokenInput` INTEGER NOT NULL,
+                        `tokenOutput` INTEGER NOT NULL,
+                        `estimatedCostUsd` REAL NOT NULL,
+                        `latencyMs` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `errorCode` TEXT,
+                        `errorSummary` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_wf_ai_usage_logs_userId_createdAt` ON `wf_ai_usage_logs` (`userId`, `createdAt`)")
+            }
+        }
+
         @Volatile
         private var instance: WebForgeDatabase? = null
 
@@ -143,7 +219,7 @@ abstract class WebForgeDatabase : RoomDatabase() {
                 WebForgeDatabase::class.java,
                 DB_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                 .build()

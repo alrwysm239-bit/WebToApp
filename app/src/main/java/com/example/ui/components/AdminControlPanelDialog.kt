@@ -90,6 +90,7 @@ private const val CLOUDFLARE_WORKER_SAMPLE = """export default {
 fun AdminControlPanelDialog(
     onDismiss: () -> Unit,
     onNotifyMessage: (String) -> Unit,
+    onOpenMultiModelAdmin: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -480,6 +481,16 @@ fun AdminControlPanelDialog(
                                 onCheckedChange = { aiEnabled = it },
                                 colors = SwitchDefaults.colors(checkedTrackColor = ext.success),
                                 modifier = Modifier.testTag("admin_ai_enabled_switch"),
+                            )
+                        }
+
+                        if (onOpenMultiModelAdmin != null) {
+                            OutlinedGlowButton(
+                                text = strings.aiAdminDashboardBtn,
+                                icon = Icons.Rounded.AutoAwesome,
+                                onClick = onOpenMultiModelAdmin,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "open_multimodel_admin_button",
                             )
                         }
 

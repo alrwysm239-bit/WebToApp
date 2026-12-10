@@ -202,6 +202,7 @@ data class ProjectSettingsActions(
     val onOpenGeneratedAppSettings: (Long) -> Unit = {},
     val onNotifyMessage: (String) -> Unit = {},
     val onOpenUrl: (String) -> Unit = {},
+    val onOpenMultiModelAdmin: () -> Unit = {},
 )
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -1527,6 +1528,10 @@ fun ProjectsSettingsScreen(
         AdminControlPanelDialog(
             onDismiss = { showAdminPanel = false },
             onNotifyMessage = onNotifyMessage,
+            onOpenMultiModelAdmin = {
+                showAdminPanel = false
+                settingsActions.onOpenMultiModelAdmin()
+            },
         )
     }
 

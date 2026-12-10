@@ -24,16 +24,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.RocketLaunch
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.credentials.CredentialManager
+import com.example.ui.components.AiAdminDashboardDialog
+import com.example.ui.screens.WebForgeAiScreen
+import com.example.ui.screens.WebForgeAiScreenActions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -162,6 +168,7 @@ const val ROUTE_EDITOR = "editor"
 const val ROUTE_PREVIEW = "preview"
 const val ROUTE_EXPORT = "export"
 const val ROUTE_PROJECTS = "projects"
+const val ROUTE_WEBFORGE_AI = "webforge_ai"
 
 private data class NavTab(
     val route: String,
@@ -184,8 +191,11 @@ fun WebForgeApp(
     val pendingAiRequests by viewModel.pendingAiRequests.collectAsStateWithLifecycle()
     val aiConversations by viewModel.aiConversations.collectAsStateWithLifecycle()
     val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
+    val wfAiState by viewModel.webForgeAiState.collectAsStateWithLifecycle()
+    val wfAiBackup by viewModel.webForgeAiPrePatchBackup.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val credentialManager = remember(context) { runCatching { CredentialManager.create(context) }.getOrNull() }
 
     val strings = remember(context, state.settings.language) {
         stringsFor(context, state.settings.language)
@@ -216,6 +226,9 @@ fun WebForgeApp(
     var pendingAutoApkBuilder by remember { mutableStateOf(false) }
     var pendingAutoIosBuilder by remember { mutableStateOf(false) }
     var speakingMessageId by remember { mutableStateOf<Long?>(null) }
+    var wfSpeakingMsgId by remember { mutableStateOf<String?>(null) }
+    var showMultiModelAdminDialog by remember { mutableStateOf(false) }
+    var cameraForWebForgeAi by remember { mutableStateOf(false) }
     var cameraCaptureUri by remember { mutableStateOf<Uri?>(null) }
     var pendingVoiceCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
     var ttsInstance by remember { mutableStateOf<TextToSpeech?>(null) }
@@ -447,12 +460,28 @@ fun WebForgeApp(
         onResult = { uri -> if (uri != null) viewModel.attachVisionImageFromUri(uri) },
     )
 
+    val wfGalleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.webForgeAi.attachImageFromUri(uri) },
+    )
+
+    val wfDocPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.webForgeAi.attachDocumentFromUri(uri) },
+    )
+
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
         onResult = { success ->
             val target = cameraCaptureUri
+            val forWfAi = cameraForWebForgeAi
+            cameraForWebForgeAi = false
             if (success && target != null) {
-                viewModel.attachVisionImageFromUri(target)
+                if (forWfAi) {
+                    viewModel.webForgeAi.attachImageFromUri(target)
+                } else {
+                    viewModel.attachVisionImageFromUri(target)
+                }
             }
         },
     )
@@ -559,6 +588,27 @@ fun WebForgeApp(
             tts.speak(cleanText.take(3500), TextToSpeech.QUEUE_FLUSH, null, "msg_$messageId")
         }.onFailure {
             speakingMessageId = null
+        }
+    }
+
+    fun toggleWfReadAloud(messageId: String, text: String) {
+        val tts = ttsInstance ?: return
+        if (wfSpeakingMsgId == messageId) {
+            runCatching { tts.stop() }
+            wfSpeakingMsgId = null
+            return
+        }
+        val cleanText = text
+            .replace(Regex("""```[\s\S]*?```"""), "")
+            .replace(Regex("""[#*`>]"""), " ")
+            .trim()
+        if (cleanText.isBlank()) return
+        runCatching {
+            tts.language = state.settings.language.toJavaLocale()
+            wfSpeakingMsgId = messageId
+            tts.speak(cleanText.take(3500), TextToSpeech.QUEUE_FLUSH, null, "wf_$messageId")
+        }.onFailure {
+            wfSpeakingMsgId = null
         }
     }
 
@@ -671,6 +721,7 @@ fun WebForgeApp(
                     !showDevToolboxSheet &&
                     !showPreviewQrDialog &&
                     !showDirtyLeaveDialog &&
+                    !showMultiModelAdminDialog &&
                     state.generatedAppSettingsTarget == null &&
                     state.pendingExportConfirmation == null &&
                     pendingImportKeystoreBytes == null &&
@@ -824,6 +875,24 @@ fun WebForgeApp(
                                         modifier = Modifier.testTag(tab.testTag),
                                     )
                                 }
+                                val aiSelected = currentRoute == ROUTE_WEBFORGE_AI
+                                NavigationRailItem(
+                                    selected = aiSelected,
+                                    onClick = { navigateToTab(ROUTE_WEBFORGE_AI) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (aiSelected) Icons.Rounded.AutoAwesome else Icons.Outlined.AutoAwesome,
+                                            contentDescription = strings.webforgeAiTitle,
+                                        )
+                                    },
+                                    label = { Text(strings.webforgeAiTitle) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = ext.accent,
+                                        selectedTextColor = ext.accent,
+                                        indicatorColor = WebForgePrimary.copy(alpha = 0.25f),
+                                    ),
+                                    modifier = Modifier.testTag("nav_rail_webforge_ai"),
+                                )
                             }
                         }
 
@@ -832,6 +901,8 @@ fun WebForgeApp(
                                 projectName = state.projectName,
                                 isOffline = state.isEffectiveOffline,
                                 onLogoClick = { navigateToTab(ROUTE_HOME) },
+                                onOpenWebForgeAi = { navigateToTab(ROUTE_WEBFORGE_AI) },
+                                isWebForgeAiActive = currentRoute == ROUTE_WEBFORGE_AI,
                             )
 
                             AnimatedVisibility(visible = state.isEffectiveOffline) {
@@ -895,6 +966,7 @@ fun WebForgeApp(
                                             viewModel.suppressNextBackgroundLock()
                                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
                                         },
+                                        onOpenWebForgeAi = { navigateToTab(ROUTE_WEBFORGE_AI) },
                                     )
                                 }
 
@@ -913,6 +985,7 @@ fun WebForgeApp(
                                             aiInitialPrompt = null
                                             showAiStudioSheet = true
                                         },
+                                        onOpenWebForgeAi = { navigateToTab(ROUTE_WEBFORGE_AI) },
                                         onPasteHtml = viewModel::pasteHtml,
                                         onUploadClick = {
                                             viewModel.suppressNextBackgroundLock()
@@ -1134,7 +1207,112 @@ fun WebForgeApp(
                                                 viewModel.suppressNextBackgroundLock()
                                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
                                             },
+                                            onOpenMultiModelAdmin = { showMultiModelAdminDialog = true },
                                         ),
+                                    )
+                                }
+
+                                composable(ROUTE_WEBFORGE_AI) {
+                                    val isRtl = state.settings.language.isRtl
+                                    val wfActions = remember(viewModel, isRtl, credentialManager) {
+                                        WebForgeAiScreenActions(
+                                            onBack = {
+                                                val prev = tabHistory.removeLastOrNull() ?: ROUTE_HOME
+                                                navigateToTab(prev, pushHistory = false)
+                                            },
+                                            onSignInGoogle = {
+                                                GoogleAuthHelper.onGoogleSignInClicked(
+                                                    context = context,
+                                                    credentialManager = credentialManager,
+                                                    onAuthSuccess = {
+                                                        viewModel.emitMessage(strings.savedSuccess)
+                                                    },
+                                                    onAuthError = { msg -> viewModel.emitMessage(msg) },
+                                                    scope = appScope,
+                                                    onAuthCancelled = {},
+                                                )
+                                            },
+                                            onSelectProvider = viewModel.webForgeAi::selectProvider,
+                                            onSelectModel = viewModel.webForgeAi::selectModel,
+                                            onSelectMode = viewModel.webForgeAi::selectMode,
+                                            onDismissSwitchNotice = viewModel.webForgeAi::dismissSwitchNotice,
+                                            onNewConversation = {
+                                                viewModel.webForgeAi.createNewConversation(strings.webforgeAiTitle)
+                                            },
+                                            onSelectConversation = viewModel.webForgeAi::selectConversation,
+                                            onRenameConversation = viewModel.webForgeAi::renameConversation,
+                                            onDeleteConversation = viewModel.webForgeAi::deleteConversation,
+                                            onAttachActiveProject = viewModel.webForgeAi::attachActiveWorkspaceProject,
+                                            onAttachSavedProject = { pid, pname ->
+                                                viewModel.webForgeAi.attachProject(pid, pname)
+                                            },
+                                            onDetachProject = viewModel.webForgeAi::detachProject,
+                                            onSendMessage = { prompt ->
+                                                viewModel.webForgeAi.sendMessage(prompt, isRtl)
+                                            },
+                                            onStopGeneration = viewModel.webForgeAi::stopGeneration,
+                                            onRetryLast = { viewModel.webForgeAi.retryLastMessage(isRtl) },
+                                            onRegenerateLast = { viewModel.webForgeAi.regenerateLastAssistantTurn(isRtl) },
+                                            onPickGalleryImage = {
+                                                viewModel.suppressNextBackgroundLock()
+                                                wfGalleryPickerLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                )
+                                            },
+                                            onTakeCameraPhoto = {
+                                                cameraForWebForgeAi = true
+                                                launchCameraCapture()
+                                            },
+                                            onPickDocument = {
+                                                viewModel.suppressNextBackgroundLock()
+                                                wfDocPickerLauncher.launch(arrayOf("*/*"))
+                                            },
+                                            onStartVoiceInput = ::launchVoiceInput,
+                                            onClearAttachments = viewModel.webForgeAi::clearPendingAttachments,
+                                            onCopyText = { txt ->
+                                                clipboard.setText(AnnotatedString(txt))
+                                                viewModel.emitMessage(strings.copiedSuccess)
+                                            },
+                                            onSaveCodeSnippet = { lang, code ->
+                                                val extName = when (lang.lowercase(Locale.US)) {
+                                                    "html", "htm" -> "html"
+                                                    "css" -> "css"
+                                                    "javascript", "js" -> "js"
+                                                    "json" -> "json"
+                                                    "kotlin", "kt" -> "kt"
+                                                    else -> "txt"
+                                                }
+                                                viewModel.saveToolboxAssetFile(
+                                                    path = "ai_snippet_${System.currentTimeMillis() % 10000}.$extName",
+                                                    mimeType = "text/plain",
+                                                    content = code,
+                                                )
+                                            },
+                                            onToggleReadAloud = ::toggleWfReadAloud,
+                                            onComputeDiffs = viewModel.webForgeAi::computePatchDiffs,
+                                            onApplyPatches = { patches, deletes ->
+                                                viewModel.webForgeAi.applyProgrammerPatches(
+                                                    patches = patches,
+                                                    deletePaths = deletes,
+                                                    confirmedDeletes = deletes.isNotEmpty(),
+                                                    preferArabic = isRtl,
+                                                )
+                                            },
+                                            onRollbackLastPatch = {
+                                                viewModel.webForgeAi.rollbackLastPatch(isRtl)
+                                            },
+                                            onOpenAdminDashboard = { showMultiModelAdminDialog = true },
+                                            onRefreshWorkerStatus = viewModel.webForgeAi::refreshOpenRouterStatus,
+                                        )
+                                    }
+                                    WebForgeAiScreen(
+                                        state = wfAiState,
+                                        activeProjectName = state.projectName,
+                                        activeProjectHtml = state.htmlContent,
+                                        savedProjects = savedProjects,
+                                        hasPrePatchBackup = wfAiBackup != null,
+                                        speakingMessageId = wfSpeakingMsgId,
+                                        actions = wfActions,
                                     )
                                 }
                             }
@@ -1725,6 +1903,15 @@ fun WebForgeApp(
                         viewModel.openPdfWithExternalApp(targetPdf, app?.packageName, setAsDefault)
                     },
                     onDismiss = viewModel::dismissPdfOpenWithPicker,
+                )
+            }
+
+            if (showMultiModelAdminDialog) {
+                AiAdminDashboardDialog(
+                    state = wfAiState,
+                    controller = viewModel.webForgeAi,
+                    onNotifyMessage = viewModel::emitMessage,
+                    onDismiss = { showMultiModelAdminDialog = false },
                 )
             }
         }
